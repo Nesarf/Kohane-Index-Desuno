@@ -1797,10 +1797,10 @@ section("wasm module");
     const names = WebAssembly.Module.exports(mod).map((x) => x.name);
     const e = new WebAssembly.Instance(mod, {}).exports;
     ok("the wasm module loads and exports the byte-in surface",
-      ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex"].every((n) => names.includes(n)) && names.includes("memory"),
+      ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs"].every((n) => names.includes(n)) && names.includes("memory"),
       JSON.stringify({ names, bytes: fs.statSync(wasmFile).size }));
     ok("the module reports the ABI it was built for",
-      e.kid_abi() === 1, JSON.stringify({ abi: e.kid_abi() }));
+      e.kid_abi() === 2, JSON.stringify({ abi: e.kid_abi() }));
     const payload = Buffer.from("kohane-index-desuno", "utf8");
     const inPtr = e.kid_buffer(payload.length);
     new Uint8Array(e.memory.buffer, inPtr, payload.length).set(payload);
@@ -1815,6 +1815,87 @@ section("wasm module");
       Buffer.from(new Uint8Array(e.memory.buffer, outPtr, 64)).toString("latin1") ===
         createHash("sha256").update(Buffer.alloc(0)).digest("hex"),
       JSON.stringify({ note: "len 0 with a null pointer must not be refused" }));
+
+    // The decoders, from bytes. Each of these asks the module to do the work and then compares the
+    // answer against the same tool called with a path - which is the only comparison that says the
+    // module is useful rather than merely loadable. The memory view is re-read after every call that
+    // might grow the heap, because a grown heap detaches the old ArrayBuffer.
+    const callJson = (name, bytes, extra) => {
+      const inLen = Math.max(1, bytes.length);
+      const ptr = e.kid_buffer(inLen);
+      new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);
+      const cap = 1 << 17;
+      const out = e.kid_buffer(cap);
+      const need = extra === undefined
+        ? e[name](ptr, bytes.length, out, cap)
+        : e[name](ptr, bytes.length, extra, out, cap);
+      const text = need > cap ? null : Buffer.from(new Uint8Array(e.memory.buffer, out, need)).toString("utf8");
+      e.kid_release(ptr, inLen);
+      e.kid_release(out, cap);
+      return { need, text };
+    };
+
+    const wasmWav = path.join(TMP, "wasm-peaks.wav");
+    {
+      const frames = 512;
+      const data = Buffer.alloc(frames * 4);
+      for (let i = 0; i < frames; i++) {
+        const v = Math.round(Math.sin(i * 0.05) * 20000);
+        data.writeInt16LE(v, i * 4);
+        data.writeInt16LE(-v, i * 4 + 2);
+      }
+      const head = Buffer.alloc(44);
+      head.write("RIFF", 0, "ascii");
+      head.writeUInt32LE(36 + data.length, 4);
+      head.write("WAVE", 8, "ascii");
+      head.write("fmt ", 12, "ascii");
+      head.writeUInt32LE(16, 16);
+      head.writeUInt16LE(1, 20);
+      head.writeUInt16LE(2, 22);
+      head.writeUInt32LE(22050, 24);
+      head.writeUInt32LE(22050 * 4, 28);
+      head.writeUInt16LE(4, 32);
+      head.writeUInt16LE(16, 34);
+      head.write("data", 36, "ascii");
+      head.writeUInt32LE(data.length, 40);
+      fs.writeFileSync(wasmWav, Buffer.concat([head, data]));
+    }
+    const jsPeaks = await tool("library_audio").execute({ op: "peaks", path: wasmWav, buckets: 64 });
+    const wasmPeaks = callJson("kid_peaks", fs.readFileSync(wasmWav), 64);
+    let parsedPeaks = null;
+    try { parsedPeaks = wasmPeaks.text ? JSON.parse(wasmPeaks.text) : null; } catch { parsedPeaks = null; }
+    ok("the module measures a waveform from bytes the way the tool measures it from a path",
+      !!parsedPeaks && parsedPeaks.ok === true &&
+      parsedPeaks.frames === jsPeaks.frames && parsedPeaks.sampleRate === jsPeaks.sampleRate &&
+      parsedPeaks.channelCount === jsPeaks.channelCount && parsedPeaks.bits === jsPeaks.bits &&
+      JSON.stringify(parsedPeaks.peaks) === JSON.stringify(jsPeaks.peaks),
+      JSON.stringify({ frames: parsedPeaks && parsedPeaks.frames, jsFrames: jsPeaks.frames,
+        samePeaks: !!parsedPeaks && JSON.stringify(parsedPeaks.peaks) === JSON.stringify(jsPeaks.peaks) }));
+
+    const kbMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kb-media.mjs")).href);
+    const scoreBytes = kbMod.writeKbs({
+      title: "wasm score", bpm: 128, key: "D", parts: ["lead"],
+      notes: [{ t: 0, dur: 0.1, pitch: 69 }, { t: 0.2, dur: 0.1, pitch: 72 }],
+    });
+    const jsScore = kbMod.readKbs(scoreBytes);
+    const wasmScore = callJson("kid_read_kbs", Buffer.from(scoreBytes));
+    let parsedScore = null;
+    try { parsedScore = wasmScore.text ? JSON.parse(wasmScore.text) : null; } catch { parsedScore = null; }
+    ok("the module reads a score container from bytes and reports the same facts",
+      !!parsedScore && parsedScore.title === jsScore.title && parsedScore.bpm === jsScore.bpm &&
+      parsedScore.notes && parsedScore.notes.length === jsScore.notes.length &&
+      JSON.stringify(parsedScore.parts) === JSON.stringify(jsScore.parts),
+      JSON.stringify({ title: parsedScore && parsedScore.title, bpm: parsedScore && parsedScore.bpm,
+        notes: parsedScore && parsedScore.notes ? parsedScore.notes.length : null, jsNotes: jsScore.notes.length }));
+
+    // A refusal travels the same channel: the module answers with a document that says so rather
+    // than trapping, because a caller in a page cannot catch a wasm panic.
+    const wasmBad = callJson("kid_peaks", Buffer.from("not audio at all, but long enough to look at", "utf8"), 64);
+    let parsedBad = null;
+    try { parsedBad = wasmBad.text ? JSON.parse(wasmBad.text) : null; } catch { parsedBad = null; }
+    ok("a stream the module cannot decode comes back as a refusal, not a trap",
+      !!parsedBad && parsedBad.ok === false && typeof parsedBad.note === "string" && parsedBad.note.length > 0,
+      JSON.stringify({ note: parsedBad && parsedBad.note }));
   } else {
     ok("the wasm module is present (skipped: nothing built for wasm32-unknown-unknown)", true, "skipped");
   }

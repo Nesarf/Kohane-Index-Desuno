@@ -258,23 +258,34 @@ fn read_aiff(buf: &[u8], buckets: usize) -> Result<PeaksReport, String> {
     })
 }
 
-/// One audio file's envelope. The container is decided by its first twelve bytes, not by its name.
-pub fn read_audio_peaks(path: &str, buckets: usize) -> Result<PeaksReport, String> {
-    let buf = fs::read(Path::new(path)).map_err(|e| format!("cannot read: {e}"))?;
+/// One audio stream's envelope, from bytes. The container is decided by its first twelve bytes, not
+/// by its name.
+///
+/// This is the form a wasm caller uses: a browser has no filesystem to hand a path to, and the
+/// question - how tall is this waveform - is the same either way. The path-taking wrapper below is
+/// the only place that reads a file.
+pub fn read_audio_peaks_bytes(buf: &[u8], buckets: usize) -> Result<PeaksReport, String> {
     if buf.len() < 16 {
         return Err("too short to be audio".into());
     }
     if &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE" {
-        return read_wav(&buf, buckets);
+        return read_wav(buf, buckets);
     }
     if &buf[0..4] == b"FORM" && (&buf[8..12] == b"AIFF" || &buf[8..12] == b"AIFC") {
-        return read_aiff(&buf, buckets);
+        return read_aiff(buf, buckets);
     }
     let magic = String::from_utf8_lossy(&buf[0..4]).trim().to_string();
     Err(format!(
         "not a PCM container this reader decodes ({})",
         if magic.is_empty() { "unknown".to_string() } else { magic }
     ))
+}
+
+/// One audio file's envelope, read from disk. Everything after the read is
+/// `read_audio_peaks_bytes`.
+pub fn read_audio_peaks(path: &str, buckets: usize) -> Result<PeaksReport, String> {
+    let buf = fs::read(Path::new(path)).map_err(|e| format!("cannot read: {e}"))?;
+    read_audio_peaks_bytes(&buf, buckets)
 }
 
 #[cfg(test)]

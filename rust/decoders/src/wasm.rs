@@ -7,6 +7,8 @@
 // The functions are C-ABI and the strings are plain ASCII hex, so a caller needs no glue beyond
 // reading the module's memory.
 
+use crate::json::Json;
+
 /// Claim a buffer of `len` bytes for the caller to fill; returns its pointer, never null.
 #[no_mangle]
 pub extern "C" fn kid_buffer(len: usize) -> *mut u8 {
@@ -49,5 +51,127 @@ pub extern "C" fn kid_sha256_hex(ptr: *const u8, len: usize, out: *mut u8) -> u3
 /// build, which is worth failing loudly rather than debugging as a wrong digest.
 #[no_mangle]
 pub extern "C" fn kid_abi() -> u32 {
-    1
+    2
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decoders, as bytes in and JSON out.
+//
+// Every answer is a JSON document, including the failures: a caller that has to distinguish "bad
+// input" from "buffer too small" from "this runtime is older than the module" ends up parsing a
+// string anyway, so the string is the interface and the return value is only its length.
+//
+// The length convention: an export writes its answer when `cap` is large enough and always returns
+// the number of bytes the answer needed. A caller that passed a small buffer sees a return value
+// above its cap, allocates that much and calls again. That is the shape a runtime without a
+// reallocating allocator can actually use.
+//
+// The decoder work happens in the same functions the CLI calls - read_audio_peaks_bytes,
+// kba_stats, read_kbs all take slices. Nothing here re-implements a container, because a second
+// implementation for wasm would be a second thing to keep in step.
+
+fn write_out(text: &str, out: *mut u8, cap: usize) -> usize {
+    let bytes = text.as_bytes();
+    if !out.is_null() && cap >= bytes.len() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    }
+    bytes.len()
+}
+
+fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+fn peaks_answer(buf: &[u8], buckets: usize) -> String {
+    match crate::peaks::read_audio_peaks_bytes(buf, buckets.max(1)) {
+        Ok(r) => Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("channelCount", Json::num(r.channel_count as f64)),
+            ("sampleRate", Json::num(r.sample_rate as f64)),
+            ("bits", Json::num(r.bits as f64)),
+            ("frames", Json::num(r.frames as f64)),
+            (
+                "peaks",
+                Json::arr(
+                    r.peaks
+                        .iter()
+                        .map(|(lo, hi)| Json::arr(vec![Json::num(*lo), Json::num(*hi)]))
+                        .collect(),
+                ),
+            ),
+        ])
+        .render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
+fn kba_answer(buf: &[u8]) -> String {
+    match crate::kba::kba_stats(buf) {
+        Ok(stats) => Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("tier", Json::str(&stats.tier)),
+            ("sampleRate", Json::num(stats.sample_rate as f64)),
+            ("channels", Json::num(stats.channels as f64)),
+            ("frames", Json::num(stats.frames as f64)),
+            ("bytes", Json::num(stats.bytes as f64)),
+            ("pcmBytes", Json::num(stats.pcm_bytes as f64)),
+        ])
+        .render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
+fn kbs_answer(buf: &[u8]) -> String {
+    match crate::parsers::kbmedia::read_kbs(buf) {
+        Ok(doc) => doc.render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
+/// The wave envelope of a WAV or AIFF stream the caller holds in memory.
+#[no_mangle]
+pub extern "C" fn kid_peaks(ptr: *const u8, len: usize, buckets: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => peaks_answer(slice, buckets),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
+}
+
+/// The header facts of a .kba container: tier, rate, channels, frames, sizes.
+#[no_mangle]
+pub extern "C" fn kid_kba_stats(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => kba_answer(slice),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
+}
+
+/// A .kbs score as JSON, or a refusal naming what the container got wrong.
+#[no_mangle]
+pub extern "C" fn kid_read_kbs(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => kbs_answer(slice),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
 }
