@@ -6,9 +6,10 @@
 use crate::json::Json;
 use crate::parsers::fxp::parse_fpch;
 use crate::parsers::kbmedia;
-use crate::{kba, kbb, kbi, mix, roles, synth, ztdw};
+use crate::{export, kba, kbb, kbi, kpb, mix, peaks, roles, sweep, synth, ztdw};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
 fn str_arg(params: &Json, key: &str) -> String {
@@ -25,12 +26,36 @@ fn num_arg(params: &Json, key: &str) -> Option<f64> {
     }
 }
 
+// Envelope layering for the mix: a part's own envelope sits on top of the score's, so a part may
+// override just its release. The order follows the JS side's object spread - the base's keys keep
+// their position and an overriding key keeps the place it already had.
+fn merge_adsr(base: &Json, over: &Json) -> Json {
+    let mut fields: Vec<(String, Json)> = match base {
+        Json::Obj(pairs) => pairs.clone(),
+        _ => Vec::new(),
+    };
+    if let Json::Obj(pairs) = over {
+        for (k, v) in pairs {
+            match fields.iter_mut().find(|(ek, _)| ek == k) {
+                Some(slot) => slot.1 = v.clone(),
+                None => fields.push((k.clone(), v.clone())),
+            }
+        }
+    }
+    Json::Obj(fields)
+}
+
 pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
     match (tool, op) {
         ("library_audio", "kba") => dispatch_kba(params),
         ("library_audio", "kbb") => dispatch_kbb(params),
         ("library_audio", "ztdw") => dispatch_ztdw(params),
         ("library_audio", "mix") => dispatch_mix(params),
+        ("library_audio", "peaks") => dispatch_peaks(params),
+        ("library_audio", "sweep") => dispatch_sweep(params),
+        ("library_audio", "export") => dispatch_export(params),
+        ("library_format", "kpb-build") => dispatch_kpb_build(params),
+        ("library_format", "kpb-verify") => dispatch_kpb_verify(params),
         ("library_audio", "kbi") => dispatch_kbi(params),
         _ => Json::obj(vec![
             ("handled", Json::Bool(false)),
@@ -471,6 +496,533 @@ fn dispatch_kbi(params: &Json) -> Json {
 // through the mix routing. The rust side renders inline (one thread, no pool), so the receipt
 // says threads 1 and mode inline with its own measured milliseconds; exporting to wav/flac stays
 // on JS because the wav writer has not been absorbed yet.
+// op=peaks: one audio file's wave envelope. The key order is the JS side's `Object.assign({op,
+// buckets}, measured)`, because the cross-check compares the two answers as strings - a field out of
+// order reads as a difference even when the numbers agree.
+fn dispatch_peaks(params: &Json) -> Json {
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return Json::obj(vec![
+            ("op", Json::str("peaks")),
+            ("buckets", Json::num(512.0)),
+            ("ok", Json::Bool(false)),
+            ("note", Json::str("missing path")),
+        ]);
+    }
+    let buckets = match num_arg(params, "buckets") {
+        Some(n) if n.is_finite() && n >= 1.0 => n as usize,
+        _ => 512,
+    };
+    match peaks::read_audio_peaks(&path, buckets) {
+        Ok(r) => Json::obj(vec![
+            ("op", Json::str("peaks")),
+            ("buckets", Json::num(buckets as f64)),
+            ("ok", Json::Bool(true)),
+            ("channelCount", Json::num(r.channel_count as f64)),
+            ("sampleRate", Json::num(r.sample_rate as f64)),
+            ("bits", Json::num(r.bits as f64)),
+            ("frames", Json::num(r.frames as f64)),
+            (
+                "peaks",
+                Json::arr(r.peaks.iter().map(|(lo, hi)| Json::arr(vec![Json::num(*lo), Json::num(*hi)])).collect()),
+            ),
+        ]),
+        Err(e) => Json::obj(vec![
+            ("op", Json::str("peaks")),
+            ("buckets", Json::num(buckets as f64)),
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(e)),
+        ]),
+    }
+}
+
+// op=sweep: walk a directory for PCM audio and measure every file. The rows are the answer and
+// the schedule fields are a receipt, exactly as with mix: this engine really does run the files
+// across std threads, so it reports mode "threads" and its own measured milliseconds rather than
+// claiming the JS pool's numbers. `compare` re-runs the same list on one thread here, which is
+// the same question the JS side answers with its inline loop.
+fn dispatch_sweep(params: &Json) -> Json {
+    let dir = str_arg(params, "dir");
+    if dir.is_empty() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("sweep")),
+            ("note", Json::str("missing dir")),
+        ]);
+    }
+    // The JS side clamps both of these the same way: a value that is absent or zero falls back to
+    // the default, and the result is held inside the stated range before any work happens.
+    let max_files = match num_arg(params, "maxFiles") {
+        Some(n) if n.is_finite() && n != 0.0 => (n as i64).clamp(1, 5000) as usize,
+        _ => 500,
+    };
+    let buckets = match num_arg(params, "buckets") {
+        Some(n) if n.is_finite() && n != 0.0 => (n as i64).clamp(32, 20000) as usize,
+        _ => 512,
+    };
+    let threads = match num_arg(params, "threads") {
+        Some(n) if n.is_finite() && n > 0.0 => (n as i64).clamp(1, 64) as usize,
+        _ => sweep::available_cores(),
+    };
+
+    let files = sweep::walk(&dir, max_files);
+    if files.is_empty() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("sweep")),
+            ("dir", Json::str(&dir)),
+            ("files", Json::int(0)),
+            ("note", Json::str("no PCM audio found under that directory")),
+        ]);
+    }
+
+    let report = sweep::sweep(&files, buckets, threads);
+
+    let measured = report.rows.iter().filter(|r| r.ok).count();
+    let mut inline_ms: Option<u128> = None;
+    let mut speedup: Option<f64> = None;
+    if matches!(params.get("compare"), Some(Json::Bool(true))) {
+        let inline = sweep::sweep(&files, buckets, 1);
+        inline_ms = Some(inline.ms);
+        let ratio = inline.ms as f64 / (report.ms.max(1) as f64);
+        speedup = Some((ratio * 100.0).round() / 100.0);
+    }
+
+    let rows = report
+        .rows
+        .iter()
+        .map(|r| {
+            let mut fields = vec![
+                ("path", Json::str(&r.path)),
+                ("ok", Json::Bool(r.ok)),
+                ("channels", r.channels.map(|v| Json::int(v as i64)).unwrap_or(Json::Null)),
+                ("sampleRate", r.sample_rate.map(|v| Json::int(v as i64)).unwrap_or(Json::Null)),
+                ("bits", r.bits.map(|v| Json::int(v as i64)).unwrap_or(Json::Null)),
+                ("frames", r.frames.map(|v| Json::int(v as i64)).unwrap_or(Json::Null)),
+                ("buckets", Json::int(r.buckets as i64)),
+            ];
+            // The JS side writes `note: undefined` on a file it could read, and JSON.stringify
+            // drops an undefined value - so the key is absent, not null. Absent is what this
+            // writes too, or a reader comparing the two answers sees a difference that is only
+            // in how JavaScript spells "nothing".
+            if let Some(note) = &r.note {
+                fields.push(("note", Json::str(note)));
+            }
+            Json::obj(fields)
+        })
+        .collect();
+
+    Json::obj(vec![
+        ("ok", Json::Bool(true)),
+        ("op", Json::str("sweep")),
+        ("dir", Json::str(&dir)),
+        ("files", Json::int(report.files as i64)),
+        ("threads", Json::int(report.threads as i64)),
+        ("mode", Json::str(report.mode)),
+        ("poolSize", Json::Null),
+        ("ms", Json::int(report.ms as i64)),
+        ("inlineMs", inline_ms.map(|v| Json::int(v as i64)).unwrap_or(Json::Null)),
+        ("speedup", speedup.map(Json::num).unwrap_or(Json::Null)),
+        ("measured", Json::int(measured as i64)),
+        ("results", Json::arr(rows)),
+    ])
+}
+
+// op=export: decode one PCM WAV/AIFF and write it back out as WAV or FLAC. The int16 conversion is
+// the same one the JS writers use (see export.rs), so the bytes land identical. A container this
+// side does not decode answers handled:false rather than refusing it: the JS side may have a
+// recorded third-party decoder for it, and routing it back is the whole point of the bridge.
+fn dispatch_export(params: &Json) -> Json {
+    let fail = |note: String| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("export")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return fail("missing path".to_string());
+    }
+    let out = str_arg(params, "out");
+    if out.is_empty() {
+        return fail("missing out: an export writes where you say, so the destination is required".to_string());
+    }
+    let asked = str_arg(params, "format").to_lowercase();
+    let from_extension = export::extension_of(&out);
+    let format = if asked.is_empty() { from_extension.clone() } else { asked.clone() };
+    if format != "wav" && format != "flac" {
+        let named = if !asked.is_empty() {
+            asked.clone()
+        } else if !from_extension.is_empty() {
+            from_extension.clone()
+        } else {
+            "(none)".to_string()
+        };
+        return fail(format!("unknown export format \"{named}\", allowed: wav, flac"));
+    }
+
+    let head = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(format!("cannot read {path}: {e}")),
+    };
+    let ours = (head.len() >= 12 && &head[0..4] == b"RIFF") || (head.len() >= 4 && &head[0..4] == b"FORM");
+    if !ours {
+        return Json::obj(vec![
+            ("handled", Json::Bool(false)),
+            ("engine", Json::str("js")),
+            ("reason", Json::str("this container is not one the rust core decodes; the JS side may have an external decoder recorded for it")),
+        ]);
+    }
+
+    match export::export(&path, &format) {
+        Ok(r) => {
+            // The JS side tests `if (args.dryRun)`, which is true for any truthy value; a caller
+            // that means true sends the boolean, and that is the shape this recognises.
+            let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+            let mut fields = vec![
+                ("ok", Json::Bool(true)),
+                ("op", Json::str("export")),
+                ("exported", Json::str(r.exported)),
+                ("source", Json::str(&path)),
+                ("out", Json::str(&out)),
+                ("sourceFormat", Json::str(r.source_format)),
+                ("sampleRate", Json::int(r.sample_rate as i64)),
+                ("channels", Json::int(r.channels as i64)),
+                ("frames", Json::num(r.frames)),
+                ("durationSec", r.duration_sec.map(Json::num).unwrap_or(Json::Null)),
+                ("bytes", Json::int(r.bytes as i64)),
+                ("kind", Json::str("export")),
+                ("note", Json::str("this file is an export for other tools; kohane's own storage stays in its own containers")),
+            ];
+            if !dry {
+                if let Err(e) = fs::write(&out, &r.buffer) {
+                    return fail(format!("cannot write {out}: {e}"));
+                }
+            }
+            fields.push(("written", Json::Bool(!dry)));
+            Json::obj(fields)
+        }
+        Err(note) => fail(note),
+    }
+}
+
+// op=kpb-build: assemble the payload, prove its media before sealing, then write the v2 envelope.
+//
+// The key is read, never created: creating one is a decision the JS side owns (it writes the master
+// secret and the key file with the right permissions), so a build against an installation that has
+// no key answers handled:false and the shell does it there. Everything after that point is the same
+// work on either side, and the payload's JSON has to be byte-identical because the tag covers it.
+fn dispatch_kpb_build(params: &Json) -> Json {
+    let fail = |note: String| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kpb-build")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let out_path = str_arg(params, "out");
+    if out_path.is_empty() {
+        return fail("kpb-build needs the output path".to_string());
+    }
+    let bundle_src = match params.get("bundle") {
+        Some(Json::Obj(_)) => params.get("bundle").cloned().unwrap_or(Json::Null),
+        _ => return fail("kpb-build needs bundle.name".to_string()),
+    };
+    let name = match bundle_src.get("name") {
+        Some(Json::Str(s)) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => return fail("kpb-build needs bundle.name".to_string()),
+    };
+    let files = match params.get("media") {
+        Some(Json::Arr(items)) if !items.is_empty() => items.clone(),
+        _ => return fail("kpb-build needs at least one media file".to_string()),
+    };
+
+    let key = match kpb::load_key(&kpb::library_dir()) {
+        Ok(k) => k,
+        Err(_) => {
+            return Json::obj(vec![
+                ("handled", Json::Bool(false)),
+                ("engine", Json::str("js")),
+                ("reason", Json::str("this installation has no key yet; the JS side creates one on first use and seals from there")),
+            ])
+        }
+    };
+
+    const MEDIA_KINDS: [&str; 6] = ["kbs", "kbw", "kbv", "kbb", "kba", "kbm"];
+    let mut carried: Vec<Json> = Vec::with_capacity(files.len());
+    for file in &files {
+        let kind = match file.get("kind") {
+            Some(Json::Str(s)) => s.to_lowercase(),
+            _ => String::new(),
+        };
+        let path = file.get("path").and_then(|v| match v {
+            Json::Str(s) => Some(s.trim().to_string()),
+            _ => None,
+        }).unwrap_or_default();
+        let label = match file.get("name") {
+            Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+            _ => path.clone(),
+        };
+        if path.is_empty() {
+            return fail(format!("kpb-build media \"{label}\" carries no path"));
+        }
+        if !MEDIA_KINDS.contains(&kind.as_str()) {
+            return fail(format!(
+                "kpb-build media kind \"{kind}\" is not one of {}",
+                MEDIA_KINDS.join(", ")
+            ));
+        }
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => return fail(format!("kpb-build could not read {path}: {e}")),
+        };
+        let display = match file.get("name") {
+            Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+            _ => Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone()),
+        };
+        carried.push(Json::obj(vec![
+            ("name", Json::str(display)),
+            ("kind", Json::str(kind)),
+            ("base64", Json::str(kpb::base64_encode(&bytes))),
+        ]));
+    }
+
+    // The manifest's key order is the writer's: a reader that re-serialises the payload has to
+    // produce this same text, and the tag covers the text rather than the object.
+    let mut bundle_fields: Vec<(String, Json)> = vec![
+        ("name".to_string(), Json::str(&name)),
+        (
+            "version".to_string(),
+            Json::str(match bundle_src.get("version") {
+                Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+                _ => "1.0.0".to_string(),
+            }),
+        ),
+        (
+            "sourceTotalBytes".to_string(),
+            Json::num(match bundle_src.get("sourceTotalBytes").and_then(num_arg_value) {
+                Some(n) if n != 0.0 => n,
+                _ => 1.0,
+            }),
+        ),
+        (
+            "capabilities".to_string(),
+            Json::Arr(match bundle_src.get("capabilities") {
+                Some(Json::Arr(items)) => items
+                    .iter()
+                    .map(|c| match c {
+                        Json::Str(s) => Json::str(s),
+                        Json::Num(n) => Json::str(n.to_string()),
+                        Json::Bool(b) => Json::str(if *b { "true" } else { "false" }),
+                        _ => Json::str(""),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }),
+        ),
+    ];
+    if matches!(bundle_src.get("kind"), Some(Json::Str(k)) if k == "piece") {
+        bundle_fields.push(("kind".to_string(), Json::str("piece")));
+    }
+    if let Some(Json::Str(notes)) = bundle_src.get("notes") {
+        if !notes.is_empty() {
+            bundle_fields.push(("notes".to_string(), Json::str(notes)));
+        }
+    }
+    let payload = Json::obj(vec![
+        ("bundle", Json::Obj(bundle_fields)),
+        ("media", Json::obj(vec![("files", Json::Arr(carried.clone()))])),
+    ]);
+
+    let (checks, media_ok) = kpb::check_bundle_media(&payload);
+    let payload_text = payload.render();
+    let content_bytes = payload_text.len();
+    let bundle = kpb::manifest(&payload).expect("just built");
+    let (kind, low, high) = kpb::kind_window(bundle);
+    let source_total = match bundle.get("sourceTotalBytes").and_then(num_arg_value) {
+        Some(n) if n != 0.0 => n,
+        _ => 1.0,
+    };
+    let ratio = content_bytes as f64 / source_total;
+    let in_window = ratio >= low && ratio <= high;
+
+    let sealed = match kpb::seal_file(&key, &payload_text, kpb::BUILD_HINT) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(e),
+    };
+    if let Some(parent) = Path::new(&out_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return fail(format!("cannot create {}: {e}", parent.display()));
+            }
+        }
+    }
+    if let Err(e) = fs::write(&out_path, &sealed) {
+        return fail(format!("cannot write {out_path}: {e}"));
+    }
+    let file_bytes = sealed.len();
+
+    let bad: Vec<String> = checks
+        .iter()
+        .filter(|c| !c.pass)
+        .map(|c| format!("{} \"{}\": {}", c.kind, c.name, c.detail))
+        .collect();
+    let note = if !media_ok {
+        format!("sealed and written, but the media self-proof fails: {}", bad.join("; "))
+    } else if in_window {
+        format!(
+            "sealed and written; the carried media self-proves and the content volume ratio sits inside {}-{} for a {kind} bundle",
+            kpb::pct_label(low),
+            kpb::pct_label(high)
+        )
+    } else {
+        format!(
+            "sealed and written, but the content volume ratio {:.1}% is outside {}-{} for a {kind} bundle, so kpb-verify will refuse it",
+            ratio * 100.0,
+            kpb::pct_label(low),
+            kpb::pct_label(high)
+        )
+    };
+
+    Json::obj(vec![
+        ("ok", Json::Bool(media_ok)),
+        ("op", Json::str("kpb-build")),
+        ("path", Json::str(&out_path)),
+        ("name", Json::str(&name)),
+        ("version", Json::str(kpb::bundle_text(bundle, "version", "1.0.0"))),
+        ("mediaFiles", Json::int(carried.len() as i64)),
+        ("fileBytes", Json::int(file_bytes as i64)),
+        ("contentBytes", Json::int(content_bytes as i64)),
+        ("sourceTotalBytes", Json::num(source_total)),
+        ("ratio", Json::num(crate::peaks::js_round(ratio * 1000.0) / 1000.0)),
+        ("window", Json::arr(vec![Json::num(low), Json::num(high)])),
+        ("kind", Json::str(kind)),
+        ("inWindow", Json::Bool(in_window)),
+        ("mediaChecks", Json::arr(checks.iter().map(check_json).collect())),
+        ("note", Json::str(note)),
+    ])
+}
+
+fn check_json(check: &kpb::MediaCheck) -> Json {
+    Json::obj(vec![
+        ("kind", Json::str(&check.kind)),
+        ("name", Json::str(&check.name)),
+        ("verdict", Json::str(if check.pass { "pass" } else { "fail" })),
+        ("detail", Json::str(&check.detail)),
+        ("ok", Json::Bool(check.pass)),
+    ])
+}
+
+fn num_arg_value(value: &Json) -> Option<f64> {
+    match value {
+        Json::Num(n) => Some(*n),
+        _ => None,
+    }
+}
+
+// op=kpb-verify: open the bundle, prove its media, and judge the content volume against the window
+// its own kind declares. The envelope's expansion is reported separately as fileRatio: one is a fact
+// about the content, the other a fact about the packaging, and a bundle can pass the first while the
+// second looks alarming for arithmetic it cannot avoid.
+fn dispatch_kpb_verify(params: &Json) -> Json {
+    let fail = |note: String| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kpb-verify")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return fail("kpb-verify needs the bundle file path".to_string());
+    }
+    let key = match kpb::load_key(&kpb::library_dir()) {
+        Ok(k) => k,
+        Err(_) => {
+            return Json::obj(vec![
+                ("handled", Json::Bool(false)),
+                ("engine", Json::str("js")),
+                ("reason", Json::str("this installation has no key yet; the JS side creates one on first use")),
+            ])
+        }
+    };
+    let raw = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(format!("verify failed: cannot read {path}: {e}")),
+    };
+    let file_bytes = raw.len();
+    let envelope = match kpb::read_bundle(&raw) {
+        Ok(env) => env,
+        Err(e) => return fail(format!("verify failed: {e}")),
+    };
+    let payload = match kpb::open_payload(&key, &envelope) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("verify failed: {e}")),
+    };
+    let bundle = match kpb::manifest(&payload) {
+        Ok(b) => b,
+        Err(e) => return fail(format!("verify failed: {e}")),
+    };
+
+    let source_total = match bundle.get("sourceTotalBytes").and_then(num_arg_value) {
+        Some(n) if n != 0.0 => n,
+        _ => 1.0,
+    };
+    let content_bytes = payload.render().len();
+    let ratio = content_bytes as f64 / source_total;
+    let file_ratio = file_bytes as f64 / source_total;
+    let (kind, low, high) = kpb::kind_window(bundle);
+    let in_window = ratio >= low && ratio <= high;
+    let (checks, media_ok) = kpb::check_bundle_media(&payload);
+    let ok_verdict = in_window && media_ok;
+
+    let note = if ok_verdict {
+        format!(
+            "integrity held, the content volume ratio sits inside {}-{} for a {kind} bundle and the carried media self-proves (score replays, envelope draws, view lays out, audio reads back)",
+            kpb::pct_label(low),
+            kpb::pct_label(high)
+        )
+    } else if !media_ok {
+        let bad: Vec<String> = checks
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| format!("{} \"{}\": {}", c.kind, c.name, c.detail))
+            .collect();
+        format!("the bundle's media self-proof fails: {} - verification fails", bad.join("; "))
+    } else {
+        format!(
+            "the content volume ratio {:.1}% is outside the {}-{} window for a {kind} bundle - verification fails",
+            ratio * 100.0,
+            kpb::pct_label(low),
+            kpb::pct_label(high)
+        )
+    };
+
+    Json::obj(vec![
+        ("ok", Json::Bool(ok_verdict)),
+        ("op", Json::str("kpb-verify")),
+        ("name", Json::str(kpb::bundle_text(bundle, "name", ""))),
+        ("version", Json::str(kpb::bundle_text(bundle, "version", "0.0.0"))),
+        ("fileBytes", Json::int(file_bytes as i64)),
+        ("contentBytes", Json::int(content_bytes as i64)),
+        ("sourceTotalBytes", Json::num(source_total)),
+        ("ratio", Json::num(crate::peaks::js_round(ratio * 1000.0) / 1000.0)),
+        ("fileRatio", Json::num(crate::peaks::js_round(file_ratio * 1000.0) / 1000.0)),
+        ("window", Json::arr(vec![Json::num(low), Json::num(high)])),
+        ("kind", Json::str(kind)),
+        (
+            "capabilities",
+            bundle.get("capabilities").cloned().unwrap_or(Json::Arr(Vec::new())),
+        ),
+        ("mediaChecks", Json::arr(checks.iter().map(check_json).collect())),
+        ("note", Json::str(note)),
+    ])
+}
+
 fn dispatch_mix(params: &Json) -> Json {
     let fail = |note: &str| Json::obj(vec![("ok", Json::Bool(false)), ("op", Json::str("mix")), ("note", Json::str(note))]);
     let score_path = str_arg(params, "score");
@@ -542,13 +1094,49 @@ fn dispatch_mix(params: &Json) -> Json {
             _ => 44100,
         },
     };
-    let wave = match score_doc.get("wave") {
+    // A part's sound comes from the score, its gain and routing from the mix: the .kbs says what
+    // each lane is made of, the .kbm says where it sits. An instrument entry's own gain and pan are
+    // deliberately not read here - the mix is the document that decides levels, and honouring both
+    // would make one field mean two things at once. An envelope given on the part is layered over
+    // the score's own, so a part may override just the release.
+    let score_wave = match score_doc.get("wave") {
         Some(Json::Str(s)) => s.clone(),
         _ => "square".to_string(),
     };
-    let adsr = score_doc.get("adsr").cloned().unwrap_or(Json::Null);
+    let score_adsr = score_doc.get("adsr").cloned().unwrap_or(Json::Null);
+    let instrument_of = |name: &str| -> (String, Json) {
+        let entry = match score_doc.get("instruments") {
+            Some(Json::Obj(pairs)) => pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v),
+            _ => None,
+        };
+        let fields = match entry {
+            Some(Json::Obj(fields)) => fields,
+            _ => return (score_wave.clone(), score_adsr.clone()),
+        };
+        let wave = match fields.iter().find(|(k, _)| k == "wave").map(|(_, v)| v) {
+            Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+            _ => score_wave.clone(),
+        };
+        let adsr = match fields.iter().find(|(k, _)| k == "adsr").map(|(_, v)| v) {
+            Some(over @ Json::Obj(_)) => merge_adsr(&score_adsr, over),
+            _ => score_adsr.clone(),
+        };
+        (wave, adsr)
+    };
     let mut stems: Vec<Json> = Vec::new();
     for (i, track) in tracks.iter().enumerate() {
+        let track_name = match track.get("name") {
+            Some(Json::Str(s)) => s.clone(),
+            _ => String::new(),
+        };
+        // A track with no notes produces no stem. It is not an error: a mix document describes the
+        // arrangement it was written for, and a .kbs that carries fewer parts than the mix has
+        // tracks is a normal thing to render - the missing lane contributes silence, and refusing
+        // the whole render over it would make the two documents unusable apart.
+        if groups[i].is_empty() {
+            continue;
+        }
+        let (wave, adsr) = instrument_of(&track_name);
         let stem_score = Json::obj(vec![
             ("sampleRate", Json::num(sample_rate as f64)),
             ("notes", Json::arr(groups[i].iter().map(|n| (*n).clone()).collect())),
@@ -609,7 +1197,7 @@ fn dispatch_mix(params: &Json) -> Json {
         ("mode", Json::str("inline")),
         ("ms", Json::int(ms)),
         ("poolMs", Json::int(0)),
-        ("note", Json::str("each stem was rendered on its own core and summed through the mix's gain/pan/bus routing; the exported audio equals the mix document because anything the mixer cannot execute is refused")),
+        ("note", Json::str("each stem was rendered on its own core and summed through the mix's gain/pan/bus routing, then the bus and master effect chains; an effect extends the output past the longest stem by its declared tail, so frames and durationSec report the tail as well, and anything the mixer cannot execute is refused")),
     ])
 }
 
@@ -623,7 +1211,9 @@ mod tests {
 
     #[test]
     fn unwired_ops_answer_handled_false() {
-        let r = dispatch("library_audio", "peaks", &parse("{}"));
+        // kbw is absorbed but not wired - peaks was this sample until it moved, which is exactly the
+        // kind of judge a migration has to update rather than leave asserting the old world.
+        let r = dispatch("library_audio", "kbw", &parse("{}"));
         assert_eq!(r.get("handled").unwrap().render(), "false");
         assert_eq!(r.get("engine").unwrap().render(), "\"js\"");
     }

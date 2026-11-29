@@ -4,7 +4,7 @@
 // subcommands, and everything else stays on the JS side by default. The registry is a map, not a
 // claim of completeness.
 //
-// The tool list mirrors lib/core.mjs TOOLS (16 entries as of this port); the rust_ops lists name
+// The tool list mirrors lib/core.mjs TOOLS (17 entries as of this port); the rust_ops lists name
 // only what this crate really implements, each verified by the selfcheck cross-check section; the
 // dispatched lists name what `kohane-decoder op <tool> <op>` answers in place of the JS original.
 use crate::json::Json;
@@ -22,13 +22,14 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface { name: "library_query", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_detect", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_sniff", rust_ops: &[], dispatched: &[] },
+        ToolSurface { name: "library_flp", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_vcs", rust_ops: &[], dispatched: &[] },
         ToolSurface {
             name: "library_audio",
-            rust_ops: &["kbs", "kbw", "kbv", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix"],
-            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix"],
+            rust_ops: &["kbs", "kbw", "kbv", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
+            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "peaks", "sweep", "export"],
         },
-        ToolSurface { name: "library_format", rust_ops: &["sf2", "fxp", "lm4"], dispatched: &[] },
+        ToolSurface { name: "library_format", rust_ops: &["sf2", "fxp", "lm4", "kpb-build", "kpb-verify"], dispatched: &["kpb-build", "kpb-verify"] },
         ToolSurface { name: "library_plugin", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_sessions", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_decrypt", rust_ops: &[], dispatched: &[] },
@@ -73,17 +74,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_all_sixteen_tools() {
+    fn registry_lists_all_seventeen_tools() {
         let all = tools();
-        assert_eq!(all.len(), 16);
+        assert_eq!(all.len(), 17);
         assert!(all.iter().any(|t| t.name == "library_audio"));
         assert!(all.iter().any(|t| t.name == "library_format"));
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        assert_eq!(audio.rust_ops.len(), 11);
-        assert_eq!(audio.dispatched.len(), 5);
+        assert_eq!(audio.rust_ops.len(), 14);
+        assert_eq!(audio.dispatched.len(), 8);
         let fmt = all.iter().find(|t| t.name == "library_format").unwrap();
-        assert_eq!(fmt.rust_ops.len(), 3);
+        assert_eq!(fmt.rust_ops.len(), 5);
+        assert_eq!(fmt.dispatched.len(), 2);
     }
 
     #[test]

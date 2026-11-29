@@ -1,0 +1,235 @@
+// flp.mjs - read and write FL Studio projects (FLhd/FLdt) as a KID-native capability.
+//
+// The container is `FLhd` + u32 header length + header + `FLdt` + u32 data length + data (+ tail).
+// The header body is three little-endian u16: format, channel count, ppq. The data block is a stream
+// of {id, size, payload} records whose length encoding depends on the id:
+//   id < 64   -> 1 byte payload
+//   64..127   -> 2 bytes
+//   128..191  -> 4 bytes
+//   id >= 192 -> VLQ length, then that many bytes
+// That rule alone is enough to split any project into records without knowing their meaning, which
+// is what makes a writer trustworthy: a round trip has to come back byte for byte.
+//
+// Event ids below are the ones this project has evidence for (see
+// research/fl-studio/notes/flp-event-map.md). Unknown ids are kept verbatim rather than dropped,
+// so a read/write cycle never loses data it did not understand.
+import fs from "node:fs";
+
+export const FLP_EVENT = {
+  21: "channelType",
+  22: "mixerRoute",
+  64: "channelBlock",
+  65: "patternHeader",
+  98: "effectSlot",
+  128: "slotParam",
+  147: "mixerTrackParamA",
+  149: "mixerTrackParamB",
+  154: "mixerTrackParamC",
+  155: "slotParamB",
+  156: "tempo",
+  193: "patternName",
+  196: "samplerPath",
+  199: "version",
+  201: "slotParamC",
+  203: "name",
+  204: "trackName",
+  212: "slotIndex",
+  213: "pluginBlob",
+  225: "fixedTailBlock",
+  233: "playlist",
+  235: "mixerTrack",
+  236: "mixerTrackParamD",
+  238: "automationClipState",
+  239: "automationClipName",
+};
+
+// ---------------------------------------------------------------- container
+
+export function readFlpContainer(file) {
+  const buf = fs.readFileSync(file);
+  if (buf.toString("latin1", 0, 4) !== "FLhd") throw new Error("not an FLhd container");
+  const headerSize = buf.readUInt32LE(4);
+  const header = buf.subarray(8, 8 + headerSize);
+  const dtAt = 8 + headerSize;
+  if (buf.toString("latin1", dtAt, dtAt + 4) !== "FLdt") throw new Error("missing FLdt block");
+  const dataSize = buf.readUInt32LE(dtAt + 4);
+  const data = buf.subarray(dtAt + 8, dtAt + 8 + dataSize);
+  const tail = buf.subarray(dtAt + 8 + dataSize);
+  return {
+    buf, header, data, tail, headerSize, dataSize,
+    format: headerSize >= 2 ? header.readUInt16LE(0) : null,
+    channelCount: headerSize >= 4 ? header.readUInt16LE(2) : null,
+    ppq: headerSize >= 6 ? header.readUInt16LE(4) : null,
+  };
+}
+
+// ---------------------------------------------------------------- event stream
+
+export function parseFlpEvents(data) {
+  const events = [];
+  let at = 0;
+  while (at < data.length) {
+    const id = data[at++];
+    let size;
+    if (id < 64) size = 1;
+    else if (id < 128) size = 2;
+    else if (id < 192) size = 4;
+    else {
+      size = 0;
+      let shift = 0;
+      for (;;) {
+        const b = data[at++];
+        size |= (b & 0x7f) << shift;
+        if (!(b & 0x80)) break;
+        shift += 7;
+        if (shift > 28) throw new Error(`varint too long at ${at}`);
+      }
+    }
+    if (at + size > data.length) throw new Error(`event 0x${id.toString(16)} at ${at - 1} runs past the end`);
+    events.push({ id, size, payload: data.subarray(at, at + size) });
+    at += size;
+  }
+  return events;
+}
+
+function vlq(value) {
+  const out = [];
+  let v = value;
+  do { out.push(v & 0x7f); v >>>= 7; } while (v > 0);
+  for (let i = 0; i < out.length - 1; i++) out[i] |= 0x80;
+  return Buffer.from(out);
+}
+
+export function serializeFlpEvents(events) {
+  const parts = [];
+  for (const e of events) {
+    const payload = e.payload ?? Buffer.alloc(e.size ?? 0);
+    const head = Buffer.from([e.id]);
+    if (e.id < 64) parts.push(head, payload.subarray(0, 1));
+    else if (e.id < 128) parts.push(head, payload.subarray(0, 2));
+    else if (e.id < 192) parts.push(head, payload.subarray(0, 4));
+    else parts.push(head, vlq(payload.length), payload);
+  }
+  return Buffer.concat(parts);
+}
+
+export function writeFlpContainer(file, container, events, options = {}) {
+  const data = serializeFlpEvents(events);
+  const tailLen = container.tail ? container.tail.length : 0;
+  const out = Buffer.alloc(8 + container.header.length + 8 + data.length + tailLen);
+  out.write("FLhd", 0, "latin1");
+  out.writeUInt32LE(container.header.length, 4);
+  container.header.copy(out, 8);
+  // The header's second u16 is the channel count FL preallocates its channel table from. Copying the
+  // source project's value while writing a different number of channel blocks makes FL read a
+  // thirteen-channel stream as if only one channel existed. A round trip leaves it untouched; a
+  // rebuild must pass the real block count.
+  if (Number.isInteger(options.channelCount) && options.channelCount >= 0 && container.header.length >= 4) {
+    out.writeUInt16LE(options.channelCount, 8 + 2);
+  }
+  const at = 8 + container.header.length;
+  out.write("FLdt", at, "latin1");
+  out.writeUInt32LE(data.length, at + 4);
+  data.copy(out, at + 8);
+  if (tailLen) container.tail.copy(out, at + 8 + data.length);
+  fs.writeFileSync(file, out);
+  return { bytes: out.length, events: events.length };
+}
+
+// ---------------------------------------------------------------- semantics
+
+function utf16z(payload) {
+  const end = payload.length - (payload.length % 2);
+  let cut = end;
+  for (let i = 0; i + 1 < end; i += 2) {
+    if (payload[i] === 0 && payload[i + 1] === 0) { cut = i; break; }
+  }
+  return payload.subarray(0, cut).toString("utf16le");
+}
+
+function ascii(payload) {
+  let end = payload.length;
+  for (let i = 0; i < payload.length; i++) if (payload[i] === 0) { end = i; break; }
+  return payload.subarray(0, end).toString("latin1");
+}
+
+/** A short human-readable rendering of one event, or null when the id carries no known text. */
+export function flpEventText(event) {
+  const { id, payload } = event;
+  switch (id) {
+    case 21: return `channelType ${payload.readUInt8(0)}`;
+    case 22: return `mixerRoute ${payload.readUInt16LE(0)}`;
+    case 156: return `tempo ${payload.readUInt32LE(0) / 1000}`;
+    case 193: return `patternName "${utf16z(payload)}"`;
+    case 196: return `samplerPath "${utf16z(payload)}"`;
+    case 199: return `version "${ascii(payload)}"`;
+    case 203: return `name "${utf16z(payload)}"`;
+    case 204: return `trackName "${utf16z(payload)}"`;
+    case 212: return payload.length >= 6 ? `slotIndex ${payload.readUInt16LE(4)}` : null;
+    // Ids whose meaning is established but whose value layout is not decoded yet: report the name,
+    // never a guessed value.
+    default: return FLP_EVENT[id] || null;
+  }
+}
+
+/** Structured summary of a project: header facts plus the semantics this project has evidence for. */
+export function summarizeFlp(file) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  const counts = {};
+  let tempo = null, version = null;
+  const patternNames = [], samplerPaths = [], names = [], trackNames = [];
+  let pluginBlobs = 0, channelBlocks = 0, mixerTracks = 0, effectSlots = 0;
+  for (const e of events) {
+    counts[e.id] = (counts[e.id] || 0) + 1;
+    switch (e.id) {
+      case 64: channelBlocks++; break;
+      case 98: effectSlots++; break;
+      case 156: tempo = e.payload.readUInt32LE(0) / 1000; break;
+      case 193: patternNames.push(utf16z(e.payload)); break;
+      case 196: samplerPaths.push(utf16z(e.payload)); break;
+      case 199: version = ascii(e.payload); break;
+      case 203: names.push(utf16z(e.payload)); break;
+      case 204: trackNames.push(utf16z(e.payload)); break;
+      case 213: pluginBlobs++; break;
+      case 235: mixerTracks++; break;
+    }
+  }
+  return {
+    ok: true,
+    path: file,
+    bytes: c.buf.length,
+    format: c.format,
+    declaredChannels: c.channelCount,
+    ppq: c.ppq,
+    tempo,
+    version,
+    eventCount: events.length,
+    channelBlocks,
+    mixerTracks,
+    effectSlots,
+    pluginBlobs,
+    patternNames,
+    samplerPaths,
+    names,
+    trackNames,
+    eventCounts: counts,
+  };
+}
+
+/** Round-trip check: parse a project, serialize it again, and compare against the original bytes. */
+export function verifyFlpRoundTrip(file, outFile) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  const result = writeFlpContainer(outFile, c, events);
+  const a = fs.readFileSync(file);
+  const b = fs.readFileSync(outFile);
+  const identical = a.length === b.length && a.equals(b);
+  let firstDiff = -1;
+  if (!identical) {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] !== b[i]) { firstDiff = i; break; }
+    }
+  }
+  return { ok: identical, identical, events: result.events, bytes: result.bytes, originalBytes: a.length, firstDiff };
+}

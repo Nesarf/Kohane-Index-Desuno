@@ -14,7 +14,7 @@
 // the same bytes and the cross-check is byte-exact). The KBA1 container is tier 2 (ADPCM) and the
 // FLAC stream is byte-identical with deps/decoders/flac-encoder.mjs.
 use kohane_decoder::parsers::{fxp, kbmedia, lm4, sf2};
-use kohane_decoder::{adpcm, dispatch, flac, kba, kbb, kbi, mix, registry, roles, synth, ztdw};
+use kohane_decoder::{adpcm, aes, dispatch, flac, kba, kbb, kbi, kpb, mix, registry, roles, sha256, synth, ztdw};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -159,6 +159,8 @@ fn main() -> ExitCode {
         Some("op") => cmd_op(&args),
         Some("synth") => cmd_synth(&args),
         Some("roles") => cmd_roles(&args),
+        Some("gcm") => cmd_gcm(&args),
+        Some("kpb") => cmd_kpb(&args),
         Some("capabilities") => {
             println!("{}", kbmedia::capabilities().render());
             ExitCode::SUCCESS
@@ -192,6 +194,7 @@ fn main() -> ExitCode {
             eprintln!("       kohane-decoder op <tool> <op> [args.json|-]");
             eprintln!("       kohane-decoder synth <score.json>");
             eprintln!("       kohane-decoder roles <sourceName> [category]");
+            eprintln!("       kohane-decoder gcm <key-hex 64> <iv-hex 24> <in> [out]");
             ExitCode::from(2)
         }
     }
@@ -737,10 +740,183 @@ fn cmd_op(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn bytes_of_hex(text: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() % 2 != 0 {
+        return Err(format!("hex needs an even number of digits, got {}", clean.len()));
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for pair in clean.chunks(2) {
+        let digits: String = pair.iter().collect();
+        out.push(u8::from_str_radix(&digits, 16).map_err(|_| format!("not hex: {digits}"))?);
+    }
+    Ok(out)
+}
+
+/// gcm <key-hex 64> <iv-hex 24> <in> [out]
+///
+/// Encrypts the input file's bytes and reports the ciphertext and the tag. This subcommand exists
+/// so the envelope can be cross-checked against node's crypto byte for byte before anything is
+/// sealed with it: the JS side is the reference, and an implementation that is only self-consistent
+/// would produce bundles nothing else could open.
+fn cmd_gcm(args: &[String]) -> ExitCode {
+    let (Some(key_hex), Some(iv_hex), Some(input)) = (args.get(2), args.get(3), args.get(4)) else {
+        eprintln!("usage: kohane-decoder gcm <key-hex (64 digits)> <iv-hex (24 digits)> <in> [out]");
+        return ExitCode::from(2);
+    };
+    let key = match bytes_of_hex(key_hex) {
+        Ok(v) if v.len() == 32 => v,
+        Ok(v) => {
+            eprintln!("key must be 32 bytes, got {}", v.len());
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let iv = match bytes_of_hex(iv_hex) {
+        Ok(v) if v.len() == 12 => v,
+        Ok(v) => {
+            eprintln!("iv must be 12 bytes, got {}", v.len());
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let plain = match fs::read(input) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("cannot read {input}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let key: [u8; 32] = key.try_into().expect("length checked above");
+    let iv: [u8; 12] = iv.try_into().expect("length checked above");
+    let (ct, tag) = aes::gcm_encrypt(&key, &iv, &plain);
+    if let Some(out) = args.get(5) {
+        if let Err(e) = fs::write(out, &ct) {
+            eprintln!("cannot write {out}: {e}");
+            return ExitCode::from(1);
+        }
+    }
+    println!(
+        "{}",
+        kohane_decoder::json::Json::obj(vec![
+            ("ct", kohane_decoder::json::Json::str(hex_of(&ct))),
+            ("ctBytes", kohane_decoder::json::Json::int(ct.len() as i64)),
+            ("tag", kohane_decoder::json::Json::str(hex_of(&tag))),
+        ])
+        .render()
+    );
+    ExitCode::SUCCESS
+}
+
+/// kpb open <libraryDir> <bundle>
+///
+/// Opens a bundle with the key this installation derives and reports the payload's identity rather
+/// than its bytes: a bundle carries its media base64-encoded, so the payload of a real piece is tens
+/// of megabytes and printing it proves nothing a digest does not. The digest is over the payload's
+/// re-serialised JSON, which is the shape the tag covers - so matching the JS side's digest says the
+/// two implementations agree on both the cipher and the serialisation.
+fn cmd_kpb(args: &[String]) -> ExitCode {
+    let Some(verb) = args.get(2).map(String::as_str) else {
+        eprintln!("usage: kohane-decoder kpb open <libraryDir> <bundle>");
+        return ExitCode::from(2);
+    };
+    match verb {
+        "open" => {
+            let (Some(dir), Some(file)) = (args.get(3), args.get(4)) else {
+                eprintln!("usage: kohane-decoder kpb open <libraryDir> <bundle>");
+                return ExitCode::from(2);
+            };
+            let key = match kpb::load_key(std::path::Path::new(dir)) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let raw = match fs::read(file) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    eprintln!("cannot read {file}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let envelope = match kpb::read_bundle(&raw) {
+                Ok(env) => env,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let payload = match kpb::open_payload(&key, &envelope) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let bundle = match kpb::manifest(&payload) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let text = payload.render();
+            let capabilities = match bundle.get("capabilities") {
+                Some(arr) => arr.clone(),
+                None => kohane_decoder::json::Json::Arr(Vec::new()),
+            };
+            let media_files = match payload.get("media").and_then(|m| m.get("files")) {
+                Some(kohane_decoder::json::Json::Arr(files)) => files.len() as i64,
+                _ => 0,
+            };
+            println!(
+                "{}",
+                kohane_decoder::json::Json::obj(vec![
+                    ("ok", kohane_decoder::json::Json::Bool(true)),
+                    ("name", kohane_decoder::json::Json::str(kpb::bundle_text(bundle, "name", ""))),
+                    ("version", kohane_decoder::json::Json::str(kpb::bundle_text(bundle, "version", "0.0.0"))),
+                    ("capabilities", capabilities),
+                    ("mediaFiles", kohane_decoder::json::Json::int(media_files)),
+                    ("payloadBytes", kohane_decoder::json::Json::int(text.len() as i64)),
+                    ("payloadSha256", kohane_decoder::json::Json::str(sha256::digest_hex(text.as_bytes()))),
+                ])
+                .render()
+            );
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("unknown kpb verb {other} (only open is wired here)");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn cmd_synth(args: &[String]) -> ExitCode {
     let Some(score_file) = args.get(2) else {
-        eprintln!("usage: kohane-decoder synth <score.json>");
+        eprintln!("usage: kohane-decoder synth <score.json> [--dump <samples.f64>]");
         return ExitCode::from(2);
+    };
+    // --dump writes the raw little-endian f64 sample vector. The receipt's digest says two
+    // implementations differ; it cannot say by how much, and "differs by one ulp" and "differs by
+    // an envelope boundary" are the same sentence to a hash. A cross-check needs the samples.
+    let dump_path = match (args.get(3).map(String::as_str), args.get(4)) {
+        (Some("--dump"), Some(path)) => Some(path.clone()),
+        (Some(other), _) => {
+            eprintln!("unknown argument {other} (only --dump <samples.f64> is accepted)");
+            return ExitCode::from(2);
+        }
+        _ => None,
     };
     let text = match fs::read_to_string(score_file) {
         Ok(s) => s,
@@ -758,6 +934,16 @@ fn cmd_synth(args: &[String]) -> ExitCode {
     };
     match synth::synthesize(&score) {
         Ok(out) => {
+            if let Some(path) = dump_path {
+                let mut bytes = Vec::with_capacity(out.samples.len() * 8);
+                for s in &out.samples {
+                    bytes.extend_from_slice(&s.to_le_bytes());
+                }
+                if let Err(e) = fs::write(&path, &bytes) {
+                    eprintln!("cannot write {path}: {e}");
+                    return ExitCode::from(1);
+                }
+            }
             println!("{}", out.to_json().render());
             ExitCode::SUCCESS
         }
