@@ -153,6 +153,35 @@ function ascii(payload) {
   return payload.subarray(0, end).toString("latin1");
 }
 
+/**
+ * A text event's payload, in whichever encoding the file used.
+ *
+ * FL Studio 12 and later write these as UTF-16LE; 11 and earlier wrote single-byte Latin-1 into the
+ * same event ids, and the FLP header does not say which. Decoding every payload as UTF-16 turned an
+ * FL 11 project's "DRUMS" - five bytes, `44 52 55 4D 53` - into "剄䵕S", which is what a reader that
+ * assumed one encoding produced for two real demo songs before this existed.
+ *
+ * Three questions, in order, because each one is decisive when it answers:
+ *   1. Is the second byte zero? Then this is UTF-16LE: an ASCII name in it is `c 0 c 0 ...`, and no
+ *      single-byte encoding puts a zero after the first character.
+ *   2. Does the Latin-1 reading come out as printable ASCII? Then it is a Latin-1 name, and this
+ *      also settles a payload with a trailing zero - "VOX\0" is four bytes, even length, one high
+ *      byte zero, and a byte-count heuristic alone called it UTF-16 and produced "佖X".
+ *   3. Otherwise UTF-16LE, which at that point has to be a name in a script whose characters are
+ *      two non-zero bytes.
+ *
+ * The boundary this cannot settle is a one-character non-ASCII name: `2D 4E` is "中" in UTF-16LE
+ * and "-N" in Latin-1, and both are plausible readings of four hex digits. Two or more such
+ * characters are decided correctly, because Latin-1 then produces control bytes. Stating the
+ * boundary is better than a rule that only looks total.
+ */
+function textOf(payload) {
+  if (payload.length >= 2 && payload[1] === 0) return utf16z(payload);
+  const latin = ascii(payload);
+  if (latin.length > 0 && /^[\x20-\x7e]*$/.test(latin)) return latin;
+  return utf16z(payload);
+}
+
 /** A short human-readable rendering of one event, or null when the id carries no known text. */
 export function flpEventText(event) {
   const { id, payload } = event;
@@ -160,11 +189,11 @@ export function flpEventText(event) {
     case 21: return `channelType ${payload.readUInt8(0)}`;
     case 22: return `mixerRoute ${payload.readUInt16LE(0)}`;
     case 156: return `tempo ${payload.readUInt32LE(0) / 1000}`;
-    case 193: return `patternName "${utf16z(payload)}"`;
-    case 196: return `samplerPath "${utf16z(payload)}"`;
+    case 193: return `patternName "${textOf(payload)}"`;
+    case 196: return `samplerPath "${textOf(payload)}"`;
     case 199: return `version "${ascii(payload)}"`;
-    case 203: return `name "${utf16z(payload)}"`;
-    case 204: return `trackName "${utf16z(payload)}"`;
+    case 203: return `name "${textOf(payload)}"`;
+    case 204: return `trackName "${textOf(payload)}"`;
     case 212: return payload.length >= 6 ? `slotIndex ${payload.readUInt16LE(4)}` : null;
     // Ids whose meaning is established but whose value layout is not decoded yet: report the name,
     // never a guessed value.
@@ -186,11 +215,11 @@ export function summarizeFlp(file) {
       case 64: channelBlocks++; break;
       case 98: effectSlots++; break;
       case 156: tempo = e.payload.readUInt32LE(0) / 1000; break;
-      case 193: patternNames.push(utf16z(e.payload)); break;
-      case 196: samplerPaths.push(utf16z(e.payload)); break;
+      case 193: patternNames.push(textOf(e.payload)); break;
+      case 196: samplerPaths.push(textOf(e.payload)); break;
       case 199: version = ascii(e.payload); break;
-      case 203: names.push(utf16z(e.payload)); break;
-      case 204: trackNames.push(utf16z(e.payload)); break;
+      case 203: names.push(textOf(e.payload)); break;
+      case 204: trackNames.push(textOf(e.payload)); break;
       case 213: pluginBlobs++; break;
       case 235: mixerTracks++; break;
     }

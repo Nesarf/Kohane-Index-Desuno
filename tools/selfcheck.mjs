@@ -5521,6 +5521,31 @@ ok("summary counts channel blocks and mixer tracks",
   flpSummary.channelBlocks > 0 && flpSummary.mixerTracks > 0,
   `blocks=${flpSummary.channelBlocks} mixer=${flpSummary.mixerTracks}`);
 
+{
+  // The same text event carries either encoding, and the file does not say which: FL Studio 12 and
+  // later write UTF-16LE, 11 and earlier write single-byte Latin-1 into the same ids. Reading both
+  // as UTF-16 turned an FL 11 project's "DRUMS" into unreadable characters for two real demo songs,
+  // and no judge noticed because none of them looked at whether a name could be read.
+  const flpMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "lib", "flp.mjs")).href);
+  const wide = Buffer.from("DRUMS", "utf16le"); // ten bytes, every second one zero
+  const narrow = Buffer.from("DRUMS", "latin1"); // five bytes, odd length
+  const wideText = flpMod.flpEventText({ id: 204, payload: wide });
+  const narrowText = flpMod.flpEventText({ id: 204, payload: narrow });
+  // The one that a byte-count heuristic gets wrong: Latin-1 with a trailing zero is even length and
+  // carries one high byte zero. It is a real case - one track in a real demo project reads "佖X"
+  // instead of "VOX" when the count decides.
+  const padded = Buffer.concat([Buffer.from("VOX", "latin1"), Buffer.alloc(1)]);
+  const paddedText = flpMod.flpEventText({ id: 204, payload: padded });
+  // And a name in a script whose characters are two non-zero bytes stays UTF-16, because the Latin-1
+  // reading of those four bytes is full of control characters.
+  const cjkWide = Buffer.from("中文", "utf16le");
+  const cjkText = flpMod.flpEventText({ id: 204, payload: cjkWide });
+  ok("a text event is read in whichever encoding the file used",
+    wideText === 'trackName "DRUMS"' && narrowText === 'trackName "DRUMS"' &&
+    paddedText === 'trackName "VOX"' && cjkText === 'trackName "中文"',
+    JSON.stringify({ wide: wideText, narrow: narrowText, paddedLatin1: paddedText, cjk: cjkText }));
+}
+
 const rtPath = path.join(TMP, "flp-roundtrip.flp");
 const rt = await flpTool.execute({ op: "verify", path: FL_FLP, out: rtPath });
 ok("round trip is byte for byte identical", rt.ok === true && rt.identical === true, `events=${rt.events}`);
