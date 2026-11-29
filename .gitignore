@@ -70,3 +70,6 @@ rust/embed/bundle.kpb
 # pictures (the largest is 31 MB) gathered for study, and pushing them would grow the history with
 # material this project neither produces nor ships.
 kohane!!!/
+# Every crate's build tree, not only the decoder's: a target directory is generated from the
+# source beside it and a fresh checkout rebuilds it.
+rust/host/target/

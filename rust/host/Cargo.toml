@@ -1,0 +1,10 @@
+[package]
+name = "kid-plugin-host"
+version = "0.1.0"
+edition = "2021"
+
+# Only the offline path is wanted here: no audio device, no realtime playback.
+# process-isolation keeps the plugin in its own process so a crash cannot take the
+# host down with it, which is the shape KID's "explicit switch" needs.
+[dependencies]
+vst3-host = { version = "0.11.1", default-features = false, features = ["process-isolation"] }

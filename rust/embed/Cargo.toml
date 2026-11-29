@@ -1,0 +1,8 @@
+[package]
+name = "kohane-embed"
+version = "0.1.0"
+edition = "2021"
+description = "A binary that carries a .kpb inside itself. This is the embedding half of music-embed: include_bytes! puts the piece in the data section at build time, so its presence is a build-time fact rather than a run-time claim."
+
+[dependencies]
+kohane-decoder = { path = "../decoders" }
