@@ -37,7 +37,13 @@ const FLP_SAMPLE = path.join(ROOT, "research", "fl-studio", "samples", "formats"
 // pass to trace back to a directory that no longer existed. A separate directory under the system
 // temp root is nobody else's to clean.
 const FLP_FIXTURE = path.join(os.tmpdir(), "kohane-flp-fixture", "flp-fixture.flp");
-const FL_FLP = fs.existsSync(FLP_SAMPLE) ? FLP_SAMPLE : makeFlpFixture(FLP_FIXTURE);
+// The fixture is ALWAYS built, not only when the sample is missing. Two kinds of judge need two kinds
+// of input: the ones about a real project's content run on the sample when this machine has it, and
+// the ones about a shape run on a file whose shape is known. Writing the shape judges against
+// whichever file happened to be present made them pass on CI and fail locally, because the sample has
+// 44 channels and the fixture has four.
+makeFlpFixture(FLP_FIXTURE);
+const FL_FLP = fs.existsSync(FLP_SAMPLE) ? FLP_SAMPLE : FLP_FIXTURE;
 
 /** The varint the FLP event stream uses for ids at or above 192. */
 function flpVarint(value) {
@@ -75,9 +81,12 @@ function makeFlpFixture(file) {
 
   for (let c = 0; c < 4; c++) {
     event(64, Buffer.from([c, 0]));
-    event(21, Buffer.from([0]));
+    event(21, Buffer.from([c === 2 ? 4 : 0])); // one synth among the samplers
     event(203, Buffer.from(`channel ${c}`, "latin1"));
     event(22, Buffer.from([c + 1, 0]));
+    // One channel carries a sample path, so the judge for "a sampler channel names its sample" has
+    // something to read rather than a project where every channel is a synth.
+    if (c === 1) event(196, Buffer.from("/samples/kick.wav", "latin1"));
   }
 
   for (let p = 0; p < 2; p++) {
@@ -5927,6 +5936,116 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
     const beyond = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: appendOut, pattern: 9999, notes: original });
     ok("a pattern index that is not there is refused by the writer too",
       beyond.ok === false && /no pattern 9999/.test(beyond.note || ""), beyond.note);
+  }
+
+  {
+    // A part called ch0 tells a caller nothing. The project's channel table does: it says what each
+    // channel is, whether it is a sampler and which file it points at, and that is the join worth
+    // having. The shape judges run on the generated fixture, whose four channels are known; the two
+    // that ask about a real project run on whichever file is present.
+    const flpMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "lib", "flp.mjs")).href);
+    const channels = flpMod.readFlpChannels(FLP_FIXTURE);
+    ok("the channel table is read one block at a time",
+      Array.isArray(channels) && channels.length === 4 &&
+      channels.every((c) => Number.isInteger(c.iid) && c.name !== null && c.type !== null),
+      `${channels.length} channel(s): ${JSON.stringify(channels.map((c) => [c.iid, c.type, c.name]))}`);
+    ok("a channel carries its kind, not only a raw type number",
+      channels.filter((c) => c.type === 0).every((c) => c.kind === "sampler") &&
+      channels.filter((c) => c.type === 4).every((c) => c.kind === "synth"),
+      JSON.stringify(channels.map((c) => [c.type, c.kind])));
+    const withSample = channels.filter((c) => c.samplerPath);
+    ok("a sampler channel names the sample it points at",
+      withSample.length === 1 && /kick\.wav$/.test(withSample[0].samplerPath),
+      JSON.stringify(withSample.map((c) => [c.iid, c.samplerPath])));
+    // The strongest test of "the channel table does not swallow the mixer" is not what the table does
+    // NOT contain - a channel block legitimately carries a plugin factory name, so FPC and Harmor are
+    // correct entries - it is that the table has exactly one entry per channel block the stream holds.
+    // Two independent counts over the same stream is what makes it a judge.
+    const sampleChannels = flpMod.readFlpChannels(FL_FLP);
+    const sampleSummary = await flpTool.execute({ path: FL_FLP });
+    ok("the channel table has one entry per channel block",
+      sampleChannels.length === sampleSummary.channelBlocks,
+      `table=${sampleChannels.length} blocks=${sampleSummary.channelBlocks}`);
+
+    const withNames = await flpTool.execute({ op: "score", path: FLP_FIXTURE, pattern: 0 });
+    ok("a part is named from the project's channel table, not from its index",
+      withNames.ok === true && withNames.score.parts.length > 0 &&
+      withNames.score.parts.every((p) => /^channel \d+$/.test(p)),
+      JSON.stringify(withNames.score.parts));
+    ok("the score reports what each of its channels is",
+      Array.isArray(withNames.channels) && withNames.channels.length === withNames.score.parts.length &&
+      withNames.channels.every((c) => typeof c.part === "string" && c.kind !== null),
+      JSON.stringify(withNames.channels));
+    ok("the assumption says where the part names came from",
+      typeof withNames.assumptions.partNamesFrom === "string" && /channel table/.test(withNames.assumptions.partNamesFrom),
+      withNames.assumptions.partNamesFrom);
+    // Every part name has to be traceable to a channel of the project it came from - either the name
+    // itself or the fallback - so a part name nobody can explain is a bug rather than a preference.
+    const realScore = await flpTool.execute({ op: "score", path: FL_FLP, pattern: 0 });
+    const realChannels = flpMod.readFlpChannels(FL_FLP);
+    const explainable = realScore.score.parts.every((p) => realChannels.some((c) => {
+      const declared = (c.name || "").trim();
+      return p === declared || p === `ch${c.iid}` || p === `${declared || `ch${c.iid}`}#${c.iid}`;
+    }));
+    ok("every part name traces back to a channel of the project",
+      realScore.ok === true && explainable,
+      `parts=${JSON.stringify(realScore.score.parts.slice(0, 6))} of ${realScore.score.parts.length}`);
+
+    // Two channels sharing a name is a real shape, and a score keyed by part would merge them into one
+    // lane without saying so. The fallback appends the channel index and reports the rename.
+    const dupEvents = (() => {
+      const parts = [];
+      const event = (id, payload) => {
+        parts.push(Buffer.from([id]));
+        if (id < 64) parts.push(payload.subarray(0, 1));
+        else if (id < 128) parts.push(payload.subarray(0, 2));
+        else if (id < 192) parts.push(payload.subarray(0, 4));
+        else { parts.push(flpVarint(payload.length)); parts.push(payload); }
+      };
+      const t = Buffer.alloc(4); t.writeUInt32LE(120000, 0); event(156, t);
+      for (let c = 0; c < 2; c++) {
+        event(64, Buffer.from([c, 0]));
+        event(21, Buffer.from([0]));
+        event(203, Buffer.from("Piano", "latin1")); // the same name twice
+      }
+      const head = Buffer.alloc(2); head.writeUInt16LE(1, 0); event(65, head);
+      const notes = Buffer.alloc(48);
+      for (let n = 0; n < 2; n++) {
+        const at = n * 24;
+        notes.writeUInt32LE(n * 384, at);
+        notes.writeUInt16LE(0x4000, at + 4);
+        notes.writeUInt16LE(n, at + 6); // one note on each channel
+        notes.writeUInt32LE(96, at + 8);
+        notes.writeUInt16LE(60 + n, at + 12);
+        notes.writeUInt8(120, at + 16);
+        notes.writeUInt8(64, at + 18);
+        notes.writeUInt8(64, at + 20);
+        notes.writeUInt8(100, at + 21);
+        notes.writeUInt8(128, at + 22);
+        notes.writeUInt8(128, at + 23);
+      }
+      event(224, notes);
+      const data = Buffer.concat(parts);
+      const header = Buffer.alloc(6);
+      header.writeUInt16LE(4, 2);
+      header.writeUInt16LE(96, 4);
+      const out = Buffer.alloc(8 + 6 + 8 + data.length);
+      out.write("FLhd", 0, "latin1");
+      out.writeUInt32LE(6, 4);
+      header.copy(out, 8);
+      out.write("FLdt", 14, "latin1");
+      out.writeUInt32LE(data.length, 18);
+      data.copy(out, 22);
+      const file = path.join(os.tmpdir(), "kohane-flp-fixture", "dup-names.flp");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, out);
+      return file;
+    })();
+    const dup = await flpTool.execute({ op: "score", path: dupEvents, pattern: 0 });
+    ok("two channels with one name stay two parts and the rename is reported",
+      dup.ok === true && dup.score.parts.length === 2 && new Set(dup.score.parts).size === 2 &&
+      Array.isArray(dup.assumptions.partRenames) && dup.assumptions.partRenames.length === 1,
+      `parts=${JSON.stringify(dup.score.parts)} renames=${JSON.stringify(dup.assumptions.partRenames)}`);
   }
 }
 

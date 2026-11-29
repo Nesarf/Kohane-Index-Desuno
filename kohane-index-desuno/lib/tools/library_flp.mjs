@@ -7,7 +7,7 @@
 // that way - a top-level expression over a core name would throw before core is ready.
 
 import { TOOL_INPUT_SCHEMAS } from "../tool-schemas.mjs";
-import { decodeFlpNotes, flpEventText, flpToScore, parseFlpEvents, readFlpContainer, summarizeFlp, verifyFlpRoundTrip, writeFlpNotes } from "../flp.mjs";
+import { decodeFlpNotes, flpEventText, flpToScore, parseFlpEvents, readFlpChannels, readFlpContainer, summarizeFlp, verifyFlpRoundTrip, writeFlpNotes } from "../flp.mjs";
 import path from "node:path";
 
 export const library_flp =   {
@@ -81,6 +81,20 @@ export const library_flp =   {
         }
         if (op === "score") {
           const score = flpToScore(target, { pattern: args.pattern, bpm: args.bpm, title: args.title });
+          // The channels the score actually used, so a caller can see what each part is without
+          // reading the project again: the part name came from here, and so did whether the lane is a
+          // sampled instrument or a synth the score can only approximate. The join is done by
+          // recomputing the same fallback the score used rather than by guessing at a second rule.
+          const channelsUsed = readFlpChannels(target)
+            .map((c) => {
+              const declared = (c.name || "").trim();
+              const base = declared || `ch${c.iid}`;
+              const part = score.parts.includes(base) ? base
+                : score.parts.includes(`${base}#${c.iid}`) ? `${base}#${c.iid}`
+                : null;
+              return { iid: c.iid, kind: c.kind, name: c.name, samplerPath: c.samplerPath, pluginName: c.pluginName, part };
+            })
+            .filter((c) => c.part !== null);
           return {
             ok: true,
             op,
@@ -88,6 +102,8 @@ export const library_flp =   {
             score,
             noteCount: score.notes.length,
             partCount: score.parts.length,
+            channels: channelsUsed,
+            channelCount: channelsUsed.length,
             assumptions: score.assumptions,
           };
         }

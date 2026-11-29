@@ -324,6 +324,74 @@ export function notesFromEvents(events, container) {
   };
 }
 
+// ---------------------------------------------------------------- channels
+
+/**
+ * The project's channel table: what each channel is, not just that a note came from channel 7.
+ *
+ * A channel block runs from its `64` record to the next `64` or to a project-level record (`65` opens
+ * the pattern section, `233` the playlist), and it carries four things worth having: `21` its type
+ * (0 sampler, 2 native, 3 layer, 4 synth, 5 automation), `203` its name, `196` the sample it points
+ * at, and `201` the factory name of the plugin behind it. The reader already decoded names and sample
+ * paths as flat lists; a flat list cannot be joined to a note, which is why a score came out with parts
+ * called ch0 and ch7 while the project itself says Zheng and Trumpet.
+ *
+ * The block has to END on a boundary rather than run to the end of the stream, because `201` and `203`
+ * appear in the mixer section too - the same ids mean a plugin factory and a slot instance name there.
+ * Stopping at `233` is what keeps the channel table from swallowing the mixer.
+ */
+export function readFlpChannels(file) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  return channelsFromEvents(events);
+}
+
+export function channelsFromEvents(events) {
+  const channels = [];
+  let current = null;
+  const flush = () => {
+    if (current) channels.push(current);
+    current = null;
+  };
+
+  for (const e of events) {
+    if (e.id === 64) {
+      flush();
+      current = {
+        iid: e.payload.length >= 2 ? e.payload.readUInt16LE(0) : null,
+        type: null,
+        name: null,
+        samplerPath: null,
+        pluginName: null,
+        mixerRoute: null,
+      };
+      continue;
+    }
+    // A project-level record ends the channel table. Without this the mixer section's own 201/203
+    // records would be added to the last channel, and the last channel would claim a plugin it does
+    // not have.
+    if (e.id === 65 || e.id === 233) { flush(); continue; }
+    if (!current) continue;
+    try {
+      if (e.id === 21 && e.payload.length >= 1) current.type = e.payload.readUInt8(0);
+      else if (e.id === 203) current.name = textOf(e.payload);
+      else if (e.id === 196) current.samplerPath = textOf(e.payload);
+      else if (e.id === 201) current.pluginName = textOf(e.payload);
+      else if (e.id === 22 && e.payload.length >= 2) current.mixerRoute = e.payload.readUInt16LE(0);
+    } catch {
+      // A payload shorter than its id requires is a fact about the file; the field stays null rather
+      // than taking the whole table down with it.
+    }
+  }
+  flush();
+
+  const CHANNEL_TYPES = { 0: "sampler", 2: "native", 3: "layer", 4: "synth", 5: "automation" };
+  for (const ch of channels) {
+    ch.kind = CHANNEL_TYPES[ch.type] !== undefined ? CHANNEL_TYPES[ch.type] : (ch.type === null ? null : `type${ch.type}`);
+  }
+  return channels;
+}
+
 /** A short human-readable rendering of one event, or null when the id carries no known text. */
 export function flpEventText(event) {
   const { id, payload } = event;
@@ -402,8 +470,46 @@ export function summarizeFlp(file) {
 }
 
 /**
+ * A part name per channel, taken from the project's own channel name.
+ *
+ * A score whose parts are called ch0 and ch7 throws away the one thing the project was most explicit
+ * about: the channel table says Zheng, Trumpet, Horse Fiddle. Those names are the reason a caller can
+ * tell what a piece is made of, so they are used - with two rules that keep a name usable as a key.
+ * A channel with no name falls back to ch<iid>, and a name already taken gets #<iid> appended, because
+ * two channels in one project really can share a name and a .kbs keyed by part would merge them
+ * silently. The rename is reported rather than hidden: the caller sees the name and the channel it
+ * came from side by side.
+ */
+function partNamesFor(channels, usedIids) {
+  const byIid = new Map();
+  for (const c of channels) byIid.set(c.iid, c);
+  const names = new Map();
+  const taken = new Set();
+  const renamed = [];
+  for (const iid of usedIids) {
+    const ch = byIid.get(iid);
+    const declared = ch && typeof ch.name === "string" ? ch.name.trim() : "";
+    const base = declared || `ch${iid}`;
+    let name = base;
+    if (taken.has(name)) {
+      name = `${base}#${iid}`;
+      renamed.push({ channel: iid, from: base, to: name, why: "another channel already uses this name" });
+    }
+    taken.add(name);
+    names.set(iid, name);
+    if (!declared) renamed.push({ channel: iid, from: null, to: name, why: "the channel carries no name" });
+  }
+  return { names, renamed };
+}
+
+/**
  * A project as a `.kbs` score, so the notes this reader decodes can be played by the same synth the
  * rest of KID uses instead of only being counted.
+ *
+ * Parts are named from the project's channel table (`readFlpChannels`), so a lane reads Zheng rather
+ * than ch4. That join is the whole point of reading the channel blocks: the score already knew which
+ * channel a note came from, and the project already knew what the channel was called, and neither
+ * fact was worth much on its own.
  *
  * Two things this cannot do, and both are reported in the returned `assumptions` rather than left for
  * a caller to discover:
@@ -423,6 +529,7 @@ export function summarizeFlp(file) {
 export function flpToScore(file, options = {}) {
   const summary = summarizeFlp(file);
   const decoded = decodeFlpNotes(file);
+  const channels = readFlpChannels(file);
   const bpm = Number.isFinite(Number(options.bpm)) && Number(options.bpm) > 0 ? Number(options.bpm) : summary.tempo;
   if (!bpm) {
     throw new Error("the project carries no tempo this reader can find (event 156 is only reliable from FL 11); pass bpm");
@@ -439,19 +546,21 @@ export function flpToScore(file, options = {}) {
   }
 
   const chosen = wantedPattern === null ? decoded.patterns : [decoded.patterns[wantedPattern]];
+
+  // The channels that actually carry a note, named once, before any note is emitted - a note cannot
+  // be given a part name until the whole set is known, because the de-duplication depends on it.
+  const usedIids = [...new Set(chosen.flatMap((p) => p.notes.map((n) => n.channel)))].sort((a, b) => a - b);
+  const { names: partName, renamed } = partNamesFor(channels, usedIids);
+
   const notes = [];
-  const parts = [];
-  const partSeen = new Set();
+  const parts = usedIids.map((iid) => partName.get(iid));
   let zeroLength = 0;
   let offsetTicks = 0;
 
   for (const p of chosen) {
-    // A part is a channel, because that is the unit FL has: every note names one, and two notes on
-    // different channels are different instruments whatever pattern they sit in.
     let highestTick = 0;
     for (const n of p.notes) {
-      const part = `ch${n.channel}`;
-      if (!partSeen.has(part)) { partSeen.add(part); parts.push(part); }
+      const part = partName.get(n.channel);
       const lengthTicks = n.length > 0 ? n.length : defaultDurationTicks;
       if (n.length === 0) zeroLength++;
       notes.push({
@@ -488,6 +597,8 @@ export function flpToScore(file, options = {}) {
       arrangement: wantedPattern === null ? "sequential" : "single-pattern",
       patternOrder: wantedPattern === null ? chosen.map((p) => p.patternName || `#${p.order}`) : undefined,
       bpmFrom: Number(options.bpm) > 0 ? "argument" : "event 156",
+      partNamesFrom: "the project's channel table (event 203), falling back to ch<iid>",
+      partRenames: renamed.length ? renamed : undefined,
       zeroLengthNotes: zeroLength,
       defaultDurationTicks,
       note: wantedPattern === null
