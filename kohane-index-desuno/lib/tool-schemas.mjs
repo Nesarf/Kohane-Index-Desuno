@@ -173,8 +173,8 @@ export const TOOL_INPUT_SCHEMAS = {
       "properties": {
           "op": {
               "type": "string",
-              "enum": ["summary", "verify", "events", "rewrite", "notes"],
-              "description": "summary (default) | verify | events | rewrite | notes"
+              "enum": ["summary", "verify", "events", "rewrite", "notes", "score"],
+              "description": "summary (default) | verify | events | rewrite | notes | score"
           },
           "path": {
               "type": "string",
@@ -190,7 +190,15 @@ export const TOOL_INPUT_SCHEMAS = {
           },
           "pattern": {
               "type": "number",
-              "description": "op=notes: only this pattern (by its index in the stream); omit for every pattern"
+              "description": "op=notes or op=score: only this pattern (by its index in the stream); omit for every pattern"
+          },
+          "bpm": {
+              "type": "number",
+              "description": "op=score: tempo to use when the project carries none this reader can find (FL 10 writes it elsewhere); defaults to event 156"
+          },
+          "title": {
+              "type": "string",
+              "description": "op=score: title for the score; defaults to the project's file name"
           }
       },
       "additionalProperties": false

@@ -5669,6 +5669,73 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
   ok("a pattern that is not there is refused by number, saying how many there are",
     noSuchPattern.ok === false && /no pattern 9999/.test(noSuchPattern.note || "") && /has \d+/.test(noSuchPattern.note || ""),
     noSuchPattern.note);
+
+  {
+    // A score is only worth writing if the synth can play it, so the last assertion here does not
+    // compare the score against itself: it writes the score to a .kbs and hands that file to
+    // library_audio, which replays it. A wrong tick conversion would still produce a well-formed
+    // document; a document that replays is one the rest of KID accepts as music.
+    const one = await flpTool.execute({ op: "score", path: FL_FLP, pattern: 0 });
+    ok("op=score turns one pattern into a score with one part per channel",
+      one.ok === true && one.score.format === "kohane-score" && one.score.notes.length > 0 &&
+      one.score.parts.length >= 1 && one.assumptions.arrangement === "single-pattern",
+      `notes=${one.noteCount} parts=${one.partCount} arrangement=${one.assumptions.arrangement}`);
+
+    // The conversion itself, checked by arithmetic rather than by a second run of the same code:
+    // a note at tick T is T/ppq beats, so its time is T * 60/(bpm*ppq) seconds. The tolerance is the
+    // reader's own rounding rather than a made-up epsilon - round6 keeps six decimals, so a value it
+    // wrote back cannot differ from the exact one by more than half of the last digit.
+    const bpm = one.score.bpm;
+    const perTick = 60 / (bpm * 96);
+    const first = one.score.notes[0];
+    const anyLater = one.score.notes.find((n) => n.t > 0);
+    const expected = anyLater ? anyLater.t : null;
+    const tickOf = anyLater ? Math.round(anyLater.t / perTick) : null;
+    ok("tick is converted through the project's own ppq and tempo",
+      first && first.t === 0 && anyLater !== undefined &&
+      Math.abs(tickOf * perTick - expected) <= 5e-7,
+      `bpm=${bpm} perTick=${perTick.toFixed(9)} second note t=${expected} implies tick ${tickOf}`);
+
+    // Velocity is 0..128 in the file, so the score's 0..1 is that divided by 128. The first note of
+    // the sample project carries 100 and the score must carry 0.78125, not 100/127.
+    ok("velocity is scaled from the file's 0..128 to the score's 0..1",
+      Math.abs(first.vel - 100 / 128) < 1e-6,
+      `${first.vel} vs ${100 / 128}`);
+
+    const whole = await flpTool.execute({ op: "score", path: FL_FLP });
+    const ascending = whole.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
+    ok("laying every pattern end to end gives one ascending timeline and says it is not the arrangement",
+      whole.ok === true && ascending && whole.assumptions.arrangement === "sequential" &&
+      /not the arrangement/.test(whole.assumptions.note || ""),
+      `notes=${whole.noteCount} parts=${whole.partCount} arrangement=${whole.assumptions.arrangement}`);
+
+    const scorePath = path.join(TMP, "flp-score.kbs");
+    fs.writeFileSync(scorePath, JSON.stringify(one.score), "utf8");
+    const audioTool = tool("library_audio");
+    // Reading it back is the assertion that the document is a score rather than merely score-shaped:
+    // library_audio parses it, picks a part and replays it, and it counts the notes it found. The
+    // count matching what the project gave is what says no note was dropped on the way through the
+    // JSON. The frames live inside replayed rather than at the top level, and asking for the
+    // arrangement puts a per-part mix beside it - both are read here so a change to either shape
+    // fails loudly instead of silently reading undefined.
+    const replayed = await audioTool.execute({ op: "kbs", path: scorePath });
+    const asArrangement = await audioTool.execute({ op: "kbs", path: scorePath, arrangement: true });
+    const replayedFrames = replayed.replayed && replayed.replayed.frames;
+    const mixFrames = asArrangement.mix && asArrangement.mix.frames;
+    ok("the score a project produces is one the synth replays",
+      replayed.ok === true && replayed.notes === one.noteCount && (replayedFrames || 0) > 0 &&
+      asArrangement.ok === true && (mixFrames || 0) > 0,
+      `notes=${replayed.notes}/${one.noteCount} part=${replayed.replayed && replayed.replayed.part} ` +
+      `frames=${replayedFrames} mixFrames=${mixFrames} seconds=${replayed.replayed && replayed.replayed.durationSec}`);
+
+    // A project with no tempo this reader can find is refused with the reason and the remedy, which
+    // is what a FL 10 project needs: event 156 answers null there and converting silence would be
+    // worse than stopping.
+    const badBpm = await flpTool.execute({ op: "score", path: FL_FLP, bpm: -1, pattern: 0 });
+    ok("a tempo of zero or less is ignored in favour of the file's own",
+      badBpm.ok === true && badBpm.score.bpm === bpm && badBpm.assumptions.bpmFrom === "event 156",
+      `bpm=${badBpm.score.bpm} from=${badBpm.assumptions.bpmFrom}`);
+  }
 }
 
 section("environment + branding");

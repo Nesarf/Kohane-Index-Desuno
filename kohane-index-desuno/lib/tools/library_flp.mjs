@@ -7,19 +7,19 @@
 // that way - a top-level expression over a core name would throw before core is ready.
 
 import { TOOL_INPUT_SCHEMAS } from "../tool-schemas.mjs";
-import { decodeFlpNotes, flpEventText, parseFlpEvents, readFlpContainer, summarizeFlp, verifyFlpRoundTrip } from "../flp.mjs";
+import { decodeFlpNotes, flpEventText, flpToScore, parseFlpEvents, readFlpContainer, summarizeFlp, verifyFlpRoundTrip } from "../flp.mjs";
 import path from "node:path";
 
 export const library_flp =   {
     name: "library_flp",
-    description: "Read and write FL Studio projects as a KID-native capability, with no FL runtime involved. op=summary (default) reports the container facts (format, declared channel count, ppq), the tempo and writer version, how many channel blocks / mixer tracks / effect slots / plugin blobs the stream holds, how many notes it contains, and the pattern, sampler and track names it carries. op=notes decodes the note blocks into actual notes - tick, channel, length, pitch, velocity and the per-note fields that were measured - so the contents of a project can be read and not only its structure; pass pattern to see one, or limit to cap the notes printed per pattern. op=verify parses the project, serializes it again and compares the result against the original bytes - the check that proves the framing, the string encoding and the container sizes are exact. op=events lists the record stream with a readable rendering for the ids this project has evidence for, keeping unknown ids verbatim. op=rewrite writes the project back out. Unknown event ids are always preserved rather than dropped, so a read/write cycle never loses data it did not understand.",
+    description: "Read and write FL Studio projects as a KID-native capability, with no FL runtime involved. op=summary (default) reports the container facts (format, declared channel count, ppq), the tempo and writer version, how many channel blocks / mixer tracks / effect slots / plugin blobs the stream holds, how many notes it contains, and the pattern, sampler and track names it carries. op=notes decodes the note blocks into actual notes - tick, channel, length, pitch, velocity and the per-note fields that were measured - so the contents of a project can be read and not only its structure; pass pattern to see one, or limit to cap the notes printed per pattern. op=score turns the decoded notes into a kohane-score document the synth can play, with one part per channel and tick converted to seconds through the project's own ppq and tempo; pass pattern for one pattern exactly, or omit it to lay the patterns end to end, and read the returned assumptions to see which of the two it did and why. op=verify parses the project, serializes it again and compares the result against the original bytes - the check that proves the framing, the string encoding and the container sizes are exact. op=events lists the record stream with a readable rendering for the ids this project has evidence for, keeping unknown ids verbatim. op=rewrite writes the project back out. Unknown event ids are always preserved rather than dropped, so a read/write cycle never loses data it did not understand.",
     inputSchema: TOOL_INPUT_SCHEMAS.library_flp,
     async execute(args) {
       // The op is settled before the path: an unknown op is a wrong request whatever else is
       // missing, and answering "missing path" to it hides the one thing the caller got wrong.
       const op = args.op || "summary";
-      if (!["summary", "verify", "events", "rewrite", "notes"].includes(op)) {
-        return { ok: false, note: `unknown op "${op}", allowed: summary, verify, events, rewrite, notes` };
+      if (!["summary", "verify", "events", "rewrite", "notes", "score"].includes(op)) {
+        return { ok: false, note: `unknown op "${op}", allowed: summary, verify, events, rewrite, notes, score` };
       }
       const target = args.path;
       if (!target) return { ok: false, note: `op=${op} needs path (an FL Studio project: .flp, or any FLhd container)` };
@@ -79,7 +79,19 @@ export const library_flp =   {
             patterns,
           };
         }
-        return { ok: false, note: `unknown op "${op}", allowed: summary, verify, events, rewrite, notes` };
+        if (op === "score") {
+          const score = flpToScore(target, { pattern: args.pattern, bpm: args.bpm, title: args.title });
+          return {
+            ok: true,
+            op,
+            path: target,
+            score,
+            noteCount: score.notes.length,
+            partCount: score.parts.length,
+            assumptions: score.assumptions,
+          };
+        }
+        return { ok: false, note: `unknown op "${op}", allowed: summary, verify, events, rewrite, notes, score` };
       } catch (e) {
         return { ok: false, note: String((e && e.message) || e) };
       }

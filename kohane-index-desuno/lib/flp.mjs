@@ -401,8 +401,108 @@ export function summarizeFlp(file) {
   };
 }
 
-/** Round-trip check: parse a project, serialize it again, and compare against the original bytes. */
-export function verifyFlpRoundTrip(file, outFile) {
+/**
+ * A project as a `.kbs` score, so the notes this reader decodes can be played by the same synth the
+ * rest of KID uses instead of only being counted.
+ *
+ * Two things this cannot do, and both are reported in the returned `assumptions` rather than left for
+ * a caller to discover:
+ *
+ * 1. **The arrangement is not read.** Event 233 (the playlist body) is unread - see
+ *    `research/fl-studio/notes/flp-event-map.md` for what is established about it (32-byte records
+ *    from offset 0, `+0` a monotonic position) and what is not (which field names a pattern). So with
+ *    `pattern` given, one pattern becomes one score, which is exact. Without it, the patterns are laid
+ *    end to end in the order the project stores them, and that order is the order they were created
+ *    in, not the order the song plays them. A sequential read is a real answer to "what notes are in
+ *    this project" and a wrong answer to "how does this project sound", so it says which one it gave.
+ *
+ * 2. **A zero-length note has no length.** FL stores 0 for a note that uses the channel's default
+ *    gate, and the default is not in the note. Those are given a sixteenth note and counted, so a
+ *    reading that looks sparse can be told apart from one that is short.
+ */
+export function flpToScore(file, options = {}) {
+  const summary = summarizeFlp(file);
+  const decoded = decodeFlpNotes(file);
+  const bpm = Number.isFinite(Number(options.bpm)) && Number(options.bpm) > 0 ? Number(options.bpm) : summary.tempo;
+  if (!bpm) {
+    throw new Error("the project carries no tempo this reader can find (event 156 is only reliable from FL 11); pass bpm");
+  }
+  const ppq = decoded.ppq;
+  if (!ppq) throw new Error("the project declares no ppq");
+  if (decoded.noteCount === 0) throw new Error("the project holds no notes to write as a score");
+
+  const secondsPerTick = 60 / (bpm * ppq);
+  const defaultDurationTicks = ppq / 4;
+  const wantedPattern = Number.isInteger(options.pattern) ? options.pattern : null;
+  if (wantedPattern !== null && (wantedPattern < 0 || wantedPattern >= decoded.patternCount)) {
+    throw new Error(`no pattern ${wantedPattern}: this project has ${decoded.patternCount} (order 0..${decoded.patternCount - 1})`);
+  }
+
+  const chosen = wantedPattern === null ? decoded.patterns : [decoded.patterns[wantedPattern]];
+  const notes = [];
+  const parts = [];
+  const partSeen = new Set();
+  let zeroLength = 0;
+  let offsetTicks = 0;
+
+  for (const p of chosen) {
+    // A part is a channel, because that is the unit FL has: every note names one, and two notes on
+    // different channels are different instruments whatever pattern they sit in.
+    let highestTick = 0;
+    for (const n of p.notes) {
+      const part = `ch${n.channel}`;
+      if (!partSeen.has(part)) { partSeen.add(part); parts.push(part); }
+      const lengthTicks = n.length > 0 ? n.length : defaultDurationTicks;
+      if (n.length === 0) zeroLength++;
+      notes.push({
+        t: round6((n.tick + offsetTicks) * secondsPerTick),
+        dur: round6(lengthTicks * secondsPerTick),
+        pitch: n.note,
+        vel: round6(n.velocity / 128),
+        part,
+      });
+      const end = n.tick + lengthTicks;
+      if (end > highestTick) highestTick = end;
+    }
+    offsetTicks += highestTick;
+  }
+
+  notes.sort((a, b) => a.t - b.t || a.pitch - b.pitch);
+
+  const instruments = {};
+  for (const part of parts) instruments[part] = "sd90-synth";
+
+  const title = options.title || (file.split(/[\\/]/).pop() || "flp").replace(/\.flp$/i, "");
+  return {
+    format: "kohane-score",
+    version: 1,
+    title,
+    bpm,
+    key: options.key || "C",
+    sampleRate: 48000,
+    wave: "saw",
+    parts,
+    instruments,
+    notes,
+    assumptions: {
+      arrangement: wantedPattern === null ? "sequential" : "single-pattern",
+      patternOrder: wantedPattern === null ? chosen.map((p) => p.patternName || `#${p.order}`) : undefined,
+      bpmFrom: Number(options.bpm) > 0 ? "argument" : "event 156",
+      zeroLengthNotes: zeroLength,
+      defaultDurationTicks,
+      note: wantedPattern === null
+        ? "patterns are laid end to end in stored order because the playlist body (event 233) is not read; this is not the arrangement the song plays"
+        : "one pattern, starting at tick 0",
+    },
+  };
+}
+
+/** Six decimals is below the resolution of any tick at any sane tempo, and keeps the JSON readable. */
+function round6(x) {
+  return Math.round(x * 1e6) / 1e6;
+}
+
+/** Round-trip check: parse a project, serialize it again, and compare against the original bytes. */export function verifyFlpRoundTrip(file, outFile) {
   const c = readFlpContainer(file);
   const events = parseFlpEvents(c.data);
   const result = writeFlpContainer(outFile, c, events);
