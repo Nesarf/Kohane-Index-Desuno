@@ -24,7 +24,120 @@ const TMP = process.env.KOHANE_HARNESS_TMP
   : path.join("E:", "DaShaoHuo", "cache", "tmp", "kohane-selfcheck");
 const PNG = path.join(ROOT, "kohane!!!", "122062154_p0.png");
 const FL_FST = path.join(ROOT, "research", "fl-studio", "samples", "formats", "Accordeon.fst");
-const FL_FLP = path.join(ROOT, "research", "fl-studio", "samples", "formats", "NewStuff.flp");
+// The FLP section judges a real project when this machine has one and a generated fixture when it
+// does not. `research/` is gitignored - it holds 165 MB of third-party material - so the sample the
+// section was written against never reaches a clean checkout, and on CI the whole self-check died at
+// its fs.statSync with ENOENT while passing locally every time. A judge that needs a file nobody can
+// clone is a judge that only runs on the machine it was written on. The fixture below is generated
+// here, so both paths exercise the same code and a clean checkout has something to read.
+const FLP_SAMPLE = path.join(ROOT, "research", "fl-studio", "samples", "formats", "NewStuff.flp");
+// The fixture deliberately does NOT live under TMP. The harness clears its own temporary tree partway
+// through the run, and a file built here at module-init time was gone by the time the FLP section
+// asked for it - the failure read as "the reader cannot open the project" and cost a full debugging
+// pass to trace back to a directory that no longer existed. A separate directory under the system
+// temp root is nobody else's to clean.
+const FLP_FIXTURE = path.join(os.tmpdir(), "kohane-flp-fixture", "flp-fixture.flp");
+const FL_FLP = fs.existsSync(FLP_SAMPLE) ? FLP_SAMPLE : makeFlpFixture(FLP_FIXTURE);
+
+/** The varint the FLP event stream uses for ids at or above 192. */
+function flpVarint(value) {
+  const out = [];
+  let v = value;
+  do { out.push(v & 0x7f); v = Math.floor(v / 128); } while (v > 0);
+  for (let i = 0; i < out.length - 1; i++) out[i] |= 0x80;
+  return Buffer.from(out);
+}
+
+/**
+ * A minimal but structurally honest FL Studio project, written to `file`.
+ *
+ * It is small on purpose and shaped like a real one: project-level records first, then channel
+ * blocks, then the pattern section, then the mixer, then a playlist body. Two patterns each hold
+ * three notes, the pattern names come after the last note block exactly as FL writes them, and the
+ * playlist record is present so the writer's "everything else comes through untouched" judge has
+ * something to compare. Every count the reader reports is therefore non-zero without any of it being
+ * a real song.
+ */
+function makeFlpFixture(file) {
+  const parts = [];
+  const event = (id, payload) => {
+    parts.push(Buffer.from([id]));
+    if (id < 64) parts.push(payload.subarray(0, 1));
+    else if (id < 128) parts.push(payload.subarray(0, 2));
+    else if (id < 192) parts.push(payload.subarray(0, 4));
+    else { parts.push(flpVarint(payload.length)); parts.push(payload); }
+  };
+
+  event(199, Buffer.from("fixture 20.7.0", "latin1"));
+  const tempo = Buffer.alloc(4);
+  tempo.writeUInt32LE(120000, 0); // 120.000 bpm, the same x1000 the reader divides by
+  event(156, tempo);
+
+  for (let c = 0; c < 4; c++) {
+    event(64, Buffer.from([c, 0]));
+    event(21, Buffer.from([0]));
+    event(203, Buffer.from(`channel ${c}`, "latin1"));
+    event(22, Buffer.from([c + 1, 0]));
+  }
+
+  for (let p = 0; p < 2; p++) {
+    const head = Buffer.alloc(2);
+    head.writeUInt16LE(p + 1, 0); // pattern numbers are 1-based in a real project
+    event(65, head);
+    const notes = Buffer.alloc(24 * 3);
+    for (let n = 0; n < 3; n++) {
+      const at = n * 24;
+      notes.writeUInt32LE(n * 24, at + 0);
+      notes.writeUInt16LE(0x4000, at + 4);
+      notes.writeUInt16LE(0, at + 6);
+      notes.writeUInt32LE(0, at + 8);
+      notes.writeUInt16LE(60 + p * 12 + n, at + 12);
+      notes.writeUInt16LE(0, at + 14);
+      notes.writeUInt8(120, at + 16);
+      notes.writeUInt8(0, at + 17);
+      notes.writeUInt8(64, at + 18);
+      notes.writeUInt8(0, at + 19);
+      notes.writeUInt8(64, at + 20);
+      notes.writeUInt8(100, at + 21);
+      notes.writeUInt8(128, at + 22);
+      notes.writeUInt8(128, at + 23);
+    }
+    event(224, notes);
+  }
+  event(193, Buffer.from("Intro", "latin1"));
+  event(193, Buffer.from("Verse", "latin1"));
+
+  for (let t = 0; t < 4; t++) event(235, Buffer.alloc(127));
+  for (let s = 0; s < 4; s++) event(98, Buffer.from([s, 0]));
+  event(213, Buffer.alloc(16));
+
+  const playlist = Buffer.alloc(32 * 4);
+  for (let i = 0; i < 4; i++) {
+    playlist.writeUInt32LE(i * 384, i * 32 + 0);
+    playlist.writeUInt8(0x50, i * 32 + 5);
+    playlist.writeUInt8(i + 1, i * 32 + 6);
+  }
+  event(233, playlist);
+
+  const data = Buffer.concat(parts);
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(4, 2);  // four channel blocks, which is what the header promises
+  header.writeUInt16LE(96, 4); // ppq
+  const out = Buffer.alloc(8 + header.length + 8 + data.length);
+  out.write("FLhd", 0, "latin1");
+  out.writeUInt32LE(header.length, 4);
+  header.copy(out, 8);
+  const dtAt = 8 + header.length;
+  out.write("FLdt", dtAt, "latin1");
+  out.writeUInt32LE(data.length, dtAt + 4);
+  data.copy(out, dtAt + 8);
+  // This runs while the module is still initialising, before the rest of the harness has made its
+  // temporary tree, so the directory is created here rather than assumed.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, out);
+  return file;
+}
 const FL_DB = path.join(ROOT, "research", "fl-studio", "samples", "plugindb");
 
 fs.rmSync(TMP, { recursive: true, force: true });
