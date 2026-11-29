@@ -5544,6 +5544,18 @@ ok("summary counts channel blocks and mixer tracks",
     wideText === 'trackName "DRUMS"' && narrowText === 'trackName "DRUMS"' &&
     paddedText === 'trackName "VOX"' && cjkText === 'trackName "中文"',
     JSON.stringify({ wide: wideText, narrow: narrowText, paddedLatin1: paddedText, cjk: cjkText }));
+
+  // A payload shorter than its id requires used to end the listing outright: op=events threw
+  // "outside buffer bounds" somewhere around the two-hundredth record of a real project and answered
+  // nothing at all, so every record before it became unreachable too. One unreadable record is a
+  // fact about the file; it answers null now.
+  const shortTempo = flpMod.flpEventText({ id: 156, payload: Buffer.from([1, 2]) });
+  const shortMixer = flpMod.flpEventText({ id: 22, payload: Buffer.alloc(1) });
+  const shortChannel = flpMod.flpEventText({ id: 21, payload: Buffer.alloc(0) });
+  const wholeTempo = flpMod.flpEventText({ id: 156, payload: Buffer.from([0x10, 0x27, 0x00, 0x00]) });
+  ok("an event shorter than its id needs reads as unknown instead of ending the listing",
+    shortTempo === null && shortMixer === null && shortChannel === null && wholeTempo === "tempo 10",
+    JSON.stringify({ shortTempo, shortMixer, shortChannel, wholeTempo }));
 }
 
 const rtPath = path.join(TMP, "flp-roundtrip.flp");

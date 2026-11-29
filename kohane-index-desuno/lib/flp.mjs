@@ -185,19 +185,27 @@ function textOf(payload) {
 /** A short human-readable rendering of one event, or null when the id carries no known text. */
 export function flpEventText(event) {
   const { id, payload } = event;
-  switch (id) {
-    case 21: return `channelType ${payload.readUInt8(0)}`;
-    case 22: return `mixerRoute ${payload.readUInt16LE(0)}`;
-    case 156: return `tempo ${payload.readUInt32LE(0) / 1000}`;
-    case 193: return `patternName "${textOf(payload)}"`;
-    case 196: return `samplerPath "${textOf(payload)}"`;
-    case 199: return `version "${ascii(payload)}"`;
-    case 203: return `name "${textOf(payload)}"`;
-    case 204: return `trackName "${textOf(payload)}"`;
-    case 212: return payload.length >= 6 ? `slotIndex ${payload.readUInt16LE(4)}` : null;
-    // Ids whose meaning is established but whose value layout is not decoded yet: report the name,
-    // never a guessed value.
-    default: return FLP_EVENT[id] || null;
+  try {
+    switch (id) {
+      case 21: return `channelType ${payload.readUInt8(0)}`;
+      case 22: return `mixerRoute ${payload.readUInt16LE(0)}`;
+      case 156: return `tempo ${payload.readUInt32LE(0) / 1000}`;
+      case 193: return `patternName "${textOf(payload)}"`;
+      case 196: return `samplerPath "${textOf(payload)}"`;
+      case 199: return `version "${ascii(payload)}"`;
+      case 203: return `name "${textOf(payload)}"`;
+      case 204: return `trackName "${textOf(payload)}"`;
+      case 212: return payload.length >= 6 ? `slotIndex ${payload.readUInt16LE(4)}` : null;
+      // Ids whose meaning is established but whose value layout is not decoded yet: report the name,
+      // never a guessed value.
+      default: return FLP_EVENT[id] || null;
+    }
+  } catch {
+    // A payload shorter than its id requires is a fact about the file, not a reason to lose the
+    // listing. Without this, `op=events` on a real project threw "outside buffer bounds" somewhere
+    // around its two-hundredth record and answered nothing at all - so the records before it were
+    // unreachable too. One unreadable record now reads as `known: false`, which is what it is.
+    return null;
   }
 }
 
@@ -214,7 +222,7 @@ export function summarizeFlp(file) {
     switch (e.id) {
       case 64: channelBlocks++; break;
       case 98: effectSlots++; break;
-      case 156: tempo = e.payload.readUInt32LE(0) / 1000; break;
+      case 156: if (e.payload.length >= 4) tempo = e.payload.readUInt32LE(0) / 1000; break;
       case 193: patternNames.push(textOf(e.payload)); break;
       case 196: samplerPaths.push(textOf(e.payload)); break;
       case 199: version = ascii(e.payload); break;

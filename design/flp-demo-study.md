@@ -75,6 +75,15 @@ somewhere else or writes the event with a different width, and nothing else in t
 it - which is why it went unnoticed. Worth chasing only if a FL 10 project is ever the subject of
 something rather than a sample.
 
-**`op=events` did not enumerate as expected** in the ad-hoc script that produced these numbers
-(the histogram came back empty), so the event-id distribution is not part of this record. The
-summary numbers above come from `op=summary`, which did work.
+**`op=events` used to give up partway through a real project.** An earlier draft of this note said
+it "did not enumerate as expected", which was too soft: asking for more than about 40 records threw
+`Attempt to access memory outside buffer bounds` at the two-hundredth record of Homunculus and
+answered nothing at all, so the records before it became unreachable too. The cause was
+`flpEventText` reading a payload that was shorter than its id requires - a fact about the file - and
+letting the exception escape. It answers `known: false` for that record now, and both projects
+enumerate: DATA 2,739 records of which 1,003 render, Homunculus 6,364.
+
+The event histogram, once it could be taken, says what each project is made of. DATA's most common
+ids are 218 (215), then 27, 147, 154, 235 and 236 at 105 each - 235 is the mixer-track counter, so
+105 mixer tracks is the same number the summary reports. Homunculus is 218 (600), 228 (240), then
+120 each of 0, 20, 21, 22, 64 and 69-71, with 64 the channel-block counter matching its 124 channels.
