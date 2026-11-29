@@ -7,8 +7,11 @@
 // semantic mapping is per-plugin reverse-engineering work), with a recipe field reserved for the
 // day the parameters are understood well enough to be written as a kohane synthesis recipe.
 //
-// Two preset file shapes convert in: the FL FPCh preset (CcnK envelope) and the plain four-char
-// plugin id plus binary body (the FabFilter .ffp shape), whose name comes from the file name.
+// Three preset file shapes convert in: the FL FPCh preset (CcnK envelope), the plain four-char
+// plugin id plus binary body (the FabFilter .ffp shape), whose name comes from the file name, and
+// the Apple .aupreset (an XML plist whose <data> is the parameter body in base64). The third one
+// needs no macOS to read or to carry across; turning its bytes into named parameters would need
+// the platform that wrote them, so it stays byte-faithful like the other two.
 import fs from "node:fs";
 import { parseFpch } from "./fxp.mjs";
 
@@ -47,10 +50,81 @@ export function readKbi(buf) {
   };
 }
 
+/** Read one Apple .aupreset: an XML property list whose <data> holds the effect's parameter body
+ *  in base64, plus the four-character words that say which AudioUnit wrote it.
+ *
+ *  Where the machine matters and where it does not:
+ *    - reading needs no macOS. The file is plain XML, and its <data> is already base64.
+ *    - carrying the body across needs no macOS either: it is copied byte for byte, exactly as the
+ *      .fxp path does. That is the honest level this container has always claimed.
+ *    - turning those bytes into NAMED parameters does need the platform that wrote them. The
+ *      layout under the header is AudioUnit's own, and the only reliable way to enumerate it is to
+ *      ask a host on that platform for the parameter tree. Until someone does that, this stays
+ *      byte-faithful and no recipe is written - which is the same line the module already draws.
+ *
+ *  The four-character words come back as integers in the plist, so they are decoded here rather
+ *  than in the caller. They are FACTS for a report; they do not go into the .kbi, because a
+ *  delivered kohane file carries no third-party product names. */
+export function parseAupreset(bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  const text = buf.toString("utf8");
+  if (!/^\s*<\?xml/.test(text) || !/<plist/.test(text)) {
+    throw new Error("not an aupreset (no XML plist header)");
+  }
+  const 取整数 = (key) => {
+    const m = new RegExp("<key>\\s*" + key + "\\s*</key>\\s*<integer>\\s*(-?\\d+)\\s*</integer>").exec(text);
+    return m ? Number(m[1]) : null;
+  };
+  const 取串 = (key) => {
+    const m = new RegExp("<key>\\s*" + key + "\\s*</key>\\s*<string>([^<]*)</string>").exec(text);
+    return m ? m[1] : null;
+  };
+  const 数据块 = /<key>\s*data\s*<\/key>\s*<data>([\s\S]*?)<\/data>/.exec(text);
+  if (!数据块) throw new Error("not an aupreset (no <data> body)");
+  const params = 数据块[1].replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(params)) throw new Error("not an aupreset (the <data> body is not base64)");
+  const 四字符 = (n) => {
+    if (!Number.isFinite(n) || n < 0 || n > 0xFFFFFFFF) return null;
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(n >>> 0, 0);
+    const s = b.toString("latin1");
+    return /^[\x20-\x7e]{4}$/.test(s) ? s : null;
+  };
+  const manufacturer = 取整数("manufacturer");
+  const type = 取整数("type");
+  const subtype = 取整数("subtype");
+  return {
+    name: 取串("name"),
+    manufacturer, type, subtype,
+    manufacturerCode: 四字符(manufacturer),
+    typeCode: 四字符(type),
+    subtypeCode: 四字符(subtype),
+    params,
+    paramBytes: Buffer.from(params, "base64").length,
+    version: 取整数("version"),
+    renderQuality: 取整数("render-quality"),
+  };
+}
+
 /** Convert one preset file's bytes into a .kbi document; `role` is kohane's own classification
  *  (the caller decides it - this module never names a product), `name` overrides the file's own. */
 export function convertPresetToKbi({ bytes, name, role = "unknown" }) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  // The Apple .aupreset shape is recognised first, before the four-character-id test below: its
+  // first four bytes are "<?xm", which passes that test and would be recorded as a plugin id. The
+  // plist header is the reliable marker.
+  if (buf.length >= 8 && /^\s*<\?xml/.test(buf.toString("utf8", 0, 64))) {
+    const a = parseAupreset(buf);
+    return {
+      format: "kohane-instrument", version: 1,
+      name: name || a.name || "untitled instrument",
+      kind: "preset",
+      role,
+      source: "aupreset",
+      params: a.params,
+      paramBytes: a.paramBytes,
+    };
+  }
   if (buf.length >= 4 && buf.toString("latin1", 0, 4) === "CcnK") {
     const p = parseFpch(buf);
     const params = buf.subarray(p.bodyAt, p.bodyAt + p.bodyBytes);
@@ -97,7 +171,17 @@ export function convertPresetBatch(dir, { ext = ".fxp", maxFiles = 10000, roleOf
       try {
         const bytes = fs.readFileSync(p);
         const name = e.name.slice(0, -ext.length);
-        const pluginId = bytes.length >= 4 && bytes.toString("latin1", 0, 4) === "CcnK" ? parseFpch(bytes).plugin : bytes.toString("latin1", 0, 4);
+        const pluginId = bytes.length >= 4 && bytes.toString("latin1", 0, 4) === "CcnK"
+          ? parseFpch(bytes).plugin
+          : (/^\s*<\?xml/.test(bytes.toString("utf8", 0, 64))
+              ? (() => {
+                  // the aupreset's own words, decoded from integers; joined so the report still
+                  // shows which AudioUnit family a file came from without inventing a name for it
+                  const a = parseAupreset(bytes);
+                  const 码 = [a.manufacturerCode, a.typeCode, a.subtypeCode].filter(Boolean).join("/");
+                  return 码 || "aupreset";
+                })()
+              : bytes.toString("latin1", 0, 4));
         const role = typeof roleOf === "function" ? roleOf(pluginId) : "unknown";
         const doc = convertPresetToKbi({ bytes, name, role });
         const rec = out.plugins.get(pluginId) || { count: 0, bytes: 0 };

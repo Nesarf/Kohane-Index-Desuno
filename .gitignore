@@ -59,3 +59,14 @@ workstation-unity/UserSettings/
 external/
 
 rust/decoders/target/
+
+# The embedding binary's payload and build tree. bundle.kpb is 49 MB of built artefact, produced by
+# tools/tranche-build.mjs and copied in before the build; committing it would put a binary blob in the
+# history that the build regenerates from a wav. rust/embed/build.rs writes an empty placeholder when
+# it is absent, so a fresh checkout still compiles and reports an empty payload rather than failing.
+rust/embed/target/
+rust/embed/bundle.kpb
+# Reference artwork kept beside the repository, not part of it: the files are other people's
+# pictures (the largest is 31 MB) gathered for study, and pushing them would grow the history with
+# material this project neither produces nor ships.
+kohane!!!/

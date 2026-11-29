@@ -8,3 +8,10 @@ license = "MIT"
 [[bin]]
 name = "kohane-decoder"
 path = "src/main.rs"
+
+# cdylib is what makes wasm32-unknown-unknown emit a .wasm instead of an rlib; rlib stays because the
+# binary and the unit tests link against the same crate. Nothing else changes: the module is the
+# library, not a second copy of it.
+[lib]
+name = "kohane_decoder"
+crate-type = ["cdylib", "rlib"]

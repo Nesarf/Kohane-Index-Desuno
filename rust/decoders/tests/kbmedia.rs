@@ -89,6 +89,8 @@ fn refusals_carry_the_js_sentence() {
         ("bad-pan.kbm", 3),
         ("no-master.kbm", 3),
         ("bad-master-gain.kbm", 3),
+        ("bad-sampler.kbm", 3),
+        ("empty-sampler-kit.kbm", 3),
     ];
     for (file, family) in cases {
         let buf = read_fixture(file);

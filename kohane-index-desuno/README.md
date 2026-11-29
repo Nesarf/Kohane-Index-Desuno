@@ -1,6 +1,6 @@
 # kohane-index-desuno
 
-A cross-harness interop Library: an **MCP server** + **CLI** exposing 16 tools to any agent
+A cross-harness interop Library: an **MCP server** + **CLI** exposing 17 tools to any agent
 framework that supports Model Context Protocol (Claude Code, Cursor, opencode, Copilot CLI, etc.).
 Runtime environment self-aware: detects the harness, platform, encoding, available tools, and
 library state, and reports what it can/cannot do here.
@@ -22,6 +22,7 @@ library state, and reports what it can/cannot do here.
 - `library_adb` - Android device management over ADB (developer subset)
 - `analyze_object` - run registered analyzers over an object (built-in Unity / Blender / native-plugin-container providers + any local analyzer), returning per-provider findings with a content fingerprint; a container reports its plugins as kohane capabilities, and the raw object names only under `deep`
 - `library_audio` - measure audio the way a waveform display needs it, and use the machine's cores instead of one: `peaks` returns a min/max envelope plus channels / sample rate / bit depth / frames for a PCM WAV or AIFF, `sweep` walks a directory and measures every audio file through a resident worker pool (reporting the cores actually used, and with `compare:true` what one core would have cost), `info` reports the cores, the pool's task table and the containers it decodes. `pcm` decodes an uncompressed file to samples and stages a canonical WAV, and `play` hands that to the system player; `score` returns the notes of a Standard MIDI File (including same-pitch retriggers, which need a stack per pitch rather than an overwrite). Compressed formats are refused rather than guessed; nothing is written.
+- `library_flp` - read and rewrite an FL Studio project as a KID-native capability, with no FL runtime involved: `summary` (default) reports the container facts (format, declared channel count, ppq), the tempo and writer version, how many channel blocks / mixer tracks / effect slots / plugin blobs the stream holds, and the pattern, sampler and track names it carries; `events` lists the record stream with a readable rendering for the ids this project has evidence for, keeping unknown ids verbatim; `verify` parses the project, serialises it again and compares the result with the original bytes - the check that proves the framing, the string encoding and the container sizes are exact; `rewrite` writes it back out. Unknown event ids are preserved rather than dropped, so a read/write cycle never loses data it did not understand.
 - `library_environment` - self-awareness report (harness/platform/encoding/tools/library)
 
 ## Verification

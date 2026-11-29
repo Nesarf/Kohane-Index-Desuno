@@ -44,6 +44,7 @@ const SAFE_PROBE = {
   library_decrypt: null,
   library_adb: null,             // touches a device: inspected only
   library_sniff: null,
+  library_flp: null,             // reads a project it needs a real .flp to say anything about
   analyze_object: null,
 };
 

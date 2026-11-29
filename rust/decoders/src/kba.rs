@@ -181,10 +181,13 @@ pub fn decode_kba(buf: &[u8]) -> Result<KbaReceipt, String> {
         1 => {
             let delta = zlib::inflate_zlib(body)?;
             let mut v = Vec::with_capacity(delta.len() / 2);
-            let mut acc: i32 = 0;
+            // Folded back to int16 at every step, matching the writer's wrapping subtraction and the
+            // JS reader: without it the running sum wanders once a difference crosses the range, and
+            // every sample after that one is wrong.
+            let mut acc: i16 = 0;
             for c in delta.chunks_exact(2) {
-                acc += i16::from_le_bytes([c[0], c[1]]) as i32;
-                v.push(acc as i16);
+                acc = acc.wrapping_add(i16::from_le_bytes([c[0], c[1]]));
+                v.push(acc);
             }
             v
         }
@@ -275,6 +278,20 @@ mod tests {
         let r = decode_kba(&buf).unwrap();
         assert_eq!(r.tier, "adpcm");
         assert_eq!(r.pcm_frames, pcm.len());
+    }
+
+    #[test]
+    fn lossless_round_trips_a_signal_that_jumps_the_whole_range() {
+        // A drum transient goes from -32768 to 32767, a difference of 65535 that does not fit in
+        // int16. The writer folds it modulo 65536 and the reader folds the running sum the same way.
+        // The receipt carries the decoded peak: -32768 makes it 32768 only when the fold is right,
+        // and an unfolded sum takes the rest of the buffer somewhere else entirely.
+        let pcm: Vec<i16> = vec![0, 32767, -32768, 32767, -32768, 0, 1, -1, 32767, -32768, 12345];
+        let buf = encode_kba(&pcm, 1, 44100, 1).unwrap();
+        let r = decode_kba(&buf).unwrap();
+        assert_eq!(r.tier, "lossless");
+        assert_eq!(r.pcm_frames, pcm.len());
+        assert_eq!(r.decoded_peak, 32768);
     }
 
     #[test]

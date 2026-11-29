@@ -9,9 +9,9 @@
 // Runs the same TOOLS.execute functions used by the DSH plugin and the MCP server, and
 // writes the JSON result to stdout. Exit code 1 on unknown command or execute failure.
 //
-// Tools: the 16 tools below (library_record, library_index, library_query, library_detect,
-// library_sniff, library_vcs, library_audio, library_format, library_plugin, library_sessions,
-// library_decrypt, library_export, library_encoding, library_adb, analyze_object,
+// Tools: the 17 tools below (library_record, library_index, library_query, library_detect,
+// library_sniff, library_vcs, library_audio, library_flp, library_format, library_plugin,
+// library_sessions, library_decrypt, library_export, library_encoding, library_adb, analyze_object,
 // library_environment), registered in lib/core.mjs.
 
 import { TOOLS, registerDefaultMediaProvider, safeStringify } from "../lib/core.mjs";

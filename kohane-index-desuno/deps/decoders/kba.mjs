@@ -119,7 +119,12 @@ export function encodeKba(pcm, options = {}) {
     const delta = Buffer.alloc(frames * 2);
     let prev = 0;
     for (let i = 0; i < frames; i++) {
-      delta.writeInt16LE(pcm[i] - prev, i * 2);
+      // A difference between two int16 samples does not fit in int16: a drum transient goes from
+      // -32768 to 32767, a jump of 65535. The difference is therefore stored modulo 65536 and read
+      // back the same way, which is exact for every pair of int16 values. Writing it unwrapped threw
+      // RangeError on exactly that signal - the lossless tier could not carry a kit until this.
+      const folded = ((pcm[i] - prev + 32768) & 0xffff) - 32768;
+      delta.writeInt16LE(folded, i * 2);
       prev = pcm[i];
     }
     body = zlib.deflateSync(delta);
@@ -150,7 +155,9 @@ export function decodeKba(buf) {
     pcm = new Int16Array(delta.length / 2);
     let prev = 0;
     for (let i = 0; i < pcm.length; i++) {
-      prev += delta.readInt16LE(i * 2);
+      // Folded back to int16 at every step, matching the writer: without this the running sum
+      // wanders once a difference crosses the range, and every sample after it is wrong.
+      prev = ((prev + delta.readInt16LE(i * 2) + 32768) & 0xffff) - 32768;
       pcm[i] = prev;
     }
   } else {

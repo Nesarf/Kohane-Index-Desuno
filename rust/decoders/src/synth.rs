@@ -4,10 +4,28 @@
 // semantics mirror the JS side exactly - samples accumulate in f64, the noise is one xorshift32
 // per note seeded from the pitch, and the envelope gates and releases at the same boundaries - so
 // the non-sine waves render bit-identical and the sine wave differs only by libm's last digit.
+//
+// Two more shapes sit between the oscillator and the amplifier, matching the JS side operation for
+// operation:
+//
+//   filter     a topology-preserving state-variable filter per voice, cutoff carried by its own ADSR
+//   pitchEnv   a linear ramp on the note's frequency, which is how a kick is made
+//
+// Both are written with additions, subtractions, multiplications and divisions only. That is not a
+// style choice: the selfcheck compares this renderer's digest against the JS one, and any operation
+// whose two libms may disagree in the last bit would weaken a bit-identical contract into a
+// tolerance. The one existing exception is the sine oscillator, which needs sin by definition.
+//
+// What this side does not render: sampled voices and wavetable voices. Both need a payload the score
+// cannot carry - decoded PCM, or 2048 frames of single-cycle data - and this command's input is a
+// JSON score. The JS side holds those tables in memory, so the difference is in the input shape, not
+// in the arithmetic; the refusals below say so instead of quietly rendering the fallback wave.
 use crate::json::Json;
 use crate::md5;
 
 const MIDDLE_A: f64 = 440.0;
+const CUTOFF_FLOOR: f64 = 20.0;
+const FILTER_ENV_DEFAULT: (f64, f64, f64, f64) = (0.001, 0.15, 0.0, 0.05);
 
 pub fn pitch_hz(pitch: f64) -> f64 {
     MIDDLE_A * 2f64.powf((pitch - 69.0) / 12.0)
@@ -28,6 +46,13 @@ fn wave_saw(phase: f64) -> f64 {
 }
 fn wave_triangle(phase: f64) -> f64 {
     4.0 * (phase - 0.5).abs() - 1.0
+}
+
+/// tan(pi * fc / fs) by the [3/2] Pade approximant, so the filter runs on four operations and the
+/// two sides agree bit for bit. Accurate to 0.01 percent up to a cutoff of fs/8 and 0.6 percent at
+/// 0.38 fs; the cutoff is clamped below 0.45 fs, where the approximant's pole sits at pi/2.
+fn tan_approx(x: f64) -> f64 {
+    (x * (15.0 - x * x)) / (15.0 - 6.0 * x * x)
 }
 
 fn noise_seed(pitch: f64, index: usize) -> u32 {
@@ -80,6 +105,122 @@ fn envelope_at(env: &(f64, f64, f64, f64), t: f64, dur: f64) -> f64 {
     level
 }
 
+/// The pitch ramp: the note's own pitch is the frequency at the attack, and `amount` is where the
+/// ramp takes it. -0.75 ends at a quarter of the start, two octaves down. Linear in frequency, not
+/// in pitch, which is what a drum machine does.
+fn pitch_env_at(t: f64, time: f64) -> f64 {
+    if t <= 0.0 {
+        0.0
+    } else if t >= time {
+        1.0
+    } else {
+        t / time
+    }
+}
+
+// A 24 dB filter is two of these stages in series, and the Q is split the way a fourth-order
+// Butterworth ladder splits it rather than shared - sharing makes the resonance add and the pair peak
+// where a single stage was flat. These are 1/(2 cos(3 pi/8)) and 1/(2 cos(pi/8)) written out, because
+// cos would be a libm call on the render path; their product is 1/sqrt(2) to the last bit, which is
+// what lets `q` keep its meaning at both slopes.
+const BUTTERWORTH_Q: [f64; 2] = [0.5411961001461971, 1.3065629648763766];
+
+#[derive(Clone, Copy, Debug)]
+struct Filter {
+    kind: u8, // 0 lowpass, 1 highpass, 2 bandpass
+    cutoff: f64,
+    k: f64,  // 1/q for the first stage, or the only stage
+    k2: f64, // the second stage's damping; equal to k unless the slope is 24
+    shape: (f64, f64, f64, f64),
+    amount: f64,
+    two_stage: bool, // slope 24: the same topology run a second time
+    comp_gain: f64,  // 1/sqrt(q) with resonance compensation on, 1 without
+}
+
+/// The four integrator values one voice's filter carries between frames. Four rather than two
+/// because a 24 dB filter is the same stage run twice, and the second run needs its own pair.
+#[derive(Clone, Copy, Debug, Default)]
+struct FilterState {
+    ic1: f64,
+    ic2: f64,
+    ic1b: f64,
+    ic2b: f64,
+}
+
+/// One frame of the state-variable filter, one stage or two. The states travel in `st` because a
+/// two-pole filter cannot be written without carrying them; the JS side keeps the same four numbers
+/// in the caller's object for the same reason.
+fn filter_step(
+    f: &Filter,
+    input: f64,
+    st: &mut FilterState,
+    t: f64,
+    dur: f64,
+    sample_rate: f64,
+    ceiling: f64,
+    cutoff_base: f64,
+) -> f64 {
+    let env_level = envelope_at(&f.shape, t, dur);
+    // `cutoff_base` is the resting cutoff: the filter's own value when nothing drives it, and the
+    // automation lane's reading when something does. The envelope multiplies whichever arrives, so a
+    // sweep and a pluck compose instead of overwriting each other.
+    let mut cutoff = cutoff_base * (1.0 + f.amount * env_level);
+    if cutoff < CUTOFF_FLOOR {
+        cutoff = CUTOFF_FLOOR;
+    } else if cutoff > ceiling {
+        cutoff = ceiling;
+    }
+    let g = tan_approx((std::f64::consts::PI * cutoff) / sample_rate);
+    let a1 = 1.0 / (1.0 + g * (g + f.k));
+    let a2 = g * a1;
+    let a3 = g * a2;
+    let mut x = if f.comp_gain == 1.0 {
+        input
+    } else {
+        input * f.comp_gain
+    };
+    // Stage one.
+    let v3 = x - st.ic2;
+    let v1 = a1 * st.ic1 + a2 * v3;
+    let v2 = st.ic2 + a2 * st.ic1 + a3 * v3;
+    x = match f.kind {
+        0 => v2,
+        1 => x - f.k * v1 - v2,
+        _ => v1,
+    };
+    st.ic1 = 2.0 * v1 - st.ic1;
+    st.ic2 = 2.0 * v2 - st.ic2;
+    if f.two_stage {
+        // Stage two: the same topology with its own damping and its own pair of integrators, which is
+        // what makes 24 dB a Butterworth pair rather than one stage squared.
+        let b1 = 1.0 / (1.0 + g * (g + f.k2));
+        let b2 = g * b1;
+        let b3 = g * b2;
+        let w3 = x - st.ic2b;
+        let w1 = b1 * st.ic1b + b2 * w3;
+        let w2 = st.ic2b + b2 * st.ic1b + b3 * w3;
+        x = match f.kind {
+            0 => w2,
+            1 => x - f.k2 * w1 - w2,
+            _ => w1,
+        };
+        st.ic1b = 2.0 * w1 - st.ic1b;
+        st.ic2b = 2.0 * w2 - st.ic2b;
+    }
+    x
+}
+
+/// The way `JSON.stringify` renders a value, for the refusal sentences that quote one back. Only the
+/// shapes a filter field can hold are covered: a number, a string, a boolean, and null.
+fn json_shown(v: Option<&Json>) -> String {
+    match v {
+        Some(Json::Num(n)) => format!("{n}"),
+        Some(Json::Str(s)) => format!("\"{s}\""),
+        Some(Json::Bool(b)) => format!("{b}"),
+        _ => "null".to_string(),
+    }
+}
+
 fn num_of(j: &Json, key: &str) -> Option<f64> {
     match j.get(key) {
         Some(Json::Num(n)) => Some(*n),
@@ -91,6 +232,230 @@ fn str_of(j: &Json, key: &str) -> String {
     match j.get(key) {
         Some(Json::Str(s)) => s.clone(),
         _ => String::new(),
+    }
+}
+
+fn parse_filter(spec: Option<&Json>) -> Result<Option<Filter>, String> {
+    let spec = match spec {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Obj(_)) => spec.unwrap(),
+        Some(_) => return Err("a filter needs { type, cutoff, q?, env? }".into()),
+    };
+    let type_name = str_of(spec, "type");
+    let kind = match if type_name.is_empty() {
+        "lowpass"
+    } else {
+        type_name.as_str()
+    } {
+        "lowpass" => 0u8,
+        "highpass" => 1u8,
+        "bandpass" => 2u8,
+        other => return Err(format!("unknown filter \"{other}\" (lowpass, highpass, bandpass)")),
+    };
+    let cutoff = num_of(spec, "cutoff").unwrap_or(f64::NAN);
+    if !cutoff.is_finite() || cutoff <= 0.0 {
+        return Err(format!("a filter needs a positive cutoff (got {cutoff})"));
+    }
+    let q = match num_of(spec, "q") {
+        Some(q) if q.is_finite() && q > 0.0 => q,
+        _ => std::f64::consts::FRAC_1_SQRT_2,
+    };
+    // The slope is an order of a filter, not a number to interpolate: two poles or four. A value in
+    // between is a request nothing here can answer, so it is refused where it was written, and the
+    // sentence quotes the value back the way JSON.stringify would. A string is read as a number
+    // first, matching `Number(spec.slope)` on the JS side, so "18" is refused as 18 by both.
+    let slope_src = spec.get("slope");
+    let slope = match slope_src {
+        None => 12.0f64,
+        Some(Json::Num(n)) => *n,
+        Some(Json::Str(s)) => s.parse::<f64>().unwrap_or(f64::NAN),
+        Some(Json::Bool(b)) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Some(_) => 0.0,
+    };
+    if slope != 12.0 && slope != 24.0 {
+        return Err(format!("unknown filter slope {} (12, 24)", json_shown(slope_src)));
+    }
+    // Resonance compensation: 1/sqrt(q), for the reason the JS reader states - half of the peak
+    // taken back without flattening the passband, which is what a full 1/q would do. sqrt is
+    // correctly rounded in IEEE-754, so both sides compute the same double.
+    let comp_gain = if matches!(spec.get("comp"), Some(Json::Bool(true))) {
+        1.0 / q.sqrt()
+    } else {
+        1.0
+    };
+    // Only finite numbers are taken from the envelope, matching the JS reader: a string in a numeric
+    // slot is ignored on both sides rather than being carried into a comparison.
+    let mut shape = FILTER_ENV_DEFAULT;
+    let mut amount = 0.0f64;
+    if let Some(Json::Obj(fields)) = spec.get("env") {
+        for (k, v) in fields {
+            if let Json::Num(n) = v {
+                if !n.is_finite() {
+                    continue;
+                }
+                match k.as_str() {
+                    "a" => shape.0 = *n,
+                    "d" => shape.1 = *n,
+                    "s" => shape.2 = *n,
+                    "r" => shape.3 = *n,
+                    "amount" => amount = *n,
+                    _ => {}
+                }
+            }
+        }
+    }
+    // The damping each stage carries: one stage takes 1/q, two take the Butterworth pair scaled
+    // together, so `q` stays one number with one meaning and the split only decides its shape.
+    let k_single = 1.0 / q;
+    let pair_scale = q / std::f64::consts::FRAC_1_SQRT_2;
+    let (k_first, k_second) = if slope == 24.0 {
+        (
+            1.0 / (BUTTERWORTH_Q[0] * pair_scale),
+            1.0 / (BUTTERWORTH_Q[1] * pair_scale),
+        )
+    } else {
+        (k_single, k_single)
+    };
+    Ok(Some(Filter {
+        kind,
+        cutoff,
+        k: k_first,
+        k2: k_second,
+        shape,
+        amount,
+        two_stage: slope == 24.0,
+        comp_gain,
+    }))
+}
+
+fn parse_pitch_env(spec: Option<&Json>) -> Result<Option<(f64, f64)>, String> {
+    let spec = match spec {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Obj(_)) => spec.unwrap(),
+        Some(_) => return Err("a pitch envelope needs { amount, time }".into()),
+    };
+    let amount = match num_of(spec, "amount") {
+        Some(a) if a.is_finite() => a,
+        _ => return Err("a pitch envelope needs a numeric amount".into()),
+    };
+    let time = match num_of(spec, "time") {
+        Some(t) if t.is_finite() && t > 0.0 => t,
+        _ => return Err("a pitch envelope needs a positive time".into()),
+    };
+    if amount == 0.0 {
+        return Ok(None);
+    }
+    Ok(Some((amount, time)))
+}
+
+// ---------------------------------------------------------------- automation
+//
+// A lane is a named breakpoint curve in the same second-based time as the notes. Two parameters are
+// carried, matching the JS reader: `cutoff` (absolute Hz, replacing the filter's resting cutoff before
+// its own envelope multiplies in) and `morph` (a table position, which this side has nothing to read
+// into a table because a json score carries no frame data - the lane is accepted and parked, so the
+// same score renders on both sides instead of one of them refusing it).
+struct Lane {
+    points: Vec<(f64, f64)>,
+}
+
+impl Lane {
+    /// Linear read at absolute time `t`, held before the first point and after the last.
+    fn at(&self, t: f64) -> f64 {
+        let first = self.points[0];
+        if t <= first.0 {
+            return first.1;
+        }
+        let last = *self.points.last().unwrap();
+        if t >= last.0 {
+            return last.1;
+        }
+        // A linear walk: a project carries a handful of points per lane, and the walk stops where a
+        // search would for those counts.
+        for i in 1..self.points.len() {
+            let (bt, bv) = self.points[i];
+            if t <= bt {
+                let (at, av) = self.points[i - 1];
+                let span = bt - at;
+                return if span <= 0.0 { bv } else { av + (bv - av) * ((t - at) / span) };
+            }
+        }
+        last.1
+    }
+}
+
+struct Automation {
+    cutoff: Lane,
+}
+
+fn parse_automation(spec: Option<&Json>) -> Result<Option<Automation>, String> {
+    let lanes = match spec {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Arr(items)) => items,
+        Some(_) => return Err("automation needs a list of { param, points } lanes".into()),
+    };
+    let mut cutoff: Option<Lane> = None;
+    let mut saw_morph = false;
+    let mut saw_any = false;
+    for lane in lanes {
+        if !matches!(lane, Json::Obj(_)) {
+            return Err("an automation lane needs { param, points }".into());
+        }
+        let param = str_of(lane, "param");
+        let known = param == "cutoff" || param == "morph";
+        if !known {
+            return Err(format!("unknown automation parameter \"{param}\" (cutoff, morph)"));
+        }
+        if param == "cutoff" && cutoff.is_some() {
+            return Err(format!("automation declares \"{param}\" twice"));
+        }
+        if param == "morph" && saw_morph {
+            return Err(format!("automation declares \"{param}\" twice"));
+        }
+        saw_any = true;
+        let points = match lane.get("points") {
+            Some(Json::Arr(p)) if !p.is_empty() => p,
+            _ => return Err(format!("automation lane \"{param}\" has no points")),
+        };
+        let mut clean: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+        for p in points {
+            if !matches!(p, Json::Obj(_)) {
+                return Err(format!("automation lane \"{param}\" has a point without a finite t and value"));
+            }
+            match (num_of(p, "t"), num_of(p, "value")) {
+                (Some(t), Some(v)) if t.is_finite() && v.is_finite() => clean.push((t, v)),
+                _ => return Err(format!("automation lane \"{param}\" has a point without a finite t and value")),
+            }
+        }
+        // Points must already be in time order: sorting them here would hide a lane that reads
+        // backwards, and the JS reader refuses the same thing rather than repairing it.
+        for i in 1..clean.len() {
+            if clean[i].0 < clean[i - 1].0 {
+                return Err(format!(
+                    "automation lane \"{param}\" has points out of time order (t {} then {})",
+                    clean[i - 1].0,
+                    clean[i].0
+                ));
+            }
+        }
+        if param == "cutoff" {
+            cutoff = Some(Lane { points: clean });
+        } else {
+            saw_morph = true;
+        }
+    }
+    if !saw_any {
+        return Ok(None);
+    }
+    match cutoff {
+        Some(lane) => Ok(Some(Automation { cutoff: lane })),
+        None => Ok(None),
     }
 }
 
@@ -149,6 +514,9 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         }
         _ => (0.005, 0.08, 0.7, 0.05),
     };
+    let default_filter = parse_filter(score.get("filter"))?;
+    let default_pitch_env = parse_pitch_env(score.get("pitchEnv"))?;
+    let automation = parse_automation(score.get("automation"))?;
     let notes: Vec<&Json> = match score.get("notes") {
         Some(Json::Arr(items)) => items.iter().collect(),
         _ => Vec::new(),
@@ -165,6 +533,8 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         wave: u8, // 0 sine, 1 square, 2 saw, 3 triangle, 4 noise
         noise_state: Option<u32>,
         phase: f64,
+        filter: Option<Filter>,
+        pitch_env: Option<(f64, f64)>,
     }
     let mut end = 0.0f64;
     let mut prepared: Vec<Prepared> = Vec::with_capacity(notes.len());
@@ -179,6 +549,14 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             None => 1.0,
             Some(v) => v.max(0.0).min(1.0),
         };
+        // The payload-backed voices are refused by name rather than quietly rendered as the fallback
+        // wave: a note that asked for a sample or a wavetable and got a square is an audible lie.
+        if n.get("sample").map(|v| !matches!(v, Json::Null)).unwrap_or(false) {
+            return Err("a sampled voice needs the score's sample table, which a json score cannot carry".into());
+        }
+        if n.get("table").map(|v| !matches!(v, Json::Null)).unwrap_or(false) {
+            return Err("a wavetable voice needs the score's frame data, which a json score cannot carry".into());
+        }
         let wave_name = str_of(n, "wave");
         let wave_name = if wave_name.is_empty() { default_wave.clone() } else { wave_name };
         let wave = match wave_name.as_str() {
@@ -192,6 +570,14 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
                 return Err(format!("unknown wave \"{shown}\" (sine, square, saw, triangle, noise)"));
             }
         };
+        let filter = match n.get("filter") {
+            None | Some(Json::Null) => default_filter,
+            other => parse_filter(other)?,
+        };
+        let pitch_env = match n.get("pitchEnv") {
+            None | Some(Json::Null) => default_pitch_env,
+            other => parse_pitch_env(other)?,
+        };
         let note_end = t + dur + adsr.3;
         if note_end > end {
             end = note_end;
@@ -204,31 +590,52 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             wave,
             noise_state: if wave == 4 { Some(noise_seed(pitch, ni)) } else { None },
             phase: 0.0,
+            filter,
+            pitch_env,
         });
     }
 
     let frames = (end * sample_rate as f64).ceil() as usize;
     let mut samples = vec![0.0f64; frames];
+    let rate = sample_rate as f64;
+    let cutoff_ceiling = rate * 0.45;
     for n in prepared.iter_mut() {
-        let start = (n.t * sample_rate as f64).floor() as usize;
+        let start = (n.t * rate).floor() as usize;
+        let stop = n.t + n.dur + adsr.3;
+        // Filter state lives per voice, not per score: two notes of the same pitch are two filters.
+        let mut st = FilterState::default();
         for i in start..frames {
-            let t = i as f64 / sample_rate as f64;
-            if t > n.t + n.dur + adsr.3 {
+            let t = i as f64 / rate;
+            if t > stop {
                 break;
             }
-            let level = envelope_at(&adsr, t - n.t, n.dur) * n.vel;
+            let local = t - n.t;
+            let level = envelope_at(&adsr, local, n.dur) * n.vel;
             if level == 0.0 && t > n.t + n.dur {
                 continue;
             }
-            let wv = match n.wave {
+            // The pitch ramp is applied to the oscillator's step, so the phase stays continuous
+            // across the sweep and the note never clicks when the frequency jumps at the start.
+            let step = match n.pitch_env {
+                Some((amount, time)) => n.step * (1.0 + amount * pitch_env_at(local, time)),
+                None => n.step,
+            };
+            let mut wv = match n.wave {
                 0 => wave_sine(n.phase),
                 1 => wave_square(n.phase),
                 2 => wave_saw(n.phase),
                 3 => wave_triangle(n.phase),
                 _ => next_noise(n.noise_state.as_mut().unwrap()) * 2.0 - 1.0,
             };
+            if let Some(f) = n.filter {
+                let cutoff_base = match &automation {
+                    Some(auto) => auto.cutoff.at(t),
+                    None => f.cutoff,
+                };
+                wv = filter_step(&f, wv, &mut st, local, n.dur, rate, cutoff_ceiling, cutoff_base);
+            }
             samples[i] += wv * level;
-            n.phase += n.step;
+            n.phase += step;
             if n.phase >= 1.0 {
                 n.phase -= n.phase.floor();
             }
@@ -286,6 +693,179 @@ mod tests {
     }
 
     #[test]
+    fn pitch_env_ramps_from_the_note_frequency() {
+        assert_eq!(pitch_env_at(-0.1, 0.06), 0.0);
+        assert_eq!(pitch_env_at(0.0, 0.06), 0.0);
+        assert!((pitch_env_at(0.03, 0.06) - 0.5).abs() < 1e-12);
+        assert_eq!(pitch_env_at(0.06, 0.06), 1.0);
+        assert_eq!(pitch_env_at(0.2, 0.06), 1.0);
+    }
+
+    #[test]
+    fn tan_approx_agrees_with_tan_where_the_filter_lives() {
+        // Up to a cutoff of fs/4 the approximant is within 0.02 percent; the filter clamps well
+        // before the approximant's pole.
+        for i in 1..=100 {
+            let x = i as f64 / 100.0 * std::f64::consts::FRAC_PI_4;
+            let rel = (tan_approx(x) - x.tan()).abs() / x.tan();
+            assert!(rel < 3e-4, "x={x} rel={rel}");
+        }
+    }
+
+    /// The peak of a steady sine through one filter, after the transient has settled. Two hundred
+    /// periods, half of them discarded: a resonant filter rings for a while, and measuring the attack
+    /// would report the ring rather than the response.
+    fn steady_peak(f: &Filter, freq: f64, rate: f64) -> f64 {
+        let mut st = FilterState::default();
+        let total = ((rate / freq) * 200.0) as usize;
+        let mut peak = 0.0f64;
+        for i in 0..total {
+            let x = (2.0 * std::f64::consts::PI * freq * (i as f64) / rate).sin();
+            let y = filter_step(f, x, &mut st, 0.0, 1.0e9, rate, rate * 0.45, f.cutoff);
+            if i > total / 2 && y.abs() > peak {
+                peak = y.abs();
+            }
+        }
+        peak
+    }
+
+    fn filter_of(json: &str) -> Result<Option<Filter>, String> {
+        parse_filter(Some(&parse(json)))
+    }
+
+    #[test]
+    fn a_lowpass_holds_its_dc_and_a_highpass_removes_it() {
+        let f = Filter {
+            kind: 0,
+            cutoff: 200.0,
+            k: std::f64::consts::FRAC_1_SQRT_2,
+            k2: std::f64::consts::FRAC_1_SQRT_2,
+            shape: FILTER_ENV_DEFAULT,
+            amount: 0.0,
+            two_stage: false,
+            comp_gain: 1.0,
+        };
+        let mut st = FilterState::default();
+        let mut last = 0.0;
+        for _ in 0..4000 {
+            last = filter_step(&f, 1.0, &mut st, 0.0, 10.0, 44100.0, 19845.0, f.cutoff);
+        }
+        assert!((last - 1.0).abs() < 1e-3, "lowpass dc gain {last}");
+        // A 24 dB lowpass holds DC too: two stages in series each pass it unchanged.
+        let f24 = Filter { two_stage: true, ..f };
+        let mut st = FilterState::default();
+        let mut last24 = 0.0;
+        for _ in 0..4000 {
+            last24 = filter_step(&f24, 1.0, &mut st, 0.0, 10.0, 44100.0, 19845.0, f24.cutoff);
+        }
+        assert!((last24 - 1.0).abs() < 1e-3, "two-stage lowpass dc gain {last24}");
+        let hp = Filter { kind: 1, ..f };
+        let mut st = FilterState::default();
+        for _ in 0..4000 {
+            last = filter_step(&hp, 1.0, &mut st, 0.0, 10.0, 44100.0, 19845.0, hp.cutoff);
+        }
+        assert!(last.abs() < 1e-3, "highpass dc gain {last}");
+    }
+
+    #[test]
+    fn a_twenty_four_db_lowpass_falls_faster_than_a_twelve() {
+        let rate = 44100.0;
+        let base = Filter {
+            kind: 0,
+            cutoff: 1000.0,
+            k: std::f64::consts::FRAC_1_SQRT_2,
+            k2: std::f64::consts::FRAC_1_SQRT_2,
+            shape: FILTER_ENV_DEFAULT,
+            amount: 0.0,
+            two_stage: false,
+            comp_gain: 1.0,
+        };
+        let two = Filter {
+            two_stage: true,
+            k: 1.0 / BUTTERWORTH_Q[0],
+            k2: 1.0 / BUTTERWORTH_Q[1],
+            ..base
+        };
+        let p12 = steady_peak(&base, 2000.0, rate);
+        let p24 = steady_peak(&two, 2000.0, rate);
+        // An octave above the cutoff: one stage is a few dB down, two stages much further. The bound
+        // is loose on purpose - near the corner a resonant filter's response is not its asymptote.
+        assert!(p12 > p24 * 2.0, "12 dB {p12} against 24 dB {p24}");
+        assert!(p24 < 0.35, "24 dB an octave above the cutoff {p24}");
+    }
+
+    #[test]
+    fn resonance_compensation_takes_the_peak_from_q_to_sqrt_q() {
+        let rate = 44100.0;
+        let mk = |k: f64, comp: bool| Filter {
+            kind: 0,
+            cutoff: 1000.0,
+            k,
+            k2: k,
+            shape: FILTER_ENV_DEFAULT,
+            amount: 0.0,
+            two_stage: false,
+            comp_gain: if comp { 1.0 / (1.0 / k).sqrt() } else { 1.0 },
+        };
+        let q1_raw = steady_peak(&mk(1.0, false), 1000.0, rate);
+        let q4_raw = steady_peak(&mk(0.25, false), 1000.0, rate);
+        let q1_comp = steady_peak(&mk(1.0, true), 1000.0, rate);
+        let q4_comp = steady_peak(&mk(0.25, true), 1000.0, rate);
+        let raw_ratio = q4_raw / q1_raw;
+        let comp_ratio = q4_comp / q1_comp;
+        // q goes from 1 to 4: four times the peak uncompensated, and the compensation is 1/sqrt(q), so
+        // the ratio halves rather than vanishing - which is what a full 1/q would have done.
+        assert!(raw_ratio > 3.0, "uncompensated q=4 over q=1 {raw_ratio}");
+        assert!(
+            (comp_ratio / raw_ratio - 0.5).abs() < 0.06,
+            "compensation halved the ratio: {comp_ratio} over {raw_ratio}"
+        );
+    }
+
+    #[test]
+    fn a_twenty_four_db_butterworth_is_three_db_down_at_its_cutoff() {
+        let rate = 44100.0;
+        let one = Filter {
+            kind: 0,
+            cutoff: 1000.0,
+            // k is the damping, so a Butterworth Q of 1/sqrt(2) is a damping of sqrt(2). Writing
+            // 1/sqrt(2) here - which the older tests do, harmlessly, because they only ask about DC
+            // and the stopband - would make a filter with Q = 1.414 and read +3 dB at its cutoff.
+            k: std::f64::consts::SQRT_2,
+            k2: std::f64::consts::SQRT_2,
+            shape: FILTER_ENV_DEFAULT,
+            amount: 0.0,
+            two_stage: false,
+            comp_gain: 1.0,
+        };
+        let two = Filter {
+            two_stage: true,
+            k: 1.0 / BUTTERWORTH_Q[0],
+            k2: 1.0 / BUTTERWORTH_Q[1],
+            ..one
+        };
+        let p1 = steady_peak(&one, 1000.0, rate);
+        let p2 = steady_peak(&two, 1000.0, rate);
+        // One Butterworth stage is -3 dB at its own cutoff. Two in series would be -6 dB if they
+        // shared the damping, and the whole point of splitting the Q is that the pair is -3 dB too.
+        assert!((p1 - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.03, "one stage at cutoff {p1}");
+        assert!(
+            (0.62..0.78).contains(&p2),
+            "the pair should sit near -3 dB and not at -6 dB: {p2}"
+        );
+    }
+
+    #[test]
+    fn a_filter_slope_that_is_not_an_order_is_refused() {
+        let e = filter_of(r#"{"type":"lowpass","cutoff":1000,"slope":18}"#).unwrap_err();
+        assert_eq!(e, "unknown filter slope 18 (12, 24)");
+        let e = filter_of(r#"{"type":"lowpass","cutoff":1000,"slope":"18"}"#).unwrap_err();
+        assert_eq!(e, "unknown filter slope \"18\" (12, 24)");
+        assert!(filter_of(r#"{"type":"lowpass","cutoff":1000,"slope":24}"#).unwrap().unwrap().two_stage);
+        assert!(!filter_of(r#"{"type":"lowpass","cutoff":1000}"#).unwrap().unwrap().two_stage);
+    }
+
+    #[test]
     fn an_empty_score_refuses() {
         let e = synthesize(&parse(r#"{"notes":[]}"#)).unwrap_err();
         assert_eq!(e, "a score needs at least one note");
@@ -298,6 +878,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_filter_and_a_bad_cutoff_refuse() {
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60}],"filter":{"type":"notch","cutoff":500}}"#)).unwrap_err();
+        assert_eq!(e, "unknown filter \"notch\" (lowpass, highpass, bandpass)");
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60}],"filter":{"type":"lowpass","cutoff":0}}"#)).unwrap_err();
+        assert_eq!(e, "a filter needs a positive cutoff (got 0)");
+    }
+
+    #[test]
+    fn a_bad_pitch_envelope_refuses() {
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60}],"pitchEnv":{"amount":-0.5,"time":0}}"#)).unwrap_err();
+        assert_eq!(e, "a pitch envelope needs a positive time");
+    }
+
+    #[test]
+    fn a_payload_backed_voice_is_refused_by_name() {
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60,"sample":"kick"}]}"#)).unwrap_err();
+        assert_eq!(e, "a sampled voice needs the score's sample table, which a json score cannot carry");
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60,"table":"pulse"}]}"#)).unwrap_err();
+        assert_eq!(e, "a wavetable voice needs the score's frame data, which a json score cannot carry");
+    }
+
+    #[test]
     fn a_square_note_renders_within_the_unit_range() {
         let out = synthesize(&parse(r#"{"sampleRate":8000,"notes":[{"t":0,"dur":0.05,"pitch":69,"wave":"square"}],"adsr":{"a":0.001,"d":0.01,"s":0.7,"r":0.02}}"#)).unwrap();
         assert!(out.frames > 0);
@@ -307,11 +909,100 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_swept_note_renders_within_the_unit_range() {
+        let out = synthesize(&parse(
+            r#"{"sampleRate":8000,"wave":"saw","adsr":{"a":0.001,"d":0.01,"s":1,"r":0.02},"notes":[{"t":0,"dur":0.1,"pitch":45,"pitchEnv":{"amount":-0.75,"time":0.03},"filter":{"type":"lowpass","cutoff":400,"q":1.1,"env":{"amount":8,"a":0.001,"d":0.06,"s":0,"r":0.02}}}]}"#,
+        ))
+        .unwrap();
+        assert!(out.frames > 0);
+        assert!(out.peak_max <= 1.0);
+        assert!(out.peak_min >= -1.0);
+    }
+
+    #[test]
     fn noise_is_seeded_per_note() {
         let a = noise_seed(60.0, 0);
         let b = noise_seed(60.0, 0);
         let c = noise_seed(61.0, 0);
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn a_lane_reads_between_its_points_and_holds_at_the_edges() {
+        let lane = Lane { points: vec![(0.2, 5000.0), (0.3, 200.0)] };
+        assert_eq!(lane.at(0.0), 5000.0, "before the first point it holds the first value");
+        assert_eq!(lane.at(0.2), 5000.0);
+        assert!((lane.at(0.25) - 2600.0).abs() < 1e-9, "halfway is halfway: {}", lane.at(0.25));
+        assert_eq!(lane.at(0.3), 200.0);
+        assert_eq!(lane.at(9.0), 200.0, "after the last point it holds the last value");
+    }
+
+    #[test]
+    fn an_automation_lane_changes_the_render_and_its_absence_does_not() {
+        let base = r#"{"sampleRate":8000,"wave":"saw","adsr":{"a":0.001,"d":0.01,"s":1,"r":0.02},"filter":{"type":"lowpass","cutoff":300,"q":0.9},"notes":[{"t":0,"dur":0.4,"pitch":57}]"#;
+        let flat = synthesize(&parse(&format!("{base}}}"))).unwrap();
+        let nulled = synthesize(&parse(&format!(r#"{base},"automation":null}}"#))).unwrap();
+        assert_eq!(flat.frames, nulled.frames);
+        assert!(
+            flat.samples.iter().zip(nulled.samples.iter()).all(|(a, b)| a == b),
+            "an absent automation field and an explicit null render the same bytes"
+        );
+        let swept = synthesize(&parse(&format!(
+            r#"{base},"automation":[{{"param":"cutoff","points":[{{"t":0,"value":5000}},{{"t":0.3,"value":200}}]}}]}}"#
+        )))
+        .unwrap();
+        assert!(
+            flat.samples.iter().zip(swept.samples.iter()).any(|(a, b)| a != b),
+            "a cutoff lane has to reach the filter"
+        );
+    }
+
+    #[test]
+    fn a_malformed_lane_is_refused_by_name() {
+        let note = r#""notes":[{"t":0,"dur":0.1,"pitch":60}]"#;
+        let cases: [(&str, &str); 5] = [
+            (
+                r#"[{"param":"gain","points":[{"t":0,"value":1}]}]"#,
+                "unknown automation parameter \"gain\" (cutoff, morph)",
+            ),
+            (
+                r#"[{"param":"cutoff","points":[]}]"#,
+                "automation lane \"cutoff\" has no points",
+            ),
+            (
+                r#"[{"param":"cutoff","points":[{"t":0.5,"value":1},{"t":0.2,"value":2}]}]"#,
+                "automation lane \"cutoff\" has points out of time order (t 0.5 then 0.2)",
+            ),
+            (
+                r#"[{"param":"cutoff","points":[{"t":0,"value":1}]},{"param":"cutoff","points":[{"t":0,"value":2}]}]"#,
+                "automation declares \"cutoff\" twice",
+            ),
+            (
+                r#"{"param":"cutoff"}"#,
+                "automation needs a list of { param, points } lanes",
+            ),
+        ];
+        for (lane, sentence) in cases {
+            let score = format!(r#"{{"sampleRate":8000,{note},"automation":{lane}}}"#);
+            let got = synthesize(&parse(&score)).unwrap_err();
+            assert_eq!(got, sentence, "for lane {lane}");
+        }
+    }
+
+    #[test]
+    fn a_morph_lane_is_accepted_and_parked() {
+        // This side has no table to move, so the lane must parse and then leave the render alone -
+        // otherwise the same score would render here and fail here depending on who reads it.
+        let lane = r#"{"param":"morph","points":[{"t":0,"value":0},{"t":0.2,"value":1}]}"#;
+        let with = synthesize(&parse(&format!(
+            r#"{{"sampleRate":8000,"wave":"saw","notes":[{{"t":0,"dur":0.2,"pitch":60}}],"adsr":{{"a":0.001,"d":0.01,"s":1,"r":0.02}},"automation":[{lane}]}}"#
+        )))
+        .unwrap();
+        let without = synthesize(&parse(
+            r#"{"sampleRate":8000,"wave":"saw","notes":[{"t":0,"dur":0.2,"pitch":60}],"adsr":{"a":0.001,"d":0.01,"s":1,"r":0.02}}"#,
+        ))
+        .unwrap();
+        assert!(with.samples.iter().zip(without.samples.iter()).all(|(a, b)| a == b));
     }
 }

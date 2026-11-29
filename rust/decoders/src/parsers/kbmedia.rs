@@ -72,6 +72,91 @@ fn is_wave(s: &str) -> bool {
     WAVES.contains(&s)
 }
 
+// What an instrument entry may say about one part, mirroring parseInstrument in kb-media.mjs. The
+// synth takes one ADSR per score, so a part's envelope cannot live on its notes - it lives in the
+// score's `instruments` map. A bare string is an instrument NAME with no parameters, which is what
+// the field meant before it could carry a sound; an object that asks for anything this reader does
+// not honour is refused, because ignoring a field would change the sound while claiming otherwise.
+fn parse_instrument(name: &str, raw: &Json) -> Result<(), String> {
+    if matches!(raw, Json::Str(_)) {
+        return Ok(());
+    }
+    let Json::Obj(fields) = raw else {
+        return Err(format!(
+            "not a kohane score (instruments[\"{name}\"] is neither an instrument name nor a parameter set)"
+        ));
+    };
+    for (k, v) in fields {
+        match k.as_str() {
+            "wave" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                if !matches!(v, Json::Str(s) if is_wave(s)) {
+                    return Err(format!(
+                        "not a kohane score (instruments[\"{name}\"].wave \"{}\" is not a kohane oscillator)",
+                        js_stringify(v)
+                    ));
+                }
+            }
+            "adsr" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                let Json::Obj(env) = v else {
+                    return Err(format!("not a kohane score (instruments[\"{name}\"].adsr is not an envelope)"));
+                };
+                for (ek, ev) in env {
+                    if !matches!(ek.as_str(), "a" | "d" | "s" | "r") {
+                        return Err(format!(
+                            "not a kohane score (instruments[\"{name}\"].adsr does not take \"{ek}\" - an envelope takes a, d, s, r)"
+                        ));
+                    }
+                    if !matches!(ev, Json::Num(n) if n.is_finite() && *n >= 0.0) {
+                        return Err(format!(
+                            "not a kohane score (instruments[\"{name}\"].adsr.{ek} is not a non-negative number)"
+                        ));
+                    }
+                }
+            }
+            "gain" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                if !matches!(v, Json::Num(n) if n.is_finite() && *n >= 0.0 && *n <= 16.0) {
+                    return Err(format!(
+                        "not a kohane score (instruments[\"{name}\"].gain is not a level between 0 and 16)"
+                    ));
+                }
+            }
+            "pan" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                if !matches!(v, Json::Num(n) if n.is_finite() && *n >= -1.0 && *n <= 1.0) {
+                    return Err(format!(
+                        "not a kohane score (instruments[\"{name}\"].pan is not a position between -1 and 1)"
+                    ));
+                }
+            }
+            "sampler" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                if !matches!(v, Json::Str(s) if !s.is_empty()) {
+                    return Err(format!("not a kohane score (instruments[\"{name}\"].sampler is not a name)"));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "not a kohane score (instruments[\"{name}\"] does not take \"{other}\" - a part takes wave, adsr, gain, pan, sampler)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 // JS open(): parse the envelope, then check the marker and the version, with the container's own
 // name on every failure.
 fn open<'a>(kind: &str, text: &'a str) -> Result<Json, String> {
@@ -122,20 +207,62 @@ fn clean_effect(f: &Json) -> Vec<(&'static str, Json)> {
     if let Some(Json::Str(note)) = f.get("note") {
         pairs.push(("note", Json::str(note.clone())));
     }
+    // The parameter map travels with the document: an effect is a kind plus normalised 0..1 curve
+    // positions, and dropping the numbers leaves a name that nothing can render. A non-finite or
+    // non-numeric entry is dropped rather than written, which is what the JS writer does.
+    if let Some(Json::Obj(stored)) = f.get("params") {
+        let kept: Vec<(String, Json)> = stored
+            .iter()
+            .filter(|(_, v)| matches!(v, Json::Num(n) if n.is_finite()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !kept.is_empty() {
+            pairs.push(("params", Json::Obj(kept)));
+        }
+    }
     pairs
 }
 
 // ---------------------------------------------------------------- .kbs score
 
 pub fn write_kbs(input: &Json) -> Vec<u8> {
-    let notes = match input.get("notes") {
+    let mut notes = match input.get("notes") {
         Some(Json::Arr(a)) => a.clone(),
         _ => vec![],
     };
-    let parts: Vec<Json> = match input.get("parts") {
+    let mut parts: Vec<Json> = match input.get("parts") {
         Some(Json::Arr(a)) => a.iter().map(|e| Json::str(js_stringify(e))).collect(),
         _ => vec![],
     };
+    // A part is a name a note belongs to, and the note list is the authority on which names exist:
+    // a part only the notes name is added to the header in first-appearance order, so a reader can
+    // never find a note in a lane the header does not name. A name in the header that no note uses
+    // is kept - an empty part is a part waiting for notes.
+    //
+    // This writer reports nothing (it returns the bytes, not a Result), and every other field
+    // falls back rather than refuses, so a part that is not a name has the field dropped from its
+    // note instead of failing the write; the reader is where a malformed score is refused. The JS
+    // writer does the same, which is what keeps the two byte-for-byte (design/rust-parity.md).
+    for note in notes.iter_mut() {
+        let Json::Obj(fields) = note else { continue };
+        let Some(pos) = fields.iter().position(|(k, _)| k == "part") else {
+            continue;
+        };
+        let name = match &fields[pos].1 {
+            Json::Str(s) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        };
+        match name {
+            None => {
+                fields.remove(pos);
+            }
+            Some(name) => {
+                if !parts.iter().any(|p| matches!(p, Json::Str(e) if e == &name)) {
+                    parts.push(Json::str(name));
+                }
+            }
+        }
+    }
     let instruments = match input.get("instruments") {
         Some(v @ (Json::Obj(_) | Json::Arr(_))) if !matches!(v, Json::Null) => v.clone(),
         _ => Json::Obj(vec![]),
@@ -209,6 +336,12 @@ pub fn read_kbs(buf: &[u8]) -> Result<Json, String> {
                 return Err(format!("not a kohane score (note {i} velocity is not a 0..1 level)"));
             }
         }
+        if let Some(p) = n.get("part") {
+            let ok = matches!(p, Json::Str(s) if !s.is_empty());
+            if !ok {
+                return Err(format!("not a kohane score (note {i} part is not a name)"));
+            }
+        }
         if let Some(w) = n.get("wave") {
             let ok = matches!(w, Json::Str(s) if is_wave(s));
             if !ok {
@@ -249,14 +382,34 @@ pub fn read_kbs(buf: &[u8]) -> Result<Json, String> {
         }
         _ => {}
     }
-    let parts: Vec<Json> = match doc.get("parts") {
+    let mut parts: Vec<Json> = match doc.get("parts") {
         Some(Json::Arr(a)) => a.iter().map(|e| Json::str(js_stringify(e))).collect(),
         _ => vec![],
     };
+    // Completed from the notes, exactly as the writer does it: a hand-written score that forgets
+    // to list a part still reads back with every lane named, and the JS reader agrees.
+    for n in notes.iter() {
+        if let Some(Json::Str(name)) = n.get("part") {
+            if !name.is_empty() && !parts.iter().any(|p| matches!(p, Json::Str(e) if e == name)) {
+                parts.push(Json::str(name.clone()));
+            }
+        }
+    }
     let instruments = match doc.get("instruments") {
-        Some(v @ (Json::Obj(_) | Json::Arr(_))) if !matches!(v, Json::Null) => v.clone(),
+        Some(v @ Json::Obj(_)) if !matches!(v, Json::Null) => v.clone(),
         _ => Json::Obj(vec![]),
     };
+    // Each entry is parsed here rather than at render time, so a sound the renderer could not honour
+    // is refused when the score is read. An entry also names its part, so a part with a sound and no
+    // notes yet is still a lane - the header is the whole set, as it is for the notes.
+    if let Json::Obj(entries) = &instruments {
+        for (name, raw) in entries {
+            parse_instrument(name, raw)?;
+            if !parts.iter().any(|p| matches!(p, Json::Str(e) if e == name)) {
+                parts.push(Json::str(name.clone()));
+            }
+        }
+    }
     receipt.push(("parts", Json::arr(parts)));
     receipt.push(("instruments", instruments));
     receipt.push(("notes", Json::arr(notes)));
@@ -457,7 +610,7 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
                 .collect(),
             _ => vec![],
         };
-        vec![
+        let mut out = vec![
             ("name", Json::str(match t.get("name") {
                 Some(Json::Str(s)) if !s.is_empty() => s.clone(),
                 _ => "track".into(),
@@ -475,7 +628,21 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
                 _ => "master".into(),
             })),
             ("effects", Json::arr(effects)),
-        ]
+        ];
+        // A sampler names the drumkit list the mixer plays instead of synthesising this track. The
+        // field is written only when it is declared, so every mix that predates it keeps its bytes,
+        // and it sits last for the same reason: JSON key order is the insertion order here.
+        let sampler_kit = match t.get("sampler") {
+            Some(Json::Obj(_)) => match t.get("sampler").and_then(|s| s.get("kit")) {
+                Some(Json::Str(k)) if !k.is_empty() => Some(k.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(kit) = sampler_kit {
+            out.push(("sampler", Json::Obj(vec![("kit".to_string(), Json::str(kit))].into_iter().collect())));
+        }
+        out
     };
     let clean_bus = |b: &Json| -> Vec<(&'static str, Json)> {
         let effects: Vec<Json> = match b.get("effects") {
@@ -617,7 +784,17 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
             Some(Json::Arr(a)) => a.clone(),
             _ => vec![],
         };
-        out_tracks.push(Json::Obj(vec![
+        // The sampler block is optional; when it is there it has to name a kit. Both sentences match
+        // the JavaScript reader word for word, because a refusal that differs by engine is a bug.
+        let sampler = match t.get("sampler") {
+            None => None,
+            Some(Json::Obj(_)) => match t.get("sampler").and_then(|s| s.get("kit")) {
+                Some(Json::Str(k)) if !k.is_empty() => Some(k.clone()),
+                _ => return Err(format!("not a kohane mix (track {i} sampler names no kit)")),
+            },
+            _ => return Err(format!("not a kohane mix (track {i} sampler is not an object)")),
+        };
+        let mut fields: Vec<(String, Json)> = vec![
             ("name".into(), Json::str(match t.get("name") {
                 Some(Json::Str(s)) => s.clone(),
                 _ => "track".into(),
@@ -626,7 +803,14 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
             ("pan".into(), Json::num(pan)),
             ("route".into(), Json::str(route)),
             ("effects".into(), Json::arr(effects)),
-        ]));
+        ];
+        if let Some(kit) = sampler {
+            fields.push((
+                "sampler".into(),
+                Json::Obj(vec![("kit".into(), Json::str(kit))].into_iter().collect()),
+            ));
+        }
+        out_tracks.push(Json::Obj(fields));
     }
     let mut out_buses: Vec<Json> = Vec::new();
     for (i, b) in buses.iter().enumerate() {
@@ -775,6 +959,98 @@ mod tests {
     }
 
     #[test]
+    fn kbs_parts_are_named_by_the_notes() {
+        // A part only the notes name joins the header in first-appearance order, so a reader can
+        // never find a note in a lane the header does not name.
+        let score = obj(vec![
+            ("parts", Json::arr(vec![])),
+            ("notes", Json::arr(vec![
+                obj(vec![("t", Json::num(0.0)), ("dur", Json::num(0.5)), ("pitch", Json::int(60)), ("part", Json::str("lead"))]),
+                obj(vec![("t", Json::num(0.5)), ("dur", Json::num(0.5)), ("pitch", Json::int(40)), ("part", Json::str("bass"))]),
+            ])),
+        ]);
+        let back = read_kbs(&write_kbs(&score)).unwrap();
+        assert_eq!(back.get("parts").unwrap().render(), "[\"lead\",\"bass\"]");
+
+        // A part that is not a name is dropped from its note rather than failing the write - this
+        // writer has no Result to fail with, and every other field falls back the same way - while
+        // the note itself still lands.
+        let bad = obj(vec![("notes", Json::arr(vec![
+            obj(vec![("t", Json::num(0.0)), ("dur", Json::num(0.5)), ("pitch", Json::int(60)), ("part", Json::num(5.0))]),
+        ]))]);
+        let dropped = read_kbs(&write_kbs(&bad)).unwrap();
+        assert_eq!(dropped.get("notes").unwrap().render(), "[{\"t\":0,\"dur\":0.5,\"pitch\":60}]");
+
+        // The reader is where a malformed score is refused, with the container's own name.
+        let hand = br#"{"format":"kohane-score","version":1,"notes":[{"t":0,"dur":0.5,"pitch":60,"part":5}]}"#;
+        assert_eq!(read_kbs(hand).unwrap_err(), "not a kohane score (note 0 part is not a name)");
+
+        // A hand-written score that omits the header still reads back with every lane named.
+        let headerless = br#"{"format":"kohane-score","version":1,"notes":[{"t":0,"dur":0.5,"pitch":60,"part":"pad"}]}"#;
+        assert_eq!(read_kbs(headerless).unwrap().get("parts").unwrap().render(), "[\"pad\"]");
+    }
+
+    #[test]
+    fn kbs_instrument_entries_are_parsed_or_refused() {
+        // An entry names its part, so a part that has a sound and no notes yet is still a lane.
+        let score = obj(vec![
+            ("parts", Json::arr(vec![])),
+            ("notes", Json::arr(vec![])),
+            ("instruments", obj(vec![
+                ("pad", obj(vec![("wave", Json::str("saw")), ("gain", Json::num(0.5)), ("pan", Json::num(-0.25))])),
+                ("named", Json::str("sd90-synth")),
+            ])),
+        ]);
+        let back = read_kbs(&write_kbs(&score)).unwrap();
+        assert_eq!(back.get("parts").unwrap().render(), "[\"pad\",\"named\"]");
+
+        // A sound the renderer could not honour is refused when the score is read.
+        let bad = |inst: Json| -> String {
+            read_kbs(&write_kbs(&obj(vec![
+                ("notes", Json::arr(vec![])),
+                ("instruments", obj(vec![("a", inst)])),
+            ])))
+            .unwrap_err()
+        };
+        assert_eq!(
+            bad(obj(vec![("wave", Json::str("flute"))])),
+            "not a kohane score (instruments[\"a\"].wave \"flute\" is not a kohane oscillator)"
+        );
+        assert_eq!(
+            bad(obj(vec![("pan", Json::num(2.0))])),
+            "not a kohane score (instruments[\"a\"].pan is not a position between -1 and 1)"
+        );
+        assert_eq!(
+            bad(obj(vec![("gain", Json::num(-1.0))])),
+            "not a kohane score (instruments[\"a\"].gain is not a level between 0 and 16)"
+        );
+        assert_eq!(
+            bad(obj(vec![("adsr", obj(vec![("a", Json::num(-1.0))]))])),
+            "not a kohane score (instruments[\"a\"].adsr.a is not a non-negative number)"
+        );
+        assert_eq!(
+            bad(obj(vec![("room", Json::num(1.0))])),
+            "not a kohane score (instruments[\"a\"] does not take \"room\" - a part takes wave, adsr, gain, pan, sampler)"
+        );
+        assert_eq!(
+            bad(Json::num(7.0)),
+            "not a kohane score (instruments[\"a\"] is neither an instrument name nor a parameter set)"
+        );
+
+        // `sampler` marks a lane the oscillator cannot make; it is a name, not a path, and a
+        // non-name is refused like any other field.
+        let sampled = obj(vec![
+            ("notes", Json::arr(vec![])),
+            ("instruments", obj(vec![("drums", obj(vec![("sampler", Json::str("lm4"))]))])),
+        ]);
+        assert_eq!(read_kbs(&write_kbs(&sampled)).unwrap().get("parts").unwrap().render(), "[\"drums\"]");
+        assert_eq!(
+            bad(obj(vec![("sampler", Json::num(3.0))])),
+            "not a kohane score (instruments[\"a\"].sampler is not a name)"
+        );
+    }
+
+    #[test]
     fn kbw_coverage_and_refusals() {
         let wave = obj(vec![
             ("sampleRate", Json::int(44100)),
@@ -821,6 +1097,26 @@ mod tests {
         let back = read_kbm(&bytes).unwrap();
         let tracks = back.get("tracks").unwrap().render();
         assert_eq!(tracks, "[{\"name\":\"drums\",\"gain\":0.8,\"pan\":1,\"route\":\"reverb\",\"effects\":[{\"kind\":\"eq\",\"note\":\"low shelf\"}]}]");
+
+        // An effect's parameters are the numbers that make it renderable, so they travel with the
+        // document. Before this, a declared reverb round-tripped as a kind name with no settings.
+        let with_params = obj(vec![
+            ("buses", Json::arr(vec![obj(vec![
+                ("name", Json::str("fx")),
+                ("effects", Json::arr(vec![
+                    obj(vec![
+                        ("kind", Json::str("reverb")),
+                        ("params", obj(vec![("roomSize", Json::num(0.75)), ("mix", Json::num(0.3))])),
+                    ]),
+                    obj(vec![("kind", Json::str("delay"))]),
+                ])),
+            ])])),
+        ]);
+        let back = read_kbm(&write_kbm(&with_params)).unwrap();
+        assert_eq!(
+            back.get("buses").unwrap().render(),
+            "[{\"name\":\"fx\",\"gain\":1,\"effects\":[{\"kind\":\"reverb\",\"params\":{\"roomSize\":0.75,\"mix\":0.3}},{\"kind\":\"delay\"}]}]"
+        );
 
         // a route to an undeclared bus is refused with the bus's name in the sentence
         let bad = obj(vec![("tracks", Json::arr(vec![

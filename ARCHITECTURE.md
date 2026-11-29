@@ -43,7 +43,7 @@ the local evidence area/                     证据与设计（可提交，但�
 ## 2. 引擎分层（自上而下调用）
 
 ```
-工具层 TOOLS[]               16 个工具的 name/description/inputSchema/execute
+工具层 TOOLS[]               17 个工具的 name/description/inputSchema/execute
    ↑
 分析层 analyzers             内置（Unity/Blender/原生容器）+ 本地 analyzer-add（外部命令 + argv 模板）
    ↑
@@ -142,7 +142,7 @@ HKDF 派生 + AES-256-GCM。敏感对象封存；**复审**是显式的：`clear
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 本体 | 16 工具、五道检查、自检、顶层文档 | **进行中**（本文即其中一件） |
+| 本体 | 17 工具、七道检查、自检、顶层文档 | **进行中**（本文即其中一件） |
 | 发布 | 元数据、`CHANGELOG`、干净机器安装、CI | 待做 |
 | 界面 | 工作站余下观感、状态能力的界面深化 | 待做 |
 | **KPB** | 作编混作为**封存式 DLC**：`.kbb/.kbi/.kba/.kbs/.kbm/.kbw/.kbv`，体积窗口 800 MB–2 GB，离开 KID 打不开 | 设计稿已成，实现待排 |

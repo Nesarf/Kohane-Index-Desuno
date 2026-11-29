@@ -20,10 +20,14 @@ import { capabilities as kbb } from "./decoders/kbb.mjs";
 import { capabilities as kbi } from "./decoders/kbi.mjs";
 import { capabilities as ztdw } from "./decoders/ztdw.mjs";
 import { capabilities as lm4 } from "./decoders/lm4.mjs";
+import { capabilities as sample } from "./decoders/sample.mjs";
+import { capabilities as lm4Render } from "./decoders/lm4render.mjs";
+import { capabilities as wavetable } from "./decoders/wavetable.mjs";
+import { capabilities as daw } from "./decoders/daw.mjs";
 
 /** Every decoder KID owns. A decoder not listed here is not part of the surface, whatever it does.
  *  One module may declare a whole family (kb-media speaks for the .kbs/.kbw/.kbv/.kbm containers). */
-export const MEDIA_MODULES = [flac, matroska, isobmff, ogg, riff, flacWriter, synth, sf2, fxp, kbMedia, mix, kba, kbb, kbi, ztdw, lm4];
+export const MEDIA_MODULES = [flac, matroska, isobmff, ogg, riff, flacWriter, synth, sf2, fxp, kbMedia, mix, kba, kbb, kbi, ztdw, lm4, sample, lm4Render, wavetable, daw];
 
 const LEVEL_ORDER = { none: 0, metadata: 1, partial: 2, full: 3 };
 

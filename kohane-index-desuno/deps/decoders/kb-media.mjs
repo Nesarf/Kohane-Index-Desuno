@@ -16,6 +16,7 @@
 // The score's note events use the same second-space shape as the synth (t/dur in seconds, pitch
 // as a MIDI key), so a score read here replays through synthesize() with no conversion at all.
 import { synthesize } from "./synth.mjs";
+import { panCoeffs } from "./mix.mjs";
 
 const MARKERS = {
   kbs: "kohane-score",
@@ -27,6 +28,79 @@ const WAVES = ["sine", "square", "saw", "triangle", "noise"];
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 const isStr = (v) => typeof v === "string";
+
+// What an instrument entry may say about one part. The synth takes one ADSR per score, so a part's
+// envelope cannot live on its notes - it lives here, and rendering a score means rendering each
+// part with its own. `sampler` marks a lane the oscillator cannot make: a drum kit is sampled
+// voices keyed by MIDI number, so the notes are hits rather than pitches and this renderer skips
+// the lane instead of playing it as a pitched noise burst. The kit itself travels beside the score
+// (the .kbm names it), so the field is a mark, not a path.
+const INSTRUMENT_KEYS = new Set(["wave", "adsr", "gain", "pan", "sampler"]);
+const ADSR_KEYS = new Set(["a", "d", "s", "r"]);
+
+/**
+ * One entry of `instruments`, as numbers the renderer can use. A bare string is an instrument NAME
+ * with no parameters, which is what the field meant before it could carry a sound, and it renders
+ * with the score's own wave and envelope. An object that asks for anything else is refused here
+ * rather than ignored: silently dropping a field would change the sound while claiming it played
+ * what was written.
+ */
+function parseInstrument(name, raw) {
+  const where = `instruments["${name}"]`;
+  if (isStr(raw)) return { name: raw, wave: null, adsr: null, gain: 1, pan: 0, sampler: null };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`not a kohane score (${where} is neither an instrument name nor a parameter set)`);
+  }
+  for (const k of Object.keys(raw)) {
+    if (!INSTRUMENT_KEYS.has(k)) {
+      throw new Error(`not a kohane score (${where} does not take "${k}" - a part takes ${[...INSTRUMENT_KEYS].join(", ")})`);
+    }
+  }
+  let wave = null;
+  if (raw.wave !== undefined && raw.wave !== null) {
+    if (!isStr(raw.wave) || !WAVES.includes(raw.wave)) {
+      throw new Error(`not a kohane score (${where}.wave "${raw.wave}" is not a kohane oscillator)`);
+    }
+    wave = raw.wave;
+  }
+  let adsr = null;
+  if (raw.adsr !== undefined && raw.adsr !== null) {
+    if (typeof raw.adsr !== "object" || Array.isArray(raw.adsr)) {
+      throw new Error(`not a kohane score (${where}.adsr is not an envelope)`);
+    }
+    for (const k of Object.keys(raw.adsr)) {
+      if (!ADSR_KEYS.has(k)) {
+        throw new Error(`not a kohane score (${where}.adsr does not take "${k}" - an envelope takes a, d, s, r)`);
+      }
+      if (!isNum(raw.adsr[k]) || raw.adsr[k] < 0) {
+        throw new Error(`not a kohane score (${where}.adsr.${k} is not a non-negative number)`);
+      }
+    }
+    adsr = { ...raw.adsr };
+  }
+  let gain = 1;
+  if (raw.gain !== undefined && raw.gain !== null) {
+    if (!isNum(raw.gain) || raw.gain < 0 || raw.gain > 16) {
+      throw new Error(`not a kohane score (${where}.gain is not a level between 0 and 16)`);
+    }
+    gain = raw.gain;
+  }
+  let pan = 0;
+  if (raw.pan !== undefined && raw.pan !== null) {
+    if (!isNum(raw.pan) || raw.pan < -1 || raw.pan > 1) {
+      throw new Error(`not a kohane score (${where}.pan is not a position between -1 and 1)`);
+    }
+    pan = raw.pan;
+  }
+  let sampler = null;
+  if (raw.sampler !== undefined && raw.sampler !== null) {
+    if (!isStr(raw.sampler) || !raw.sampler) {
+      throw new Error(`not a kohane score (${where}.sampler is not a name)`);
+    }
+    sampler = raw.sampler;
+  }
+  return { name: null, wave, adsr, gain, pan, sampler };
+}
 
 function envelope(kind) {
   return { format: MARKERS[kind], version: 1 };
@@ -48,8 +122,30 @@ function seal(kind, body) {
 // ---------------------------------------------------------------- .kbs score
 
 export function writeKbs(score = {}) {
-  const notes = Array.isArray(score.notes) ? score.notes : [];
+  // A copy, because a note whose part is not a name has that field dropped below, and the caller's
+  // own array is not this function's to edit.
+  const notes = Array.isArray(score.notes) ? score.notes.slice() : [];
   const parts = Array.isArray(score.parts) ? score.parts.map(String) : [];
+  // A part is a name a note belongs to, and the note list is the authority on which names exist:
+  // a part that appears on a note but not in the header is added here, in the order it first
+  // appears, so a reader can never find a note in a lane the header does not name. A name in the
+  // header that no note uses is kept - an empty part is a part waiting for notes, not a mistake.
+  //
+  // Every other field falls back rather than throws (a bpm of 0 becomes 120, a title of "" becomes
+  // "untitled score"), and the Rust writer cannot report an error at all - so a part that is not a
+  // name is dropped from its note instead of refusing the write. The reader still refuses one,
+  // which is where a malformed container should be caught.
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    if (!n || typeof n !== "object") continue;
+    if (n.part === undefined) continue;
+    if (!isStr(n.part) || !n.part) {
+      notes[i] = { ...n };
+      delete notes[i].part;
+      continue;
+    }
+    if (!parts.includes(n.part)) parts.push(n.part);
+  }
   const instruments = score.instruments && typeof score.instruments === "object" ? score.instruments : {};
   const body = {
     title: isStr(score.title) && score.title ? score.title : "untitled score",
@@ -78,9 +174,28 @@ export function readKbs(buf) {
     if (n.vel !== undefined && (!isNum(n.vel) || n.vel < 0 || n.vel > 1)) {
       throw new Error(`not a kohane score (note ${i} velocity is not a 0..1 level)`);
     }
+    if (n.part !== undefined && (!isStr(n.part) || !n.part)) {
+      throw new Error(`not a kohane score (note ${i} part is not a name)`);
+    }
     if (n.wave !== undefined && !WAVES.includes(n.wave)) {
       throw new Error(`not a kohane score (note ${i} wave "${n.wave}" is not a kohane oscillator)`);
     }
+  }
+  // The header's part list is what a reader trusts first, so it is completed from the notes here
+  // too: a hand-written score that forgets to list a part still reads back with every lane named.
+  const parts = Array.isArray(doc.parts) ? doc.parts.map(String) : [];
+  for (const n of notes) {
+    if (isStr(n.part) && n.part && !parts.includes(n.part)) parts.push(n.part);
+  }
+  // An instrument entry names its part, so a part that has a sound but no notes yet is still a
+  // lane: the header is the whole set, and an empty lane is the honest picture of one. Each entry
+  // is parsed here rather than at render time, so a malformed sound is refused when the score is
+  // read instead of when somebody finally plays it.
+  const instruments = doc.instruments && typeof doc.instruments === "object" && !Array.isArray(doc.instruments)
+    ? doc.instruments : {};
+  for (const name of Object.keys(instruments)) {
+    parseInstrument(name, instruments[name]);
+    if (!parts.includes(name)) parts.push(name);
   }
   return {
     format: doc.format, version: doc.version,
@@ -90,22 +205,128 @@ export function readKbs(buf) {
     sampleRate: isNum(doc.sampleRate) && doc.sampleRate > 0 ? doc.sampleRate : 44100,
     wave: WAVES.includes(doc.wave) ? doc.wave : "square",
     adsr: doc.adsr && typeof doc.adsr === "object" ? doc.adsr : undefined,
-    parts: Array.isArray(doc.parts) ? doc.parts.map(String) : [],
-    instruments: doc.instruments && typeof doc.instruments === "object" ? doc.instruments : {},
+    parts,
+    instruments,
     notes,
   };
 }
 
-/** Replay a .kbs score through the synth - the "the score plays back" half of the bundle's self-proof. */
+/**
+ * Replay a .kbs score through the synth - the "the score plays back" half of the bundle's
+ * self-proof.
+ *
+ * Which notes: a score whose notes carry a part plays one part, named by `options.part` or, when
+ * none is given, the first part the header lists that actually has notes - the same order the
+ * lanes are cut in, so a reader looking at lane one and a verify hearing part one hear the same
+ * thing. An arrangement replayed whole would take minutes, and a bundle nobody waits to verify
+ * proves nothing; the returned `part` and `notes` say what was actually rendered rather than
+ * leaving the caller to assume it was everything. A score written before notes carried parts has
+ * nothing to choose between and plays whole.
+ */
 export function replayKbs(buf, options = {}) {
   const score = readKbs(buf);
+  const named = score.notes.filter((n) => isStr(n.part) && n.part);
+  let part = null;
+  let notes = score.notes;
+  if (options.part !== undefined) {
+    part = String(options.part);
+    notes = score.notes.filter((n) => isStr(n.part) && n.part === part);
+    if (!notes.length) throw new Error(`the score has no part named "${part}"`);
+  } else if (named.length) {
+    part = score.parts.find((p) => named.some((n) => n.part === p)) || named[0].part;
+    notes = score.notes.filter((n) => isStr(n.part) && n.part === part);
+  }
   const rendered = synthesize({
     sampleRate: options.sampleRate || score.sampleRate || 44100,
-    notes: score.notes,
+    notes: part === null ? notes : notes.map(({ part: _part, ...rest }) => rest),
     wave: options.wave || score.wave,
     adsr: score.adsr || options.adsr,
   });
-  return { score, rendered };
+  return { score, rendered, part, notes: notes.length };
+}
+
+/**
+ * Render a whole .kbs score to stereo, one part at a time.
+ *
+ * The synth takes one envelope per score, so eight voices with eight envelopes cannot come out of
+ * a single synthesize() call - that is why the piece is built from stems. This is the same
+ * arrangement read back out of the container: every part renders on its own with the wave and
+ * envelope its instrument entry declares, then lands at its gain and pan. A part with no entry, or
+ * with an entry that is only a name, renders with the score's own wave and envelope at unity and
+ * centre.
+ *
+ * Returns { score, sampleRate, frames, parts, l, r, peaks }. `l` and `r` are Float64Array of the
+ * same length, and `parts[].peaks` is each part's own mono peak - which is what lets a build's
+ * recorded stem peaks be checked against the container the build wrote, rather than against the
+ * build's word for it.
+ */
+export function renderKbs(buf, options = {}) {
+  const score = readKbs(buf);
+  const sampleRate = Number(options.sampleRate) || score.sampleRate || 44100;
+  const fallback = score.parts.length ? score.parts[0] : "score";
+  const lanes = new Map();
+  for (const name of score.parts) lanes.set(name, []);
+  for (const n of score.notes) {
+    const name = isStr(n.part) && n.part ? n.part : fallback;
+    if (!lanes.has(name)) lanes.set(name, []);
+    lanes.get(name).push(n);
+  }
+  const parts = [];
+  let frames = 0;
+  for (const [name, notes] of lanes) {
+    const inst = score.instruments[name] === undefined
+      ? { name: null, wave: null, adsr: null, gain: 1, pan: 0, sampler: null }
+      : parseInstrument(name, score.instruments[name]);
+    const { panL, panR } = panCoeffs(inst.pan);
+    if (inst.sampler) {
+      // A sampled lane - a drum kit is eight sampled voices keyed by MIDI number, so its notes are
+      // hits rather than pitches. It is reported as unrendered instead of played as a pitched noise
+      // burst, and the kit itself is named by the mix document the render is assembled with.
+      parts.push({ name, notes: notes.length, instrument: inst, frames: 0, peaks: { min: 0, max: 0 }, panL, panR, samples: null, sampled: true });
+      continue;
+    }
+    if (!notes.length) {
+      // A part the header declares with no notes is a silent lane, not an error: it is still
+      // reported so the shape of `parts` matches the shape of the score.
+      parts.push({ name, notes: 0, instrument: inst, frames: 0, peaks: { min: 0, max: 0 }, panL, panR, samples: null });
+      continue;
+    }
+    const rendered = synthesize({
+      sampleRate,
+      notes: notes.map(({ part: _part, ...rest }) => rest),
+      wave: inst.wave || score.wave,
+      adsr: inst.adsr || score.adsr,
+    });
+    if (rendered.frames > frames) frames = rendered.frames;
+    parts.push({ name, notes: notes.length, instrument: inst, frames: rendered.frames, peaks: rendered.peaks, panL, panR, samples: rendered.samples });
+  }
+  const l = new Float64Array(frames);
+  const r = new Float64Array(frames);
+  for (const p of parts) {
+    if (!p.samples) continue;
+    const gl = p.instrument.gain * p.panL;
+    const gr = p.instrument.gain * p.panR;
+    for (let i = 0; i < p.frames; i++) {
+      const v = p.samples[i];
+      l[i] += v * gl;
+      r[i] += v * gr;
+    }
+  }
+  let min = 0;
+  let max = 0;
+  for (let i = 0; i < frames; i++) {
+    if (l[i] < min) min = l[i];
+    if (l[i] > max) max = l[i];
+    if (r[i] < min) min = r[i];
+    if (r[i] > max) max = r[i];
+  }
+  return {
+    score, sampleRate, frames,
+    parts: parts.map(({ samples: _samples, ...rest }) => rest),
+    sampled: parts.filter((p) => p.sampled).map((p) => p.name),
+    l, r,
+    peaks: { min, max },
+  };
 }
 
 // ---------------------------------------------------------------- .kbw wave envelope
@@ -176,17 +397,47 @@ export function readKbv(buf) {
 export function writeKbm(mix = {}) {
   const tracks = Array.isArray(mix.tracks) ? mix.tracks : [];
   const buses = Array.isArray(mix.buses) ? mix.buses : [];
-  const cleanTrack = (t) => ({
-    name: isStr(t.name) && t.name ? t.name : "track",
-    gain: isNum(t.gain) ? t.gain : 1,
-    pan: isNum(t.pan) ? Math.max(-1, Math.min(1, t.pan)) : 0,
-    route: isStr(t.route) && t.route ? t.route : "master",
-    effects: Array.isArray(t.effects) ? t.effects.map((f) => ({ kind: String(f.kind || "?"), note: isStr(f.note) ? f.note : undefined })) : [],
-  });
+  // An effect entry carries its parameters as normalised 0..1 curve positions (param.mjs), so they
+  // travel with the document rather than living in code. Dropping them here was the bug that made
+  // a declared reverb unreachable through a .kbm: it round-tripped as a kind with no settings.
+  const cleanEffect = (f) => {
+    const params = {};
+    if (f && f.params && typeof f.params === "object") {
+      for (const [key, value] of Object.entries(f.params)) {
+        if (isNum(value)) params[key] = value;
+      }
+    }
+    return {
+      kind: String((f && f.kind) || "?"),
+      note: isStr(f && f.note) ? f.note : undefined,
+      params: Object.keys(params).length ? params : undefined,
+    };
+  };
+  const cleanEffects = (list) => (Array.isArray(list) ? list.map(cleanEffect) : []);
+  // A track may name a sampler instead of being synthesised. The field appears only when it is
+  // declared, so every mix written before this existed keeps its exact bytes.
+  const cleanSampler = (s) => {
+    if (!s || typeof s !== "object") return undefined;
+    const kit = isStr(s.kit) && s.kit ? s.kit : null;
+    if (!kit) return undefined;
+    return { kit };
+  };
+  const cleanTrack = (t) => {
+    const out = {
+      name: isStr(t.name) && t.name ? t.name : "track",
+      gain: isNum(t.gain) ? t.gain : 1,
+      pan: isNum(t.pan) ? Math.max(-1, Math.min(1, t.pan)) : 0,
+      route: isStr(t.route) && t.route ? t.route : "master",
+      effects: cleanEffects(t.effects),
+    };
+    const sampler = cleanSampler(t.sampler);
+    if (sampler) out.sampler = sampler;
+    return out;
+  };
   const cleanBus = (b) => ({
     name: isStr(b.name) && b.name ? b.name : "bus",
     gain: isNum(b.gain) ? b.gain : 1,
-    effects: Array.isArray(b.effects) ? b.effects.map((f) => ({ kind: String(f.kind || "?"), note: isStr(f.note) ? f.note : undefined })) : [],
+    effects: cleanEffects(b.effects),
   });
   const master = mix.master && typeof mix.master === "object" ? mix.master : {};
   const body = {
@@ -196,7 +447,7 @@ export function writeKbm(mix = {}) {
     buses: buses.map(cleanBus),
     master: {
       gain: isNum(master.gain) ? master.gain : 1,
-      effects: Array.isArray(master.effects) ? master.effects.map((f) => ({ kind: String(f.kind || "?"), note: isStr(f.note) ? f.note : undefined })) : [],
+      effects: cleanEffects(master.effects),
     },
   };
   return seal("kbm", body);
@@ -216,13 +467,25 @@ export function readKbm(buf) {
     if (pan !== undefined && (!isNum(pan) || pan < -1 || pan > 1)) throw new Error(`not a kohane mix (track ${i} pan is outside -1..1)`);
     const route = isStr(t.route) && t.route ? t.route : "master";
     if (route !== "master" && !busNames.includes(route)) throw new Error(`not a kohane mix (track ${i} routes to unknown bus "${route}")`);
-    return {
+    let sampler;
+    if (t.sampler !== undefined) {
+      if (!t.sampler || typeof t.sampler !== "object" || Array.isArray(t.sampler)) {
+        throw new Error(`not a kohane mix (track ${i} sampler is not an object)`);
+      }
+      if (!isStr(t.sampler.kit) || !t.sampler.kit) {
+        throw new Error(`not a kohane mix (track ${i} sampler names no kit)`);
+      }
+      sampler = { kit: t.sampler.kit };
+    }
+    const track = {
       name: isStr(t.name) ? t.name : "track",
       gain: gain === undefined ? 1 : gain,
       pan: pan === undefined ? 0 : pan,
       route,
       effects: Array.isArray(t.effects) ? t.effects : [],
     };
+    if (sampler) track.sampler = sampler;
+    return track;
   });
   const buses = doc.buses.map((b, i) => {
     if (!b || typeof b !== "object") throw new Error(`not a kohane mix (bus ${i} is not an object)`);

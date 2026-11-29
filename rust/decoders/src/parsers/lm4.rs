@@ -77,14 +77,23 @@ impl Kit {
     }
 }
 
+/// The header's three lines each end with the comma that separates them, so it is punctuation
+/// rather than part of the value. Keeping it made `folder` unusable for building a path: the real
+/// directory is "Wizoo Acoustic Drums", not "Wizoo Acoustic Drums,".
+fn clean(s: &str) -> String {
+    let t = s.trim();
+    let t = t.strip_suffix(',').unwrap_or(t);
+    t.trim().to_string()
+}
+
 pub fn parse_lm4_kit(text: &str) -> Result<Kit, String> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.first().map(|l| l.trim()) != Some("vst samples,") {
         return Err("not an LM4 drumkit list (missing the 'vst samples,' header)".into());
     }
-    let name = lines.get(1).map(|l| l.trim().to_string()).unwrap_or_default();
-    let folder = lines.get(2).map(|l| l.trim().to_string()).unwrap_or_default();
-    let vendor = lines.get(3).map(|l| l.trim().to_string()).unwrap_or_default();
+    let name = lines.get(1).map(|l| clean(l)).unwrap_or_default();
+    let folder = lines.get(2).map(|l| clean(l)).unwrap_or_default();
+    let vendor = lines.get(3).map(|l| clean(l)).unwrap_or_default();
     let mut pads = Vec::new();
     for line in lines.iter().skip(4) {
         let line = line.trim();

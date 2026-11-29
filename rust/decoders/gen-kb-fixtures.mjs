@@ -52,8 +52,10 @@ const mix = {
   title: "fixture mix",
   sampleRate: 48000,
   tracks: [
-    { name: "drums", gain: 0.8, pan: 1.7, route: "master", effects: [{ kind: "eq", note: "low shelf" }, { kind: "", note: "" }] },
-    { name: "synth", gain: 1.2, pan: -0.4, route: "reverb", effects: [] },
+    // A declared sampler must survive the writer; a sampler with no kit must be dropped by it, so
+    // one case proves the field travels and the other proves an empty one never reaches the bytes.
+    { name: "drums", gain: 0.8, pan: 1.7, route: "master", effects: [{ kind: "eq", note: "low shelf" }, { kind: "", note: "" }], sampler: { kit: "kits/wizoo-rock.txt" } },
+    { name: "synth", gain: 1.2, pan: -0.4, route: "reverb", effects: [], sampler: { kit: "" } },
   ],
   buses: [{ name: "reverb", gain: 0.6, effects: [{ kind: "delay", note: "dotted 8th" }] }],
   master: { gain: 0.9, effects: [] },
@@ -102,6 +104,8 @@ const refusals = [
   ["bad-pan.kbm", tamper(writeKbm(mix), (d) => { d.tracks[1].pan = 1.5; }), (b) => readKbm(b)],
   ["no-master.kbm", tamper(writeKbm(mix), (d) => { delete d.master; }), (b) => readKbm(b)],
   ["bad-master-gain.kbm", tamper(writeKbm(mix), (d) => { d.master.gain = -0.1; }), (b) => readKbm(b)],
+  ["bad-sampler.kbm", tamper(writeKbm(mix), (d) => { d.tracks[0].sampler = "rock"; }), (b) => readKbm(b)],
+  ["empty-sampler-kit.kbm", tamper(writeKbm(mix), (d) => { d.tracks[0].sampler = { kit: "" }; }), (b) => readKbm(b)],
 ];
 
 for (const [name, bytes, reader] of refusals) {

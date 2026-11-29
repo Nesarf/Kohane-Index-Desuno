@@ -495,7 +495,7 @@ public sealed partial class MainWindow : Window
 
             // a score is the one file kind the waterfall can show, so opening it opens the panel
             var scoreExt = Path.GetExtension(path).ToLowerInvariant();
-            if (scoreExt is ".mid" or ".midi") await LoadWaterfallAsync(path);
+            if (scoreExt is ".mid" or ".midi" or ".kbs") await LoadWaterfallAsync(path);
             App.Trace($"analyze: done - detected={detected} type={type} format={format}");
         }
         catch (Exception ex)

@@ -2,61 +2,343 @@
 //
 // The split mirrors how the work is actually done: each stem (one track of the score) is rendered
 // independently - in the worker pool, on its own core - and only the sum is linear work in one
-// place. A track's gain and pan are applied per stem, the routed sums are gathered per bus, and the
-// master gain closes the chain. Everything a .kbm declares beyond gain/pan is refused at render
-// time instead of being silently ignored: the exported audio must equal the mix document, so a
-// mix that names an effect this build cannot execute does not render at all.
+// place. A track's gain and pan are applied per stem, the routed sums are gathered per bus, the
+// bus effect chains run over the gathered sum, and the master gain closes the chain. Everything a
+// .kbm declares beyond gain/pan is refused at render time instead of being silently ignored: the
+// exported audio must equal the mix document, so a mix that names an effect this build cannot
+// execute does not render at all.
 //
 // pan is equal-power: p in -1..1, 0 dead centre; -1 puts the stem fully left, +1 fully right.
+//
+// Effects live on buses and on the master, never on a track: a send bus exists so that one tail is
+// paid once by everything that shares it. That is also why the tail length is part of the render -
+// a reverb on a bus makes the output longer than the longest stem, and truncating that tail would
+// be a quiet lie about what the document says.
+//
+// Effect parameters are stored normalised 0..1 against the ranges declared in param.mjs, so an
+// automation curve keeps its shape when a range widens. A parameter name that is not declared, or
+// a value outside 0..1, is refused rather than ignored.
+
+import { EFFECT_PARAMS, fromNormalised, toNormalised } from "./param.mjs";
 
 export function panCoeffs(pan) {
   const p = Math.max(-1, Math.min(1, Number.isFinite(pan) ? pan : 0));
   return { panL: Math.cos((p + 1) * Math.PI / 4), panR: Math.sin((p + 1) * Math.PI / 4) };
 }
 
-/** The effects this build executes. Empty today: gain and pan are track fields, and every effect
- *  entry in a mix document is therefore refused - honesty over silence. */
-export const implementedEffectKinds = new Set();
+/** The effects this build executes. gain and pan are track fields rather than effects; reverb and
+ *  delay are the two send-bus effects whose parameters are declared in param.mjs. */
+export const implementedEffectKinds = new Set(["reverb", "delay"]);
 
-/** Throw unless every declared effect is one this build executes. */
+const EFFECT_SPECS = { reverb: EFFECT_PARAMS.reverb, delay: EFFECT_PARAMS.delay };
+
+/** Freeverb's comb and allpass lengths at 44.1 kHz, and the stereo spread applied to the right
+ *  channel. Other sample rates scale them and round; the round is the only inexact step. */
+const REVERB_COMBS = [1116, 1188, 1277, 1356];
+const REVERB_ALLPASSES = [556, 441];
+const REVERB_SPREAD = 23;
+/** Freeverb maps roomSize onto comb feedback as 0.7 + 0.28 * roomSize.
+ *
+ *  The comb sum is scaled by sqrt((1 - feedback^2) / nCombs), which is the reciprocal of each comb's
+ *  impulse-response energy: one unit of input energy comes out as one unit of reverb energy at every
+ *  roomSize. That is the choice worth stating, because the two alternatives both fail. Freeverb's
+ *  fixed 0.015 input gain leaves the wet level tracking roomSize (3.7x between the ends of the
+ *  range), so the tail knob also secretly moves the loudness. Normalising to DC gain instead
+ *  (1 - feedback) makes the early response collapse by 13.6x as roomSize rises - the steady state
+ *  is right and the first 20 ms is gone.
+ *
+ *  Energy normalisation leaves one artefact: DC accumulates as 1 / (1 - feedback) before the
+ *  scaling, so a held note piles up 200x at the top of the range. Music has almost no DC, but a
+ *  metric offset does, so the reverb input runs through a DC blocker first. */
+const REVERB_FEEDBACK_BASE = 0.7;
+const REVERB_FEEDBACK_RANGE = 0.28;
+/** DC blocker corner, in Hz. One pole, so the slope is gentle and the audible band is untouched. */
+const REVERB_DC_BLOCK_HZ = 20;
+/** Freeverb's damping is scaled by 0.4 inside each comb's one-pole lowpass. */
+const REVERB_DAMPING_SCALE = 0.4;
+/** Allpass coefficient. 0.5 is the usual choice: short enough to blur, long enough to be heard. */
+const REVERB_ALLPASS_G = 0.5;
+/** The reverb's tail is not a separate mapping: it is the time the comb feedback actually needs to
+ *  fall 60 dB, at the longest comb the network has. One comb repeats every D samples and loses
+ *  `feedback` per repeat, so the tail is log(0.001)/log(feedback) repeats times D/44100 seconds -
+ *  and D/44100 is sample-rate independent, because D scales with the rate. Deriving it this way is
+ *  what keeps the tail from being truncated: a fixed "0.15 + 6 * roomSize" mapping claimed 6.15 s at
+ *  the top of the range while the combs needed 8.7 s, and the energy check saw the missing 3.6x. */
+const REVERB_LONGEST_COMB = Math.max(...REVERB_COMBS) + REVERB_SPREAD;
+const REVERB_LONGEST_COMB_SECONDS = REVERB_LONGEST_COMB / 44100;
+/** A tail longer than this is not music, and the buffer allocation is real. */
+const MAX_TAIL_SECONDS = 60;
+
+/** A resolved physical value is snapped to this grid. The parameter mapping goes through pow(), and
+ *  V8's Math.pow and the Rust mirror's powf agree to within an ulp rather than bit for bit. A
+ *  nanosecond of delay time and a billionth of a room size are far below anything audible, so
+ *  snapping the result here is what lets the two sides render the same samples; the grid is the
+ *  same constant on both sides, which is the part that has to match, not the pow(). */
+const PARAM_QUANTUM = 1e9;
+
+function snapQuantum(v) {
+  return Math.round(v * PARAM_QUANTUM) / PARAM_QUANTUM;
+}
+
+/** Resolve an effect's stored normalised parameters into physical values. Throws on a name the
+ *  parameter model does not declare, and on a stored value outside 0..1. */
+export function resolveEffectParams(fx) {
+  const kind = String((fx && fx.kind) || "?");
+  const specs = EFFECT_SPECS[kind];
+  if (!specs) throw new Error(`effect "${kind}" has no parameter model`);
+  const stored = fx && fx.params && typeof fx.params === "object" ? fx.params : {};
+  const known = specs.map((s) => s.id);
+  for (const key of Object.keys(stored)) {
+    if (!known.includes(key)) {
+      throw new Error(`effect "${kind}" has no parameter "${key}" (declared: ${known.join(", ")})`);
+    }
+  }
+  const out = {};
+  for (const spec of specs) {
+    if (stored[spec.id] === undefined) {
+      out[spec.id] = spec.default;
+      continue;
+    }
+    const n = stored[spec.id];
+    if (!Number.isFinite(n) || n < 0 || n > 1) {
+      throw new Error(`effect "${kind}" parameter "${spec.id}" is ${JSON.stringify(n)}, outside 0..1 - parameters are stored normalised, so a physical value would be read as a curve position`);
+    }
+    out[spec.id] = snapQuantum(fromNormalised(n, spec));
+  }
+  return out;
+}
+
+/** How many times a gain has to multiply itself before it is below -60 dB. A loop of multiplies
+ *  rather than log(0.001)/log(g): the multiply is exact on both sides, the quotient is not, and an
+ *  ulp in the tail length is a whole extra frame of output in the Rust mirror. */
+function repeatsTo60db(g) {
+  if (!(g > 0 && g < 1)) return 0;
+  let a = 1;
+  let n = 0;
+  while (a >= 0.001 && n < 1000000) {
+    a *= g;
+    n += 1;
+  }
+  return n;
+}
+
+/** How many seconds of output an effect adds beyond its input. */
+export function effectTailSeconds(fx) {
+  const kind = String((fx && fx.kind) || "?");
+  const p = resolveEffectParams(fx);
+  if (kind === "delay") {
+    const timeSec = p.time / 1000;
+    const repeats = repeatsTo60db(p.feedback);
+    return repeats === 0 ? timeSec : Math.min(MAX_TAIL_SECONDS, timeSec * repeats);
+  }
+  if (kind === "reverb") {
+    const feedback = REVERB_FEEDBACK_BASE + REVERB_FEEDBACK_RANGE * p.roomSize;
+    const decay = repeatsTo60db(feedback) * REVERB_LONGEST_COMB_SECONDS;
+    return Math.min(MAX_TAIL_SECONDS, p.preDelay / 1000 + decay);
+  }
+  return 0;
+}
+
+/** Seconds of tail a chain adds: each effect extends what the previous one handed it. */
+export function chainTailSeconds(effects) {
+  let t = 0;
+  for (const fx of effects || []) t += effectTailSeconds(fx);
+  return t;
+}
+
+/** Throw unless every declared effect is one this build executes, with parameters it can read, in a
+ *  place it can execute them. A track may not carry an effect even when the kind is executable: the
+ *  mixer runs chains on buses and on the master, and letting a track pass here would export audio
+ *  that silently differs from the document - which is the one thing this module promises not to do. */
 export function assertRenderable(mix) {
-  const walk = (label, holder) => {
+  const walk = (label, holder, effectsAllowed) => {
     const effects = holder && Array.isArray(holder.effects) ? holder.effects : [];
     for (const fx of effects) {
       const kind = String((fx && fx.kind) || "?");
       if (!implementedEffectKinds.has(kind)) {
         throw new Error(`${label} declares effect "${kind}"${fx && fx.note ? ` (${fx.note})` : ""}, which this build does not execute - refusing rather than rendering something the mix does not say`);
       }
+      if (!effectsAllowed) {
+        throw new Error(`${label} declares effect "${kind}", and effects run on buses and the master only - a per-track effect pays one tail for every track that carries it, which is the cost the send bus exists to avoid`);
+      }
+      try {
+        resolveEffectParams(fx);
+      } catch (e) {
+        throw new Error(`${label} declares effect "${kind}": ${(e && e.message) || e}`);
+      }
     }
   };
-  for (const t of mix.tracks || []) walk(`track "${t.name}"`, t);
-  for (const b of mix.buses || []) walk(`bus "${b.name}"`, b);
-  walk("master", mix.master);
+  for (const t of mix.tracks || []) walk(`track "${t.name}"`, t, false);
+  for (const b of mix.buses || []) walk(`bus "${b.name}"`, b, true);
+  walk("master", mix.master, true);
+}
+
+/**
+ * Apply one effect to a stereo buffer, returning a buffer that is as long or longer.
+ * Every intermediate that is stored goes through a Float32Array exactly once, so the Rust mirror
+ * reproduces the same rounding by widening to f64 for the arithmetic and narrowing on store.
+ */
+function applyEffect(l, r, len, fx, sampleRate) {
+  const kind = String(fx.kind);
+  const p = resolveEffectParams(fx);
+  const tailFrames = Math.ceil(effectTailSeconds(fx) * sampleRate);
+  const outLen = len + tailFrames;
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
+
+  if (kind === "delay") {
+    const delayFrames = (p.time / 1000) * sampleRate;
+    const whole = Math.floor(delayFrames);
+    const frac = delayFrames - whole;
+    const bufLen = Math.max(1, whole + 2);
+    const lineL = new Float32Array(bufLen);
+    const lineR = new Float32Array(bufLen);
+    const feedback = p.feedback;
+    const mix = p.mix;
+    const dry = 1 - mix;
+    let idx = 0;
+    for (let i = 0; i < outLen; i++) {
+      const i0 = ((idx - whole) % bufLen + bufLen) % bufLen;
+      const i1 = ((i0 - 1) % bufLen + bufLen) % bufLen;
+      const tapL = lineL[i0] * (1 - frac) + lineL[i1] * frac;
+      const tapR = lineR[i0] * (1 - frac) + lineR[i1] * frac;
+      const inL = i < len ? l[i] : 0;
+      const inR = i < len ? r[i] : 0;
+      lineL[idx] = inL + tapL * feedback;
+      lineR[idx] = inR + tapR * feedback;
+      outL[i] = i < len ? inL * dry + tapL * mix : tapL * mix;
+      outR[i] = i < len ? inR * dry + tapR * mix : tapR * mix;
+      idx = idx + 1;
+      if (idx >= bufLen) idx = 0;
+    }
+    return { l: outL, r: outR, frames: outLen };
+  }
+
+  // reverb: Freeverb's four parallel damped combs into two series allpasses, per channel, with the
+  // right channel's delay lengths offset by the stereo spread.
+  const scale = sampleRate / 44100;
+  const feedback = REVERB_FEEDBACK_BASE + REVERB_FEEDBACK_RANGE * p.roomSize;
+  const combNorm = Math.sqrt((1 - feedback * feedback) / REVERB_COMBS.length);
+  const damp = p.damping * REVERB_DAMPING_SCALE;
+  const preDelayFrames = Math.round((p.preDelay / 1000) * sampleRate);
+  const wet1 = p.width / 2 + 0.5;
+  const wet2 = (1 - p.width) / 2;
+  const mix = p.mix;
+  const dry = 1 - mix;
+  const dcCoef = Math.max(0, 1 - (2 * Math.PI * REVERB_DC_BLOCK_HZ) / sampleRate);
+  let dcIn = 0;
+  let dcOut = 0;
+
+  const comb = (base, spread) => ({
+    buf: new Float32Array(Math.max(1, Math.round((base + spread) * scale))),
+    idx: 0,
+    store: 0,
+  });
+  const allpass = (base, spread) => ({
+    buf: new Float32Array(Math.max(1, Math.round((base + spread) * scale))),
+    idx: 0,
+  });
+  const combsL = REVERB_COMBS.map((b) => comb(b, 0));
+  const combsR = REVERB_COMBS.map((b) => comb(b, REVERB_SPREAD));
+  const apsL = REVERB_ALLPASSES.map((b) => allpass(b, 0));
+  const apsR = REVERB_ALLPASSES.map((b) => allpass(b, REVERB_SPREAD));
+
+  for (let i = 0; i < outLen; i++) {
+    // pre-delay is the wet path only: it delays the reverb, not the dry signal it is mixed against.
+    const src = i - preDelayFrames;
+    const wetInL = src >= 0 && src < len ? l[src] : 0;
+    const wetInR = src >= 0 && src < len ? r[src] : 0;
+    const dryL = i < len ? l[i] : 0;
+    const dryR = i < len ? r[i] : 0;
+    const mono = (wetInL + wetInR) * 0.5;
+    const blocked = mono - dcIn + dcCoef * dcOut;
+    dcIn = mono;
+    dcOut = blocked;
+    const feed = blocked;
+    let wetL = 0;
+    let wetR = 0;
+    for (let c = 0; c < REVERB_COMBS.length; c++) {
+      const cl = combsL[c];
+      const cr = combsR[c];
+      const outl = cl.buf[cl.idx];
+      const outr = cr.buf[cr.idx];
+      cl.store = outl * (1 - damp) + cl.store * damp;
+      cr.store = outr * (1 - damp) + cr.store * damp;
+      cl.buf[cl.idx] = feed + cl.store * feedback;
+      cr.buf[cr.idx] = feed + cr.store * feedback;
+      cl.idx = cl.idx + 1 >= cl.buf.length ? 0 : cl.idx + 1;
+      cr.idx = cr.idx + 1 >= cr.buf.length ? 0 : cr.idx + 1;
+      wetL += outl;
+      wetR += outr;
+    }
+    wetL *= combNorm;
+    wetR *= combNorm;
+    for (let a = 0; a < REVERB_ALLPASSES.length; a++) {
+      const al = apsL[a];
+      const ar = apsR[a];
+      const bufl = al.buf[al.idx];
+      const bufr = ar.buf[ar.idx];
+      // A true allpass: y = bufout - g * x; buf = x + g * bufout. Freeverb writes g on the way in
+      // and 1 on the way out, which is only an approximation and does not conserve energy - it
+      // measured 3.5x of extra gain here, which is why the energy check caught it.
+      al.buf[al.idx] = wetL + REVERB_ALLPASS_G * bufl;
+      ar.buf[ar.idx] = wetR + REVERB_ALLPASS_G * bufr;
+      al.idx = al.idx + 1 >= al.buf.length ? 0 : al.idx + 1;
+      ar.idx = ar.idx + 1 >= ar.buf.length ? 0 : ar.idx + 1;
+      wetL = bufl - REVERB_ALLPASS_G * wetL;
+      wetR = bufr - REVERB_ALLPASS_G * wetR;
+    }
+    const wetOutL = wetL * wet1 + wetR * wet2;
+    const wetOutR = wetR * wet1 + wetL * wet2;
+    outL[i] = dryL * dry + wetOutL * mix;
+    outR[i] = dryR * dry + wetOutR * mix;
+  }
+  return { l: outL, r: outR, frames: outLen };
+}
+
+/** Run a declared chain over a stereo buffer, in document order. */
+function applyChain(l, r, len, effects, sampleRate) {
+  let cur = { l, r, frames: len };
+  for (const fx of effects || []) cur = applyEffect(cur.l, cur.r, cur.frames, fx, sampleRate);
+  return cur;
 }
 
 /**
  * Mix rendered stems into one interleaved stereo buffer.
  *
  * stems: [{ frames, l: Float32Array, r: Float32Array, route }] - route names a bus or "master".
- * mix:   { buses: [{ name, gain }], master: { gain } } - bus gain applied on the way in, master last.
+ * mix:   { buses: [{ name, gain, effects }], master: { gain, effects } } - bus gain applied on the
+ *        way in, bus effects over the gathered sum, master effects and gain last.
  * Returns { frames, sampleRate, samples: Float32Array (LRLR...) }.
+ *
+ * The output is longer than the longest stem when an effect declares a tail, and the receipt that
+ * callers build reports that length, so a duration mismatch is visible rather than surprising.
  */
 export function mixStems(stems, mix, options = {}) {
   const sampleRate = Number(options.sampleRate) || 44100;
-  const frames = stems.reduce((m, s) => Math.max(m, s.frames || 0), 0);
+  const stemFrames = stems.reduce((m, s) => Math.max(m, s.frames || 0), 0);
   const busGain = new Map((mix.buses || []).map((b) => [String(b.name), Number.isFinite(b.gain) ? b.gain : 1]));
+  const busEffects = new Map((mix.buses || []).map((b) => [String(b.name), Array.isArray(b.effects) ? b.effects : []]));
+  const masterEffects = Array.isArray(mix.master && mix.master.effects) ? mix.master.effects : [];
   const masterGain = mix.master && Number.isFinite(mix.master.gain) ? mix.master.gain : 1;
+
+  let busTail = 0;
+  for (const name of busGain.keys()) {
+    const t = Math.ceil(chainTailSeconds(busEffects.get(name)) * sampleRate);
+    if (t > busTail) busTail = t;
+  }
+  const frames = stemFrames + busTail + Math.ceil(chainTailSeconds(masterEffects) * sampleRate);
 
   const outL = new Float32Array(frames);
   const outR = new Float32Array(frames);
   const busL = new Map();
   const busR = new Map();
   for (const name of busGain.keys()) {
-    busL.set(name, new Float32Array(frames));
-    busR.set(name, new Float32Array(frames));
+    busL.set(name, new Float32Array(stemFrames));
+    busR.set(name, new Float32Array(stemFrames));
   }
   for (const s of stems) {
-    const n = Math.min(s.frames || 0, frames);
+    const n = Math.min(s.frames || 0, stemFrames);
     const route = String(s.route || "master");
     const targetL = route === "master" ? outL : busL.get(route);
     const targetR = route === "master" ? outR : busR.get(route);
@@ -68,27 +350,37 @@ export function mixStems(stems, mix, options = {}) {
   }
   for (const name of busGain.keys()) {
     const g = busGain.get(name);
-    const l = busL.get(name);
-    const r = busR.get(name);
-    for (let i = 0; i < frames; i++) {
+    const effects = busEffects.get(name);
+    const processed = effects.length
+      ? applyChain(busL.get(name), busR.get(name), stemFrames, effects, sampleRate)
+      : { l: busL.get(name), r: busR.get(name), frames: stemFrames };
+    const l = processed.l;
+    const r = processed.r;
+    const touch = Math.min(frames, processed.frames);
+    for (let i = 0; i < touch; i++) {
       outL[i] += l[i] * g;
       outR[i] += r[i] * g;
     }
   }
-  const samples = new Float32Array(frames * 2);
-  for (let i = 0; i < frames; i++) {
-    samples[i * 2] = outL[i] * masterGain;
-    samples[i * 2 + 1] = outR[i] * masterGain;
+  const master = masterEffects.length
+    ? applyChain(outL, outR, frames, masterEffects, sampleRate)
+    : { l: outL, r: outR, frames };
+  const finL = master.l;
+  const finR = master.r;
+  const samples = new Float32Array(master.frames * 2);
+  for (let i = 0; i < master.frames; i++) {
+    samples[i * 2] = finL[i] * masterGain;
+    samples[i * 2 + 1] = finR[i] * masterGain;
   }
-  return { frames, sampleRate, samples, channels: 2 };
+  return { frames: master.frames, sampleRate, samples, channels: 2 };
 }
 
 export const capabilities = {
   id: "mix",
   kohaneName: "Kohane Bassline Mixer",
   container: "kbm",
-  read: { level: "full", detail: "the mix document: tracks with gain/pan/route, buses with gain, master gain, and the declared effect chains" },
-  decode: { level: "full", detail: "renders stems into one interleaved stereo buffer through gain, equal-power pan, bus routing and master gain" },
+  read: { level: "full", detail: "the mix document: tracks with gain/pan/route, buses with gain and effect chains, master effects and gain" },
+  decode: { level: "full", detail: "renders stems into one interleaved stereo buffer through gain, equal-power pan, bus routing, the bus effect chains and master gain" },
   encode: { level: "full", detail: "writes the .kbm mix document" },
-  verifiedAgainst: "the selfcheck kpb mix (stage 4) section: per-track gain matches the analytic signal sample for sample, pan extremes isolate channels, bus routing scales, the sum equals the parts, and undeclared effects are refused",
+  verifiedAgainst: "the selfcheck kpb mix (stage 4) section: per-track gain matches the analytic signal sample for sample, pan extremes isolate channels, bus routing scales, the sum equals the parts, undeclared effects are refused, an effect declared on a track is refused with the bus-only reason, a declared effect's tail extends the output and reverb and delay agree with the Rust mirror sample for sample, and mix=0 passes the dry signal through bit for bit",
 };

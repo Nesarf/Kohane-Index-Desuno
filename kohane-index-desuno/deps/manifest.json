@@ -126,15 +126,15 @@
       "name": "kohane keygen synth",
       "origin": "built here (kohane-index-desuno)",
       "licence": "MIT (this project)",
-      "purpose": "generate audio from a score the keygen-music way: sine / square / saw / triangle oscillators with a per-note ADSR envelope, output as interleaved float PCM in -1..1 (mono)",
+      "purpose": "generate audio from a score the keygen-music way: sine / square / saw / triangle oscillators (plus noise, sampled and wavetable voices) with a per-note ADSR amplitude envelope, a state-variable filter whose cutoff carries its own ADSR envelope (one stage or two, so 12 or 24 dB/octave, with optional 1/sqrt(q) resonance compensation) and a linear frequency ramp for drum sweeps, output as interleaved float PCM in -1..1 (mono)",
       "usedBy": [
         "deps/media-registry.mjs (encode capability)",
         "lib/core.mjs (library_audio op=synth)"
       ],
       "file": "deps/decoders/synth.mjs",
-      "sha256": "068fcd900ca0a9ff824a4b921f800c6411b62d9ca9f1b1d001e0614a61b35a86",
-      "bytes": 6648,
-      "note": "verified by the selfcheck synth section: the sine oscillator matches the analytic sine sample for sample, the square and saw shapes hold in sustain, release ends at a silent last frame with monotonically decaying window peaks, overlapping notes stay inside the unit range, the output survives the FLAC round trip through the independent walk, and a 61-byte score generates a 66194-byte WAV (1085x) - the volume argument keygen music rests on"
+      "sha256": "2069d7941edb7d358969234b101c998f935141883fcbb22d289eca877e5c12be",
+      "bytes": 32403,
+      "note": "verified by the selfcheck synth section: the sine oscillator matches the analytic sine sample for sample, the square and saw shapes hold in sustain, release ends at a silent last frame with monotonically decaying window peaks, overlapping notes stay inside the unit range, the output survives the FLAC round trip through the independent walk, and a 61-byte score generates a 66194-byte WAV (1085x) - the volume argument keygen music rests on | hash updated deliberately on 2026-11-29, twice: three dimensions joined the synth (a TPT state-variable filter with its own cutoff envelope, a linear pitch ramp, and wavetable voices read from a caller-supplied table set), and then automation joined them (named lanes of breakpoints in note time driving the cutoff or the morph position per rendered frame). Each step keeps the bit-identical contract rather than a tolerance, because every new path is additions, multiplications and divisions only; the one libm in the filter path is avoided by carrying tan as the [3/2] Pade approximant. The digests that hold the claim: filtered-and-swept 1a0f077cbb06a8ea36fa141062042df6, with automation lanes 01280922e36e9e18549512c521e9f0f1, and the same score with the lanes removed 8993b77e604fe56c530dd81055aaafa7 | hash updated a third time on 2026-11-29, for the 24 dB filter and the resonance compensation. `slope` is 12 or 24: 24 runs the same stage a second time with the same coefficients and its own pair of integrators, so two identical stages in series - which means the resonance adds rather than being split, and the same q rings harder. `comp` scales the input by 1/sqrt(q) once, which halves the peak instead of flattening it; it is the one square root in the path, allowed because IEEE-754 requires sqrt to be correctly rounded, so both sides still compute the same double. Both fields default to the old behaviour and the three digests above did not move by a bit, which is what says this refactor was only a refactor. Measured rather than asserted: a two-stage Butterworth under a 60 Hz cutoff against a 110 Hz saw reads rms 0.00948 against 0.02631, the compensation takes the peak by exactly 0.5 at q=4 (0.44659 to 0.22330), and a two-stage compensated score digests ed66a30354d4c6313f78a1fa9eaaaaa1 on both sides after the Q was split between the stages - a different render from the b479c663 one that shared a single damping, and the split is what makes 24 dB read -3 dB at its own cutoff instead of -6 dB. The split is the Butterworth pair 0.5412 and 1.3066, whose product is 1/sqrt(2) to the last bit, which is what keeps q meaning the same thing at both slopes: both stages are scaled by q/(1/sqrt(2)). Two attempts are kept in the judge because each says something: at q=0.9 the two-stage filter came out LOUDER than the one-stage one, and at q=0.7071 with a 300 Hz cutoff it was quieter by only four percent, which is how the cutoff ended up below the fundamental. A slope that is not an order is refused by name: unknown filter slope 18 (12, 24)"
     },
     {
       "id": "sf2",
@@ -174,15 +174,15 @@
       "name": "kohane score, wave and view containers",
       "origin": "built here (kohane-index-desuno)",
       "licence": "MIT (this project)",
-      "purpose": "read and write kohane's own media containers - the .kbs score (title/tempo/key/parts/notes in the synth's second space), the .kbw wave envelope (min/max buckets over a declared frame count), the .kbv view layout (lanes, octave lines, palette) and the .kbm mix (tracks with gain/pan/route, buses, master, effect chains) - the '作编混' side of the .kb family, where third-party formats stay inputs",
+      "purpose": "read and write kohane's own media containers - the .kbs score (title/tempo/key/parts/notes in the synth's second space, each note may name its part so the flat list can be cut into lanes, and each part may declare its sound as wave/adsr/gain/pan so the container holds the arrangement rather than only its notes), the .kbw wave envelope (min/max buckets over a declared frame count), the .kbv view layout (lanes, octave lines, palette) and the .kbm mix (tracks with gain/pan/route, buses, master, effect chains) - the '作编混' side of the .kb family, where third-party formats stay inputs",
       "usedBy": [
         "deps/media-registry.mjs (four container capabilities)",
         "lib/core.mjs (library_audio op=kbs, op=kbw, op=kbm and op=mix, and the kpb-install/kpb-verify media self-proof)"
       ],
       "file": "deps/decoders/kb-media.mjs",
-      "sha256": "7b761e88ca377b3dddb91c75f4b4a3f3396f6e68b122703da3a3ab5cf30de1dd",
-      "bytes": 14377,
-      "note": "verified by the selfcheck kpb media (stage 3) section: each container round-trips field for field, the score replays through the synth with the same frame count as a direct render, malformed scores are refused with the container's own name, the bundle self-proof passes all three checks on verify, a bundle whose score was emptied fails verification, and install refuses the same bundle | hash updated deliberately on 2026-11-22: the .kbm mix container joined the family (tracks with gain/pan/route, buses, master, effect chains), with read-time validation that every route names a declared bus"
+      "sha256": "d30cb3bedd122b951b19d541e66db65fcea0f95a9590d8b0ea76b7a6bdec9c1c",
+      "bytes": 26388,
+      "note": "verified by the selfcheck kpb media (stage 3) section: each container round-trips field for field, the score replays through the synth with the same frame count as a direct render, malformed scores are refused with the container's own name, the bundle self-proof passes all four checks on verify (kbs, kbw, kbv, kbm), a bundle whose score was emptied fails verification, and install refuses the same bundle | hash updated deliberately on 2026-11-29 (three times): a .kbs note may name its part and the header's part list is completed from the notes on write and read; each part may declare its own sound in `instruments` as wave/adsr/gain/pan, renderKbs() plays one part at a time and sums them at their own gain and pan, an entry that is not a name and is not a parameter set is refused when the score is read, and a declared part with no notes is still reported as a silent lane; then a part may also be marked `sampler` - a drum kit is sampled voices keyed by MIDI number, so renderKbs reports that lane unrendered instead of playing it as a pitched noise burst, while the kit path stays in the .kbm where a path belongs. The Rust reader carries the same rules."
     },
     {
       "id": "mixer",
@@ -196,8 +196,8 @@
         "lib/core.mjs (library_audio op=mix, the stems worker task)"
       ],
       "file": "deps/decoders/mix.mjs",
-      "sha256": "6c2a707150a7e46c25a9d4ca6fe6411e7f0afb657ddd594376845e2ebc7f5a93",
-      "bytes": 4581,
+      "sha256": "f98a0da5fed4c5eae10486077753b1020ee4b7f2f63eecb68d6a3756690fb5a4",
+      "bytes": 18760,
       "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render"
     },
     {
@@ -213,9 +213,9 @@
         "lib/core.mjs (library_audio op=kba)"
       ],
       "file": "deps/decoders/kba.mjs",
-      "sha256": "33742fb4d5883912654c91dfb681cb580dc4962fa22557f47b31d524b2e3c9a3",
-      "bytes": 7749,
-      "note": "verified by the selfcheck kpb assets (stage 5) section: the adpcm round-trip keeps the peak error inside 8% of full scale on a realistic spectrum and spans block boundaries, the lossless and raw tiers round-trip sample for sample, and the tier ladder shrinks for real (adpcm < lossless < raw) | hash updated deliberately on 2026-11-22: the encoder/decoder pair was rewritten to the standard IMA bit-by-bit form (the earlier quantisation split the code-7 branch between the two sides), and the raw-tier reader copies through the Buffer API so a pooled Buffer at an odd offset cannot break a typed-array view"
+      "sha256": "be54fe7565a36d260946e72e9451a721166cbd747d70dad8cff88b997563e0b1",
+      "bytes": 8424,
+      "note": "verified by the selfcheck kpb assets (stage 5) section: the adpcm round-trip keeps the peak error inside 8% of full scale on a realistic spectrum and spans block boundaries, the lossless and raw tiers round-trip sample for sample, the lossless tier also round-trips a signal that jumps the whole int16 range, and the tier ladder shrinks for real (adpcm < lossless < raw) | hash updated deliberately on 2026-11-29: the lossless tier stores neighbouring-sample differences, and a difference between two int16 values does not fit in int16 - a drum transient jumps from -32768 to 32767, a delta of 65535, and writing it unwrapped threw RangeError, so the lossless tier could not carry a kit at all. The difference is now stored modulo 65536 and the reader folds the running sum the same way, which is exact for every pair of samples; the smooth sine fixtures never crossed the range, which is why it went unnoticed. The Rust reader and writer carry the same rule"
     },
     {
       "id": "kbb",
@@ -223,15 +223,15 @@
       "name": "kohane instrument bank",
       "origin": "built here (kohane-index-desuno)",
       "licence": "MIT (this project)",
-      "purpose": "convert a SoundFont into kohane's own bank: every preset's zones enumerated with key and velocity ranges, root key and loop points, sample PCM deduplicated by content hash and stored as .kba (ADPCM by default, honest 2:1 low-pass decimation when the source rate allows) - the bank alone must enumerate instruments, key ranges and loops",
+      "purpose": "kohane's own instrument bank: a SoundFont converts into it (every preset's zones enumerated with key and velocity ranges, root key and loop points, sample PCM deduplicated by content hash and stored as .kba, honest 2:1 low-pass decimation when the source rate allows) and an LM4 drumkit converts into the same shape (a pad is already a note, a velocity window and a sample), so a bank alone enumerates instruments, key ranges, loops - and carries the samples a piece plays, which is what lets a kit travel inside a bundle instead of being named by a path on the machine that built it",
       "usedBy": [
         "deps/media-registry.mjs (read/encode capability)",
-        "lib/core.mjs (library_audio op=kbb, and the kpb media self-proof for kbb)"
+        "lib/core.mjs (library_audio op=kbb, the kpb media self-proof for kbb, and op=mix's sampler path when a track names a .kbb)"
       ],
       "file": "deps/decoders/kbb.mjs",
-      "sha256": "7dee4949677a95fe2c7c1f01df95f65c9dc997ad4173705a92d327ec2c504bfa",
-      "bytes": 9445,
-      "note": "verified by the selfcheck kpb assets (stage 5) section: a zone-chain fixture converts to two zones with one deduplicated sample and enumerated key ranges and loops, the real Romantic Tp.sf2 converts inside the 8%-20% content-volume window, and a bundle carrying the bank self-proves it on verify | hash updated deliberately on 2026-11-22: the real font writes genCount 0 in its bags and leaves the count as the gap to the next bag's genIndex - the walker now takes the count when present and the gap otherwise, skips bags with no generators, and sample PCM is copied through the Buffer API so a pooled Buffer at an odd offset cannot break a typed-array view"
+      "sha256": "d06baf61d7aab3c8f73a338dcd6c45cf038e75b4b293668111a30ce16da522a7",
+      "bytes": 15409,
+      "note": "verified by the selfcheck kpb assets (stage 5) section and the LM4 section: a zone-chain fixture converts to two zones with one deduplicated sample and enumerated key ranges and loops, the real Romantic Tp.sf2 converts inside the 8%-20% content-volume window, a bundle carrying the bank self-proves it on verify, and a drumkit converts to a bank and back with its samples in memory - the hit rendered from the bank matches the hit rendered from the folder | hash updated deliberately on 2026-11-29: convertLm4KitToKbb and kitFromKbb joined, with onlyMidis/onlySamples so a bank built for one piece carries that piece's samples and no others (tranche reaches 12 of the kit's 78, 4.8 MB instead of 66), and the conversion states the depth it changes - these samples are 24-bit and a .kba stores sixteen | hash updated deliberately on 2026-11-22: the real font writes genCount 0 in its bags and leaves the count as the gap to the next bag's genIndex - the walker now takes the count when present and the gap otherwise, skips bags with no generators, and sample PCM is copied through the Buffer API so a pooled Buffer at an odd offset cannot break a typed-array view"
     },
     {
       "id": "kbi",
@@ -245,8 +245,8 @@
         "lib/core.mjs (library_audio op=kbi)"
       ],
       "file": "deps/decoders/kbi.mjs",
-      "sha256": "18dba56bae9da7e78d7d44f1600dc3fc21414f876280e98b3cb16ad47bc6cda8",
-      "bytes": 6853,
+      "sha256": "fc03c00d2aae1e94fa5f1c7d4df651f8cc02dd69226f6fee046864286fbe76ca",
+      "bytes": 11047,
       "note": "verified by the selfcheck kbi preset conversion section: FPCh and four-char-id conversions carry name, role and byte-faithful parameters, the document round-trips, foreign bytes are refused with the container's own name, batch mode walks a tree and reports the broken files, and the real Sylenth1 and FabFilter corpora convert where present"
     },
     {
@@ -293,9 +293,54 @@
         "lib/core.mjs (library_audio op=lm4)"
       ],
       "file": "deps/decoders/lm4.mjs",
-      "sha256": "99398e515484df2de1cdd61bc6b69f44289780306b61cfb8417d77f6f8bc2953",
-      "bytes": 3754,
+      "sha256": "be3d09986616325d599ea6c5c55e6a0caad88e872627cd14097742bfa427b7c7",
+      "bytes": 5874,
       "note": "verified by the selfcheck lm4 section: a synthesised kit parses pad for pad (MIDI notes, velocity layers, mute groups, play modes), foreign text is refused with the kit's own header words, and the real converted kit on D:/LM4Mark2 reads with its full pad set while the content directory scans into kits and sample totals where present | hash updated deliberately on 2026-11-22: the mute-group and play-mode fields moved one position (they are the last two fields, positions 13 and 14 - the first guess read the two before them)"
+    },
+    {
+      "id": "syl1-layout",
+      "kind": "decoder",
+      "name": "the Sylenth1 preset layout",
+      "origin": "built here (kohane-index-desuno)",
+      "licence": "MIT (this project)",
+      "purpose": "read and write one plugin's preset body instead of treating it as an opaque range: a 30-byte fixed-width name field at 28, 243 float32 values from 80, and a 36-byte copy of the name at 1052, where the first 150 floats are the plugin's named parameters in alphabetical order and the remaining 93 are handed back by position without interpretation; writing takes either the 243 values or a map of parameter names, and a read followed by a write reproduces the original bytes",
+      "usedBy": [
+        "deps/media-registry.mjs (read capability)"
+      ],
+      "file": "deps/decoders/sylenth1.mjs",
+      "sha256": "3f04bd54bc7376025b3878895272a1a3bfb0ca5c75d53922e927513753c68e40",
+      "bytes": 11923,
+      "note": "measured on the 524-preset pack at D:/Sylenth1 where every file is exactly 1088 bytes: 80 + 243*4 = 1052 and 1052 + 36 = 1088, the float region produced zero values outside +/-10 over 127,332 readings, and the chosen name agreed with the 36-byte copy on all 524 files. The alphabetical mapping is supported by the plugin binary - sixty parallel arrays of 150 name pointers, every one sorted alphabetically, no index-ordered array anywhere in the image - and confirmed by what the values do: every *Attack median below 0.25, both AmpEnv sustains above 0.55, all four Osc Pan medians at exactly 0.5000, Solo two-valued over the whole pack, Mode and Type slots on a 5-8 value enum grid. The 150-name table is part of the format's definition rather than of any preset, because a preset stores values and never names. This replaces an earlier reading that took the body as variable-length: the envelope reader computes bodyAt = nameEnd + 1 while this plugin's name field is fixed width, so the 1035..1048 range seen on a 300-file sample was the preset NAMES projected onto the body"
+    },
+    {
+      "id": "wavetable",
+      "kind": "decoder",
+      "name": "kohane wavetable set",
+      "origin": "built here (kohane-index-desuno)",
+      "licence": "MIT (this project)",
+      "purpose": "a wavetable is a stack of single-cycle frames and a frame is what an oscillator reads instead of a closed-form shape; nine shapes are rendered additively at 512 down to 4 harmonics across eight layers, so a player picks a layer whose top partial still fits under Nyquist and a high note reads a thin layer instead of aliasing",
+      "usedBy": [
+        "deps/media-registry.mjs (read capability)"
+      ],
+      "file": "deps/decoders/wavetable.mjs",
+      "sha256": "582e8206181af07a88c7509f16bdeeb820a7483b10d6200b362f71f09d993b2a",
+      "bytes": 14486,
+      "note": "verified by the selfcheck wavetable set section: 56 frames across 9 shapes, every frame of every layer inside the unit range, the layer chosen for MIDI 24 to 105 always the richest one whose top partial stays under Nyquist (0 inconsistencies over 8 pitches), a 32-bit round trip sample exact and a 16-bit one within one quantisation step (1.52e-5 against 3.05e-5), a frame size that does not divide the sample count refused, an unknown shape refused with the catalogue named, and a morphing table whose first and last frames differ by 0.979 read at a position between them. The 16-bit path scales by 32767 in both directions; scaling one way and dividing by 32768 the other left a 3.93e-5 round-trip error, over the tolerance, and that was the first thing this check caught. Frame size is 2048 because that is what Serum writes, so a table from either side can be read by the other"
+    },
+    {
+      "id": "daw-project",
+      "kind": "decoder",
+      "name": "kohane daw project",
+      "origin": "built here (kohane-index-desuno)",
+      "licence": "MIT (this project)",
+      "purpose": "read and write a kohane project (tracks with an instrument, clips placed in bars, gain/pan/cutoff/morph automation, buses, master, markers) and render it to one stem per track plus a mix; an instrument carries the synth's oscillator, filter, pitch ramp and a wavetable named from a set handed to the renderer, a note may override any of them, the cutoff and morph lanes cross the bar-to-second conversion and reach the synth per frame, and those two may be written on a clip as well, where they fold into the track's one curve",
+      "usedBy": [
+        "deps/media-registry.mjs (read capability)"
+      ],
+      "file": "deps/decoders/daw.mjs",
+      "sha256": "83be6606fc1b5e301f3758dcdbf5cd984b329b9eb3792eee1a1434fbaf26d22a",
+      "bytes": 29391,
+      "note": "verified by the selfcheck daw project section: a two-track project round-trips with its clips, automation and markers; bar length follows the tempo and nothing else (1.6216 s at 148, 2.0 s at 120); a clip on bar 1 lands at exactly one bar in seconds; automation is read between its points (0.1 at bar 0, 0.3 at bar 1, 0.5 from bar 2 on) and an unauthorised parameter falls back; five malformed projects are refused rather than half-read (duplicate track name, automation of a parameter nobody has, a track with no clips, a note that is not a {t, dur, pitch} event, another container's file); and the document renders to two stems and a mix peaking at 0.3182 over 3.622 s. Time is in bars because that is what a project means - moving the tempo moves everything with it - and the conversion happens once, in expandClip. Gain and pan are reduced to one value per stem because the mixer multiplies one of each per stem; cutoff and morph are not, and that is the difference this file now carries | hash updated deliberately on 2026-11-29, twice: first the shaping dimensions reached the project layer (filter, pitchEnv, table on an instrument and on a note), the table set rides in deps and a track naming one the renderer was not handed is refused with both names, and projectBars no longer adds a clip's note span in seconds to its position in bars - a 32-bar piece used to report 55; then the mixer side of automation arrived. A cutoff lane has to reach the synth, so automationScore converts the track's breakpoints from bars to seconds and hands them to synthesize as a lane, and the selfcheck measures it: a lane from 4000 Hz to 300 Hz across a quarter of a bar moves 4102 frames of the stem and the receipt reports it as { param: cutoff, points: 2, from: 4000, to: 300 }. The lane only lives where something can be driven, so a cutoff lane on an instrument with no filter and any synthesis lane on a sampler track are refused by name rather than drawn and discarded - a curve in the document that is not in the audio is the quiet kind of wrong. Still absent, and stated so the next reader does not look for it: per-clip instruments and per-clip stems | hash updated again on 2026-11-29, a third time: lanes reached the clips. A curve may now be written on a clip as well as on the track, and the two fold into one curve because a stem is rendered by one synthesize call and that call follows one lane - so a clip's lane contributes points rather than a second lane. Both are on the absolute bar axis, which is what makes folding a merge and not a re-timing. A bar two sources both state keeps the clip's point, since keeping both would leave the reader dividing by a zero span and a NaN cutoff is worse than a louder note. Two clips carrying the same parameter's lane may not overlap: one stem has one curve, and one of the two would have to be dropped silently, so that shape is refused with both clip indices named. gain and pan stay track-only - a per-clip curve for them would need the stem cut per clip, which is the per-clip stems layer and not a lane. Measured: two clips on one track, one sweeping 4000 to 400 Hz and the other 400 back to 4000, fold to four points at t 0, 0.4, 2 and 2.4 s at 120 BPM and move frames of the stem that the flat version does not; what stays absent after this round is per-clip instruments and per-clip stems, and the second is what a per-clip gain or pan would need | hash updated again on 2026-11-29, a fourth time: a clip carries an instrument now. Its fields are defaults for that clip's own notes with the note winning, which is the only shape available while a stem is one synthesize call - and it is what two clips on one track playing two voices needed. adsr is the one field refused there, by name, because one envelope per stem is what that call takes. Measured: two clips on one track, square and triangle against saw and saw, move 10,386 of 21,200 frames, and a filter on one clip alone moves 5,199. A clip naming a table the renderer was not handed is refused with both names, the same check the track already had"
     },
     {
       "id": "external-ffmpeg",

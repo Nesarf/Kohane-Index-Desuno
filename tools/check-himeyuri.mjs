@@ -50,19 +50,33 @@ try {
     { jsonrpc: "2.0", id: 2, method: "run", params: { source: 'fn main() effects(file) {\n  print(read_text(' + JSON.stringify(sample) + '))\n}\n', granted: ["file"] } },
     { jsonrpc: "2.0", id: 3, method: "run", params: { source: 'fn main() effects(net) {\n  print("no")\n}\n', granted: ["file"] } },
     { jsonrpc: "2.0", id: 4, method: "run", params: { source: 'fn main() {\n  print(read_text(' + JSON.stringify(sample) + '))\n}\n', granted: ["file"] } },
-    { jsonrpc: "2.0", id: 5, method: "run", params: { file: path.join(HIMEYURI, "kpb/piece.hmyr"), granted: [] } },
+    { jsonrpc: "2.0", id: 5, method: "run", params: { file: path.join(HIMEYURI, "kpb/piece.hmoca"), granted: [] } },
   ]);
 
   ok("the host answers describe", !!replies[0].result && Array.isArray(replies[0].result.builtins));
   ok("KID's grant of file lets a script read", replies[1].result.ok && replies[1].result.output.join("").trim() === "湯の岡",
     JSON.stringify(replies[1].result.diagnostics));
   ok("a script declaring net is refused before it runs", replies[2].result.ok === false &&
-    replies[2].result.diagnostics.some((d) => d.code === "HMYR-R0202"), JSON.stringify(replies[2].result));
+    replies[2].result.diagnostics.some((d) => d.code === "HMYR-內-002"), JSON.stringify(replies[2].result));
   ok("reading without the effect is refused", replies[3].result.ok === false &&
-    replies[3].result.diagnostics.some((d) => d.code === "HMYR-R0201"), JSON.stringify(replies[3].result));
-  ok("the engine can load a piece written in the language", replies[4].result.ok &&
-    replies[4].result.value && replies[4].result.value.score && replies[4].result.value.score.tracks.length === 3,
-    JSON.stringify(replies[4].result.diagnostics));
+    replies[3].result.diagnostics.some((d) => d.code === "HMYR-內-001"), JSON.stringify(replies[3].result));
+  // 第 5 条是唯一依赖外部文件的一条：谱在另一个仓库里。所以先算出「到底看到了什么」，
+  // 再判 —— 直接写 replies[4].result.ok，在文件缺失时崩在 .ok 上，报出来是
+  // "Cannot read properties of undefined (reading 'ok')"；那句话说不出哪份文件，也说不出
+  // 这是载入失败。而 replies[4] 也可能存在却没 result —— 引擎拒绝时回的是 error 形状。
+  // 两种都遇到过一次（2026 验红：把 piece.hmoca 改个名字，四条过一条崩，崩的那条看不出
+  // 原因）。所以 detail 自己也要安全访问，让它永远说得出「看到了什么」。
+  const 谱 = replies[4];
+  const 谱路径 = path.join(HIMEYURI, "kpb/piece.hmoca");
+  const 谱详情 = 谱 === undefined
+    ? "引擎没有回答这一条 —— 它该读 " + 谱路径
+    : 谱.result === undefined
+      ? "引擎回了这一条但没有 result，形状是 " + JSON.stringify(谱).slice(0, 200) + "（它该读 " + 谱路径 + "）"
+      : JSON.stringify(谱.result.diagnostics);
+  ok("the engine can load a piece written in the language",
+    谱 !== undefined && 谱.result !== undefined && 谱.result.ok === true &&
+    谱.result.value && 谱.result.value.score && 谱.result.value.score.tracks.length === 3,
+    谱详情);
 } catch (e) {
   ok("the host answered", false, e.message);
 } finally {

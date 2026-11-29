@@ -6,14 +6,41 @@
 // envelope, mixing by summation with a hard clamp at the unit range. The score comes in, PCM comes
 // out; what the caller does with the PCM (play it, or hand it to the FLAC/WAV writers) is the
 // caller's business, which is what keeps the player and the data apart.
+//
+// A voice is named by one of three independent dimensions: `wave` names an oscillator, `sample`
+// names an entry in the score's own sample table, `table` names an entry in the score's wavetable
+// set. They are kept apart on purpose. The wave enum stays five values long, so this side and the
+// Rust side still refuse the same unknown wave with the same sentence, and a caller that has nothing
+// but oscillators never has to know that samples or tables exist. A sampled voice carries decoded
+// PCM; reading a container that holds PCM is the caller's job, which is why this module's `read`
+// capability stays "none" even though it can now play a sample.
+//
+// Two shapes sit after the oscillator and before the amplifier, and they are what a bass or a kick
+// cannot do without:
+//
+//   filter     a state-variable filter per voice - one stage or two, 12 or 24 dB/octave - with its
+//              own ADSR envelope on the cutoff and optional resonance compensation
+//   pitchEnv   a linear ramp down (or up) from the note's own frequency, which is how a kick is made
+//
+// Both are written so that the arithmetic is additions, subtractions, multiplications, divisions and
+// one square root. That is a deliberate constraint rather than an accident: the Rust mirror renders
+// the same score and the selfcheck compares the two digests, so any operation whose two libms may
+// disagree in the last bit would turn a bit-identical contract into a tolerance. sqrt survives that
+// test because IEEE-754 requires it to be correctly rounded, so both sides compute the same double;
+// the sine does not, which is why the sine oscillator is judged within a tolerance of its own.
 export const capabilities = {
   id: "synth",
   kohaneName: "Kohane Bassline Keygen Synth",
   container: "none",
   read: { level: "none", detail: "this module generates; scores are plain note-event data" },
   decode: { level: "none", detail: "not applicable" },
-  encode: { level: "partial", detail: "programmatic synthesis: sine, square, saw and triangle oscillators with a per-note ADSR envelope; output is interleaved float PCM in -1..1, mono" },
-  verifiedAgainst: "sample-exact check of the ADSR envelope segments and oscillator shapes, the peak bound, and a round trip through the project's own FLAC writer and independent walk (tools/flac-walk.mjs)",
+  encode: {
+    level: "partial",
+    detail:
+      "programmatic synthesis: sine, square, saw and triangle oscillators (plus noise and wavetable voices) with a per-note ADSR amplitude envelope, a state-variable filter whose cutoff carries its own ADSR envelope - one stage or two, so 12 or 24 dB/octave, with optional resonance compensation by 1/sqrt(q) - a linear frequency envelope for drum sweeps, and sampled voices played from a caller-supplied PCM table (root key, loop points, playback rate from the note's pitch); output is interleaved float PCM in -1..1, mono",
+  },
+  verifiedAgainst:
+    "sample-exact check of the ADSR envelope segments, the oscillator shapes, the filter response curve and the pitch ramp, the peak bound, a round trip through the project's own FLAC writer and independent walk (tools/flac-walk.mjs), a pitch-and-loop check of the sampled-voice path, a two-stage filter measured an octave above its cutoff against the one-stage one, the resonance compensation measured as a halved peak ratio, a slope that is not an order refused by name, and a digest comparison against the Rust mirror for the filtered, swept, two-stage and wavetable voices",
 };
 
 const MIDDLE_A = 440;
@@ -63,6 +90,283 @@ function envelopeAt(env, t, dur) {
   return level;
 }
 
+// ---------------------------------------------------------------- filter
+//
+// A topology-preserving state-variable filter (Zavalishin's TPT form). It is chosen over a direct
+// form biquad for one reason that matters here: the cutoff moves every frame under its envelope, and
+// a TPT filter stays stable while the coefficients change, where a direct-form biquad can ring or
+// blow up when its poles move faster than its state settles.
+//
+// The one transcendental a filter normally needs is tan(pi * fc / fs). This uses the [3/2] Pade
+// approximant instead: x(15 - x^2)/(15 - 6x^2). Only four operations, so both sides compute the same
+// double. It agrees with tan to 0.01 percent up to a cutoff of fs/8 and to 0.6 percent at 0.38 fs;
+// the cutoff is clamped below 0.45 fs, which is where the approximant's pole sits at pi/2.
+const tanApprox = (x) => (x * (15 - x * x)) / (15 - 6 * x * x);
+
+const FILTER_TYPES = new Set(["lowpass", "highpass", "bandpass"]);
+const FILTER_SLOPES = [12, 24];
+// A 24 dB filter is two of these stages in series, and the Q is split the way a fourth-order
+// Butterworth ladder splits it rather than shared. Sharing makes the resonance add: two stages of the
+// same Q peak where a single stage was flat, so 24 dB used to be -6 dB at its own cutoff instead of
+// -3 dB. These two numbers are 1/(2 cos(3 pi/8)) and 1/(2 cos(pi/8)) written out, because cos would be
+// a libm call on the render path - and their product is 1/sqrt(2) to the last bit, which is what lets
+// `q` keep its meaning at both slopes: both stages are scaled by q/(1/sqrt(2)), so a q of 1/sqrt(2) is
+// exactly the Butterworth response and a larger q raises the pair's resonance without changing its
+// shape.
+const BUTTERWORTH_Q = [0.5411961001461971, 1.3065629648763766];
+const FILTER_ENV_DEFAULT = { a: 0.001, d: 0.15, s: 0, r: 0.05 };
+const CUTOFF_FLOOR = 20;
+
+function parseFilter(spec) {
+  if (spec === undefined || spec === null) return null;
+  if (typeof spec !== "object") throw new Error("a filter needs { type, cutoff, q?, env? }");
+  const type = String(spec.type || "lowpass");
+  if (!FILTER_TYPES.has(type)) {
+    throw new Error(`unknown filter "${type}" (lowpass, highpass, bandpass)`);
+  }
+  const cutoff = Number(spec.cutoff);
+  if (!Number.isFinite(cutoff) || cutoff <= 0) {
+    throw new Error(`a filter needs a positive cutoff (got ${cutoff})`);
+  }
+  const qRaw = Number(spec.q);
+  const q = Number.isFinite(qRaw) && qRaw > 0 ? qRaw : Math.SQRT1_2;
+  // The slope is an order of a filter, not a number to interpolate: two poles or four, and a value in
+  // between is a request nothing here can answer, so it is refused where it was written.
+  const slopeRaw = spec.slope === undefined ? 12 : Number(spec.slope);
+  if (!FILTER_SLOPES.includes(slopeRaw)) {
+    throw new Error(`unknown filter slope ${JSON.stringify(spec.slope)} (12, 24)`);
+  }
+  // Resonance compensation. A resonant state-variable stage peaks by q at the cutoff, so a high q
+  // puts the peak above the passband and the output clamp is what catches it. Scaling the input by
+  // 1/sqrt(q) takes half of that back - the peak becomes sqrt(q) and the passband 1/sqrt(q) - which is
+  // the point of choosing it over 1/q, a full compensation that would leave the passband quieter than
+  // the peak it was meant to keep under it. sqrt is correctly rounded in IEEE-754, so this side and
+  // the Rust mirror compute the same double and no tolerance is needed for it, unlike the sine.
+  const comp = spec.comp === true;
+  const compGain = comp ? 1 / Math.sqrt(q) : 1;
+  // The damping each stage carries. One stage takes 1/q outright; two stages take the Butterworth pair
+  // scaled together, so `q` stays one number with one meaning and the split only decides its shape.
+  const kSingle = 1 / q;
+  const pairScale = q / Math.SQRT1_2;
+  const kFirst = slopeRaw === 24 ? 1 / (BUTTERWORTH_Q[0] * pairScale) : kSingle;
+  const kSecond = slopeRaw === 24 ? 1 / (BUTTERWORTH_Q[1] * pairScale) : kSingle;
+  // The cutoff envelope is its own shape, not the amplitude envelope's: a plucked bass wants the amp
+  // to hold while the cutoff falls, and inheriting the amp's release would move both at once.
+  // Only finite numbers are taken, so a string in a numeric slot is ignored here and in the Rust
+  // mirror alike instead of being carried into a comparison.
+  const envSrc = spec.env && typeof spec.env === "object" ? spec.env : null;
+  const shape = { ...FILTER_ENV_DEFAULT };
+  for (const key of ["a", "d", "s", "r"]) {
+    const v = Number(envSrc ? envSrc[key] : undefined);
+    if (Number.isFinite(v)) shape[key] = v;
+  }
+  const amountRaw = Number(envSrc ? envSrc.amount : undefined);
+  const amount = Number.isFinite(amountRaw) ? amountRaw : 0;
+  return { type, cutoff, q, shape, amount, slope: slopeRaw, comp, compGain, kFirst, kSecond };
+}
+
+// ---------------------------------------------------------------- pitch envelope
+//
+// A kick is a sine whose frequency starts high and falls. The note's own pitch is the frequency at
+// the moment of the attack, and `amount` is where the ramp takes it: -0.75 means the end of the ramp
+// sits at a quarter of the start - two octaves down - and 0 turns the ramp off. Linear in frequency
+// rather than in pitch: over 60 ms the two are audibly different, and the linear one is the sound a
+// drum machine makes, where a log one sounds like a synth slide.
+export const pitchEnvAt = (t, time) => (t <= 0 ? 0 : t >= time ? 1 : t / time);
+
+function parsePitchEnv(spec) {
+  if (spec === undefined || spec === null) return null;
+  if (typeof spec !== "object") throw new Error("a pitch envelope needs { amount, time }");
+  const amount = Number(spec.amount);
+  if (!Number.isFinite(amount)) throw new Error("a pitch envelope needs a numeric amount");
+  const time = Number(spec.time);
+  if (!Number.isFinite(time) || time <= 0) throw new Error("a pitch envelope needs a positive time");
+  if (amount === 0) return null;
+  return { amount, time };
+}
+
+// ---------------------------------------------------------------- wavetable voices
+const TABLE_FRAME_SIZE = 2048;
+
+/**
+ * A table voice reads one frame: a single cycle of `frameSize` samples, at a morph position across
+ * the table's frames and at one harmonic layer. The interpolation is the same one wavetable.mjs
+ * performs in `sampleTable`, and the selfcheck compares the two functions point for point. The
+ * duplication is deliberate - this module stays free of the table builder so it can be mirrored in
+ * another language without dragging the builder along - and it is pinned by a test rather than by
+ * memory.
+ */
+export function readTableSample(table, morph, layer, phase) {
+  const nf = table.frames.length;
+  const pos = Math.max(0, Math.min(1, morph)) * (nf - 1);
+  const i0 = Math.min(nf - 1, Math.floor(pos));
+  const i1 = Math.min(nf - 1, i0 + 1);
+  const frac = pos - i0;
+  const li = Math.max(0, Math.min(table.layers - 1, layer));
+  const a = table.frames[i0].layers[li];
+  const b = table.frames[i1].layers[li];
+  const idx = phase * table.frameSize;
+  const j = Math.floor(idx) % table.frameSize;
+  const k = (j + 1) % table.frameSize;
+  const t = idx - Math.floor(idx);
+  const va = a[j] + (a[k] - a[j]) * t;
+  const vb = b[j] + (b[k] - b[j]) * t;
+  return nf === 1 ? va : va + (vb - va) * frac;
+}
+
+/**
+ * Which harmonic layer a note reads: the richest one whose top partial still fits under Nyquist.
+ * The top partial of layer k is `topHarmonics >> k` times the fundamental. A note whose own
+ * fundamental is already above Nyquist gets the thinnest layer, which is the same answer the table
+ * builder gives and the only one that does not alias.
+ */
+function tableLayerFor(pitch, sampleRate, table) {
+  const hz = pitchHz(pitch);
+  const nyquist = sampleRate / 2;
+  for (let layer = 0; layer < table.layers; layer++) {
+    if ((table.topHarmonics >> layer) * hz <= nyquist) return layer;
+  }
+  return table.layers - 1;
+}
+
+function resolveTables(tables) {
+  const out = new Map();
+  for (const [name, t] of Object.entries(tables || {})) {
+    if (!t || !Array.isArray(t.frames) || !t.frames.length) {
+      throw new Error(`table "${name}" carries no frames`);
+    }
+    const frameSize = Number(t.frameSize) || TABLE_FRAME_SIZE;
+    if (!(frameSize > 1)) throw new Error(`table "${name}" needs a frameSize above one`);
+    let layers = Number(t.layers) || 0;
+    for (const f of t.frames) {
+      if (!f || !Array.isArray(f.layers) || !f.layers.length) {
+        throw new Error(`table "${name}" has a frame without layers`);
+      }
+      if (!layers) layers = f.layers.length;
+      if (f.layers.length !== layers) {
+        throw new Error(`table "${name}" has frames with different layer counts (${layers} and ${f.layers.length})`);
+      }
+      for (const layer of f.layers) {
+        if (!layer || typeof layer.length !== "number" || layer.length !== frameSize) {
+          throw new Error(`table "${name}" has a layer of the wrong length (expected ${frameSize})`);
+        }
+      }
+    }
+    out.set(name, { ...t, frameSize, layers, topHarmonics: Number(t.topHarmonics) || frameSize >> 2 });
+  }
+  return out;
+}
+
+/**
+ * The sample table, validated once per render rather than once per note.
+ *
+ * Each entry is what a sampler actually needs and nothing more:
+ *   pcm        float PCM in -1..1 (the caller decoded it from whatever container it lives in)
+ *   rootKey    the MIDI key at which pcm plays back untransposed
+ *   sampleRate the rate pcm was recorded at, so a pitch shift and a rate shift stay separate numbers
+ *   loopStart  loopEnd   frame indices; lopping is on unless the entry says looping: false
+ *
+ * Absent loop points mean "play once and fall silent", which is what a one-shot wants. A loop that
+ * runs past the end of the PCM is clamped rather than refused: the container may round its
+ * declared length, and a loop that ends at the last frame is the common case, not an error.
+ */
+function resolveSamples(table) {
+  const out = new Map();
+  for (const [name, s] of Object.entries(table || {})) {
+    const pcm = s && s.pcm;
+    if (!pcm || !pcm.length) throw new Error(`sample "${name}" carries no pcm`);
+    const rootKey = Number(s.rootKey);
+    if (!Number.isFinite(rootKey)) throw new Error(`sample "${name}" needs a rootKey`);
+    const rate = Number(s.sampleRate) || 44100;
+    const loopStart = Math.max(0, Math.floor(Number(s.loopStart) || 0));
+    const declaredEnd = Number(s.loopEnd);
+    const loopEnd =
+      Number.isFinite(declaredEnd) && declaredEnd > loopStart
+        ? Math.min(Math.floor(declaredEnd), pcm.length)
+        : pcm.length;
+    out.set(name, {
+      pcm,
+      rootKey,
+      rate,
+      loopStart,
+      loopEnd,
+      looping: s.looping !== false && loopEnd > loopStart,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- automation
+//
+// A score's notes each carry one value per parameter, which is enough for a plucked bass and too
+// little for anything that moves across bars: a filter that opens over four bars, a wavetable whose
+// morph position walks through a section. Automation is that second layer - a named lane of
+// breakpoints in the same second-based time as the notes, read once per rendered frame.
+//
+// Two parameters are carried, and they are the two the shaping dimensions already have:
+//
+//   cutoff   absolute Hz, replacing the filter's resting cutoff. The filter's own envelope still
+//            multiplies it, so a value here is where the envelope starts from rather than a final one.
+//   morph    the table position in 0..1, replacing the note's own morph.
+//
+// The values are read linearly between breakpoints and held outside the first and last one. Both are
+// additions and multiplications, so the bit-identical contract with the Rust mirror still holds.
+const AUTOMATION_PARAMS = new Set(["cutoff", "morph"]);
+
+/** Linear read of one lane at absolute time `t`, held before the first point and after the last. */
+function curveAt(points, t) {
+  if (t <= points[0].t) return points[0].value;
+  const last = points[points.length - 1];
+  if (t >= last.t) return last.value;
+  // A linear walk, not a binary search: a project carries a handful of points per lane, and the walk
+  // stops at the same place a search would for those counts, without the bookkeeping.
+  for (let i = 1; i < points.length; i++) {
+    if (t <= points[i].t) {
+      const a = points[i - 1];
+      const b = points[i];
+      const span = b.t - a.t;
+      return span <= 0 ? b.value : a.value + (b.value - a.value) * ((t - a.t) / span);
+    }
+  }
+  return last.value;
+}
+
+function resolveAutomation(spec) {
+  if (spec === undefined || spec === null) return null;
+  if (!Array.isArray(spec)) throw new Error("automation needs a list of { param, points } lanes");
+  const lanes = new Map();
+  for (const lane of spec) {
+    if (!lane || typeof lane !== "object") throw new Error("an automation lane needs { param, points }");
+    const param = String(lane.param || "");
+    if (!AUTOMATION_PARAMS.has(param)) {
+      throw new Error(`unknown automation parameter "${param}" (cutoff, morph)`);
+    }
+    if (lanes.has(param)) throw new Error(`automation declares "${param}" twice`);
+    const points = Array.isArray(lane.points) ? lane.points : [];
+    if (!points.length) throw new Error(`automation lane "${param}" has no points`);
+    const clean = [];
+    for (const p of points) {
+      // Numbers only. `Number("0.5")` would take a string and `Number(null)` would take 0, and the
+      // Rust mirror reads a JSON number and nothing else - a lane that means zero should say zero.
+      const t = p && typeof p.t === "number" ? p.t : NaN;
+      const value = p && typeof p.value === "number" ? p.value : NaN;
+      if (!Number.isFinite(t) || !Number.isFinite(value)) {
+        throw new Error(`automation lane "${param}" has a point without a finite t and value`);
+      }
+      clean.push({ t, value });
+    }
+    // Points must already be in time order. Sorting them silently would hide a lane that reads
+    // backwards, and a curve whose shape depends on whether somebody remembered to sort is a trap.
+    for (let i = 1; i < clean.length; i++) {
+      if (clean[i].t < clean[i - 1].t) {
+        throw new Error(`automation lane "${param}" has points out of time order (t ${clean[i - 1].t} then ${clean[i].t})`);
+      }
+    }
+    lanes.set(param, clean);
+  }
+  return lanes.size ? { cutoff: lanes.get("cutoff") || null, morph: lanes.get("morph") || null } : null;
+}
+
 /**
  * A MIDI score as readMidiScore reports it (tick-space) becomes what synthesize eats (seconds):
  * one note event per note, with the velocity folded into 0..1. The synth itself stays tick-blind -
@@ -90,9 +394,21 @@ export function midiToSynth(score) {
 
 /**
  * Synthesise a score into interleaved float PCM in -1..1 (mono).
- * score: { sampleRate?, notes: [{t, dur, pitch, vel?, wave?}], wave?, adsr? }
- *   t/dur in seconds, pitch as a MIDI key, vel in 0..1, wave one of sine/square/saw/triangle.
- *   adsr: { a, d, s, r } - attack/decay/release in seconds, sustain as a level in 0..1.
+ * score: {
+ *   sampleRate?, notes: [{t, dur, pitch, vel?, wave?, sample?, table?, morph?, layer?, filter?, pitchEnv?}],
+ *   wave?, adsr?, filter?, pitchEnv?, table?, tables?, samples?
+ * }
+ *   t/dur in seconds, pitch as a MIDI key, vel in 0..1, wave one of sine/square/saw/triangle/noise,
+ *   sample a key into score.samples, table a key into score.tables (a note may carry more than one;
+ *   sample wins over table, table over wave, because a caller that bothered to attach one meant it).
+ *   morph is the position across the table's frames (0..1), layer the harmonic layer to read (left
+ *   out, it is chosen so the note does not alias).
+ *   adsr:   { a, d, s, r } - attack/decay/release in seconds, sustain as a level in 0..1.
+ *   filter: { type: "lowpass"|"highpass"|"bandpass", cutoff, q?, env?: { amount, a, d, s, r } }
+ *           cutoff in Hz; env.amount is a multiple of the cutoff at full envelope, so 9 sweeps an
+ *           octave-and-a-bit cutoff up to ten times its resting value.
+ *   pitchEnv: { amount, time } - a multiplier on the note's frequency, ramped linearly to zero over
+ *           `time` seconds. -0.75 is a fall to a quarter of the starting frequency.
  * Returns { samples: Float64Array, frames, sampleRate, notes, lastEndSec, peaks: {min, max} }.
  */
 export function synthesize(score) {
@@ -101,6 +417,18 @@ export function synthesize(score) {
   const env = Object.assign({ a: 0.005, d: 0.08, s: 0.7, r: 0.05 }, score.adsr || {});
   const notes = Array.isArray(score.notes) ? score.notes : [];
   if (!notes.length) throw new Error("a score needs at least one note");
+  const sampleTable = resolveSamples(score.samples);
+  const tableSet = resolveTables(score.tables);
+  const defaultTable = score.table === undefined || score.table === null ? null : String(score.table);
+  if (defaultTable !== null && !tableSet.has(defaultTable)) {
+    throw new Error(`unknown table "${defaultTable}" (the score declares ${[...tableSet.keys()].join(", ") || "none"})`);
+  }
+  const defaultFilter = parseFilter(score.filter);
+  const defaultPitchEnv = parsePitchEnv(score.pitchEnv);
+  const auto = resolveAutomation(score.automation);
+  const autoCutoff = auto && auto.cutoff ? auto.cutoff : null;
+  const autoMorph = auto && auto.morph ? auto.morph : null;
+  const cutoffCeiling = sampleRate * 0.45;
 
   let end = 0;
   const prepared = notes.map((n, ni) => {
@@ -109,28 +437,124 @@ export function synthesize(score) {
     const pitch = Number(n.pitch);
     if (!Number.isFinite(pitch)) throw new Error("every note needs a pitch");
     const vel = n.vel === undefined ? 1 : Math.max(0, Math.min(1, Number(n.vel) || 0));
+    const sampleName = n.sample === undefined || n.sample === null ? null : String(n.sample);
+    if (sampleName !== null && !sampleTable.has(sampleName)) {
+      // The refusal names the table it looked in: a typo in a sample name and a missing entry are
+      // the same mistake from the caller's side, and neither should be silent.
+      throw new Error(`unknown sample "${sampleName}" (the score declares ${[...sampleTable.keys()].join(", ") || "none"})`);
+    }
+    const tableName = n.table === undefined || n.table === null ? defaultTable : String(n.table);
+    if (tableName !== null && !tableSet.has(tableName)) {
+      throw new Error(`unknown table "${tableName}" (the score declares ${[...tableSet.keys()].join(", ") || "none"})`);
+    }
     const waveName = String(n.wave || defaultWave);
     const wave = WAVES[waveName] || null;
-    if (!wave && waveName !== "noise") throw new Error(`unknown wave "${n.wave || defaultWave}" (sine, square, saw, triangle, noise)`);
+    // The wave enum is only consulted when no sample and no table was named, so a sampled or
+    // tabulated note never has to pretend its wave exists - and the five-value refusal stays
+    // identical to the Rust side's.
+    if (!sampleName && tableName === null && !wave && waveName !== "noise") {
+      throw new Error(`unknown wave "${n.wave || defaultWave}" (sine, square, saw, triangle, noise)`);
+    }
+    const filter =
+      n.filter === undefined || n.filter === null ? defaultFilter : parseFilter(n.filter);
+    const pitchEnv =
+      n.pitchEnv === undefined || n.pitchEnv === null ? defaultPitchEnv : parsePitchEnv(n.pitchEnv);
     const noteEnd = t + dur + env.r;
     if (noteEnd > end) end = noteEnd;
-    return { t, dur, pitch, vel, wave, waveName, phase: 0, noise: waveName === "noise" ? [noiseSeed(pitch, ni)] : null };
+    const freq = pitchHz(pitch);
+    const tbl = tableName === null ? null : tableSet.get(tableName);
+    return {
+      t,
+      dur,
+      pitch,
+      vel,
+      freq,
+      step: freq / sampleRate,
+      wave,
+      waveName,
+      smp: sampleName === null ? null : sampleTable.get(sampleName),
+      tbl,
+      morph: tbl ? Math.max(0, Math.min(1, Number(n.morph) || 0)) : 0,
+      layer: tbl
+        ? n.layer === undefined || n.layer === null
+          ? tableLayerFor(pitch, sampleRate, tbl)
+          : Math.max(0, Math.min(tbl.layers - 1, Math.floor(Number(n.layer) || 0)))
+        : 0,
+      filter,
+      pitchEnv,
+      phase: 0,
+      pos: 0,
+      noise: !sampleName && tableName === null && waveName === "noise" ? [noiseSeed(pitch, ni)] : null,
+    };
   });
 
   const frames = Math.ceil(end * sampleRate);
   const samples = new Float64Array(frames);
   for (const n of prepared) {
-    const freq = pitchHz(n.pitch);
-    const step = freq / sampleRate;
-    for (let i = Math.floor(n.t * sampleRate); i < frames; i++) {
+    const start = Math.floor(n.t * sampleRate);
+    const stop = n.t + n.dur + env.r;
+    // Filter state lives per voice, not per score: two notes of the same pitch are two filters. Four
+    // numbers, because a 24 dB filter is the same stage run twice and the second run needs its own.
+    const st = { ic1: 0, ic2: 0, ic1b: 0, ic2b: 0 };
+    const f = n.filter;
+    const pe = n.pitchEnv;
+    if (n.smp) {
+      // A sampled voice advances a frame cursor, not a phase: one PCM frame per output frame scaled
+      // by the interval between the note and the sample's root key, with the sample's own rate
+      // folded in so a 22 kHz source and a 48 kHz source behave the same.
+      const ratio = (pitchHz(n.pitch) / pitchHz(n.smp.rootKey)) * (n.smp.rate / sampleRate);
+      const loopLen = n.smp.loopEnd - n.smp.loopStart;
+      let pos = 0;
+      for (let i = start; i < frames; i++) {
+        const t = i / sampleRate;
+        if (t > stop) break;
+        const level = envelopeAt(env, t - n.t, n.dur) * n.vel;
+        if (level === 0 && t > n.t + n.dur) continue;
+        const idx = Math.floor(pos);
+        if (idx >= n.smp.pcm.length) break;
+        let raw = n.smp.pcm[idx];
+        if (f) {
+          const cutoffBase = autoCutoff ? curveAt(autoCutoff, t) : f.cutoff;
+          raw = filterStep(f, raw, t - n.t, n.dur, sampleRate, cutoffCeiling, st, cutoffBase);
+        }
+        samples[i] += raw * level;
+        pos += ratio;
+        if (n.smp.looping && pos >= n.smp.loopEnd) {
+          // Wrap inside the loop window rather than from zero, so a loop that does not start at the
+          // first frame keeps its attack transient out of every repetition.
+          pos = n.smp.loopStart + ((pos - n.smp.loopStart) % loopLen);
+        } else if (pos >= n.smp.pcm.length) {
+          break;
+        }
+      }
+      continue;
+    }
+    for (let i = start; i < frames; i++) {
       const t = i / sampleRate;
-      if (t > n.t + n.dur + env.r) break;
-      const level = envelopeAt(env, t - n.t, n.dur) * n.vel;
+      if (t > stop) break;
+      const local = t - n.t;
+      const level = envelopeAt(env, local, n.dur) * n.vel;
       if (level === 0 && t > n.t + n.dur) continue;
-      const wv = n.noise ? nextNoise(n.noise) * 2 - 1 : n.wave(n.phase);
+      // The pitch ramp is applied to the oscillator's step, so the phase stays continuous across
+      // the sweep and the note never clicks when the frequency jumps at the start.
+      const step = pe ? n.step * (1 + pe.amount * pitchEnvAt(local, pe.time)) : n.step;
+      let wv;
+      if (n.tbl) {
+        // The morph axis is read per frame when a lane drives it: that is what turns one held note
+        // into a shape that moves, and it costs a linear read of a handful of breakpoints.
+        wv = readTableSample(n.tbl, autoMorph ? curveAt(autoMorph, t) : n.morph, n.layer, n.phase);
+        n.phase += step;
+        if (n.phase >= 1) n.phase -= Math.floor(n.phase);
+      } else {
+        wv = n.noise ? nextNoise(n.noise) * 2 - 1 : n.wave(n.phase);
+        n.phase += step;
+        if (n.phase >= 1) n.phase -= Math.floor(n.phase);
+      }
+      if (f) {
+        wv = filterStep(f, wv, local, n.dur, sampleRate, cutoffCeiling, st,
+          autoCutoff ? curveAt(autoCutoff, t) : f.cutoff);
+      }
       samples[i] += wv * level;
-      n.phase += step;
-      if (n.phase >= 1) n.phase -= Math.floor(n.phase);
     }
   }
 
@@ -143,4 +567,57 @@ export function synthesize(score) {
   }
 
   return { samples, frames, sampleRate, notes: prepared.length, lastEndSec: end, peaks: { min: peakMin, max: peakMax } };
+}
+
+/**
+ * One frame of the state-variable filter, one stage or two.
+ *
+ * The integrator states live in the caller's object rather than being returned in one: they have to
+ * survive from frame to frame, and a render is tens of millions of frames, so one object per frame is
+ * tens of millions of allocations for values that live exactly one statement. The Rust mirror carries
+ * the same four numbers in a struct for the same reason.
+ *
+ * `slope: 24` runs the same stage a second time, sharing the coefficients and using the second pair
+ * of integrators. Two identical stages in series is what 24 dB/octave means here, and the resonance
+ * adds rather than being split between them - which is why the same q rings harder at 24 dB, stated
+ * so nobody reads the two slopes as two different filters.
+ *
+ * The coefficient block is recomputed every frame: the cutoff carries an envelope, and a coefficient
+ * that lags its own envelope is the difference between a plucked bass and a smeared one.
+ */
+function filterStep(f, input, t, dur, sampleRate, ceiling, st, cutoffBase) {
+  const envLevel = f.shape ? envelopeAt(f.shape, t, dur) : 0;
+  // `cutoffBase` is the resting cutoff: the filter's own value when nothing drives it, and the
+  // automation lane's reading when something does. The envelope multiplies whichever arrives, so a
+  // sweep and a pluck compose instead of overwriting each other.
+  let cutoff = cutoffBase * (1 + f.amount * envLevel);
+  if (cutoff < CUTOFF_FLOOR) cutoff = CUTOFF_FLOOR;
+  else if (cutoff > ceiling) cutoff = ceiling;
+  const g = tanApprox((Math.PI * cutoff) / sampleRate);
+  const a1 = 1 / (1 + g * (g + f.kFirst));
+  const a2 = g * a1;
+  const a3 = g * a2;
+  const type = f.type;
+  let x = f.compGain === 1 ? input : input * f.compGain;
+  // Stage one.
+  const v3 = x - st.ic2;
+  const v1 = a1 * st.ic1 + a2 * v3;
+  const v2 = st.ic2 + a2 * st.ic1 + a3 * v3;
+  x = type === "lowpass" ? v2 : type === "highpass" ? x - f.kFirst * v1 - v2 : v1;
+  st.ic1 = 2 * v1 - st.ic1;
+  st.ic2 = 2 * v2 - st.ic2;
+  if (f.slope === 24) {
+    // Stage two: the same topology with its own damping and its own pair of integrators, which is what
+    // makes 24 dB a Butterworth pair rather than one stage squared.
+    const b1 = 1 / (1 + g * (g + f.kSecond));
+    const b2 = g * b1;
+    const b3 = g * b2;
+    const w3 = x - st.ic2b;
+    const w1 = b1 * st.ic1b + b2 * w3;
+    const w2 = st.ic2b + b2 * st.ic1b + b3 * w3;
+    x = type === "lowpass" ? w2 : type === "highpass" ? x - f.kSecond * w1 - w2 : w1;
+    st.ic1b = 2 * w1 - st.ic1b;
+    st.ic2b = 2 * w2 - st.ic2b;
+  }
+  return x;
 }

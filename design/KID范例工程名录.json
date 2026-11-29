@@ -1,0 +1,22 @@
+{
+  "title": "KID 范例工程名录",
+  "source": "E:\\hc-fl\\kid smps\\KID范例工程名录.txt",
+  "readOn": "2026-11-28",
+  "rule": "今后的作业按这份名单里的名字建立，顺序与字形都照此，不再另起名字。",
+  "slugs": "文件名用 kohane-<罗马字>。第一首的罗马字已由现有文件确认，其余五首待定音后再填，不凭读音猜。",
+  "tracks": [
+    {
+      "no": 1,
+      "title": "湯の岡の朝",
+      "slug": "kohane-yunooka-no-asa",
+      "state": "四件套齐",
+      "detail": "score.json 177,038 字节 / mid 28,746 / wav 14,515,622 / flp 250,351；140 BPM、96 小节、3,527 音符、13 声部；wav 164.58 秒与谱面推算一致。flp 已重建为 14 通道（补上 Clap），待 FL 开验后回灌。",
+      "verified": "score 与 mid 逐声部一致（3,527 = 3,527）；wav 时长与 140 BPM × 96 小节吻合；重建版 flp 逐声部与 score 一致"
+    },
+    { "no": 2, "title": "のんびり時間", "slug": null, "state": "待建", "detail": null },
+    { "no": 3, "title": "夜一神楽", "slug": null, "state": "待建", "detail": null },
+    { "no": 4, "title": "お菓子タイム！", "slug": null, "state": "待建", "detail": null },
+    { "no": 5, "title": "川の流れ", "slug": null, "state": "待建", "detail": null },
+    { "no": 6, "title": "山霧静潭", "slug": null, "state": "待建", "detail": null }
+  ]
+}

@@ -7,9 +7,11 @@
 // honest 2:1 downsample when the source rate allows). Nothing third-party survives the conversion -
 // the bank alone must be enough to enumerate every instrument's samples, key ranges and loops.
 import fs from "node:fs";
+import path from "node:path";
 import { createHash } from "node:crypto";
 import { readSf2 } from "./sf2.mjs";
-import { encodeKba, downsample2 } from "./kba.mjs";
+import { encodeKba, decodeKba, downsample2 } from "./kba.mjs";
+import { decodeSample } from "./sample.mjs";
 
 const GEN = { instrument: 41, keyRange: 43, velRange: 44, startLoopOffset: 45, endLoopOffset: 46, sampleID: 53, sampleModes: 54 };
 
@@ -162,6 +164,158 @@ export function kbbSummary(doc) {
   return {
     presets: doc.presets.length, zones, samples: doc.samples.length, tier: doc.tier,
     enumerable: { keyRanges, loops, samples: doc.samples.length > 0 },
+  };
+}
+
+// ---------------------------------------------------------------- an LM4 drumkit as a bank
+//
+// A drumkit is already a preset with zones in everything but name: a pad is a MIDI note, a velocity
+// window and a sample file. Converting it means the kit travels inside the bundle instead of being
+// named by a path on the machine that built it, and every field a kit renderer consults - the note,
+// the velocity window, the mute group and the play mode - goes on the zone.
+//
+// The depth is stated rather than hidden: these samples are 24-bit and a .kba stores sixteen, so the
+// receipt reports the source depth and the stored depth separately.
+
+export function convertLm4KitToKbb(kit, options = {}) {
+  const tier = String(options.tier || "lossless").toLowerCase();
+  // A piece plays a handful of pads out of a kit that spans 86; carrying the other seventy as
+  // payloads would be honest about the kit and wrong about the piece. `onlyMidis` narrows the
+  // conversion to the notes actually asked for, and every pad covering one of them is kept, so a
+  // velocity layer is never dropped in the process.
+  const allow = options.onlyMidis ? new Set([...options.onlyMidis].map(Number)) : null;
+  // Narrowing by MIDI keeps every velocity layer of that note, which is more than a piece plays:
+  // the pads one piece hits are a smaller set again. `onlySamples` takes the sample names actually
+  // reached, so a bank built for one piece carries that piece's samples and no others.
+  const onlySamples = options.onlySamples
+    ? new Set([...options.onlySamples].map((s) => String(s).toLowerCase()))
+    : null;
+  const allPads = Array.isArray(kit && kit.pads) ? kit.pads : [];
+  const pads = allPads.filter((p) =>
+    (!allow || allow.has(Number(p.midi))) &&
+    (!onlySamples || onlySamples.has(String(p.sample).toLowerCase())));
+  if (!pads.length) throw new Error("the kit declares no pads");
+  const seen = new Map();
+  const samples = [];
+  const zones = [];
+  let sourceBytes = 0;
+  let sourceBits = 0;
+  for (const pad of pads) {
+    const name = String(pad.sample);
+    const key = name.toLowerCase();
+    let rec = seen.get(key);
+    if (!rec) {
+      const file = path.join(kit.sampleDir || "", name);
+      if (!fs.existsSync(file)) throw new Error(`the kit names a sample that is not there: ${name}`);
+      const dec = decodeSample(fs.readFileSync(file));
+      sourceBytes += fs.statSync(file).size;
+      if (dec.bits > sourceBits) sourceBits = dec.bits;
+      const pcm = new Int16Array(dec.samples.length);
+      for (let i = 0; i < pcm.length; i++) {
+        pcm[i] = Math.max(-32768, Math.min(32767, Math.round(dec.samples[i] * 32768)));
+      }
+      rec = {
+        name,
+        rate: dec.sampleRate,
+        frames: dec.frames,
+        channels: dec.channels,
+        sourceBits: dec.bits,
+        kba: encodeKba(pcm, { sampleRate: dec.sampleRate, channels: dec.channels, tier }).toString("base64"),
+        refs: [],
+      };
+      seen.set(key, rec);
+      samples.push(rec);
+    }
+    rec.refs.push(pad.pad);
+    zones.push({
+      loKey: pad.midi,
+      hiKey: pad.midi,
+      velLo: pad.velLo,
+      velHi: pad.velHi,
+      sample: samples.indexOf(rec),
+      sampleName: name,
+      rootKey: pad.midi,
+      loopStart: 0,
+      loopEnd: 0,
+      loopMode: 0,
+      group: pad.group,
+      mode: pad.mode,
+      padName: pad.name,
+    });
+  }
+  const kbb = {
+    format: "kohane-bank",
+    version: 1,
+    name: options.name || kit.name || "lm4 kit",
+    sampleRate: Number(options.sampleRate) || 44100,
+    tier,
+    source: { kind: "lm4", kit: kit.name || "", pads: pads.length, sourceBits, sourceBytes },
+    presets: [{ name: options.presetName || kit.name || "kit", zones }],
+    samples,
+  };
+  const kbbBytes = Buffer.byteLength(JSON.stringify(kbb), "utf8");
+  return {
+    kbb,
+    report: {
+      pads: pads.length,
+      zones: zones.length,
+      samples: samples.length,
+      sourceBits,
+      storedBits: 16,
+      sourceBytes,
+      kbbBytes,
+      ratio: Math.round((kbbBytes / Math.max(1, sourceBytes)) * 1000) / 1000,
+    },
+  };
+}
+
+/**
+ * A .kbb back into the kit shape renderKit takes: pads with their note, velocity window, mute group
+ * and play mode, and the samples decoded into memory so nothing has to be read from a directory.
+ * `sampleDir` is empty on purpose - the sample map is the only source, and a name that is not in it
+ * is reported as missing rather than looked for on disk.
+ */
+export function kitFromKbb(doc) {
+  if (!doc || !Array.isArray(doc.samples)) throw new Error("not a kohane bank (no samples)");
+  const samples = new Map();
+  for (const rec of doc.samples) {
+    const dec = decodeKba(Buffer.from(String(rec.kba), "base64"));
+    const ch = dec.channels || 1;
+    const out = new Float64Array(dec.frames * ch);
+    for (let i = 0; i < out.length; i++) out[i] = dec.pcm[i] / 32768;
+    samples.set(String(rec.name).toLowerCase(), {
+      format: "kbb",
+      sampleRate: dec.sampleRate,
+      channels: ch,
+      bits: 16,
+      isFloat: false,
+      frames: dec.frames,
+      loop: null,
+      samples: out,
+    });
+  }
+  const preset = (Array.isArray(doc.presets) && doc.presets[0]) || { zones: [] };
+  const pads = (preset.zones || []).map((z, i) => {
+    const byIndex = Number.isInteger(z.sample) ? doc.samples[z.sample] : null;
+    const name = (byIndex && byIndex.name) || z.sampleName || String(z.sample);
+    return {
+      pad: i,
+      midi: z.loKey,
+      name: z.padName || name,
+      sample: name,
+      velLo: z.velLo === undefined ? 0 : z.velLo,
+      velHi: z.velHi === undefined ? 127 : z.velHi,
+      group: z.group === undefined ? 0 : z.group,
+      mode: z.mode === undefined ? 0 : z.mode,
+    };
+  });
+  return {
+    name: doc.name || "kit",
+    sampleDir: "",
+    pads,
+    padCount: pads.length,
+    midiNotes: [...new Set(pads.map((p) => p.midi))],
+    samples,
   };
 }
 

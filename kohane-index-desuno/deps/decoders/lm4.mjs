@@ -6,15 +6,21 @@
 // inside the named folder, so a kit is fully enumerable from the text alone, which is exactly what
 // KID needs to index the content: every pad, its MIDI note, its sample and its velocity layers.
 import fs from "node:fs";
+import path from "node:path";
 
 const HEADER = "vst samples,";
+
+/** The header's three lines each end with the comma that separates them, so it is punctuation
+ *  rather than part of the value. Keeping it made `folder` unusable for building a path: the real
+ *  directory is "Wizoo Acoustic Drums", not "Wizoo Acoustic Drums,". */
+const clean = (s) => String(s == null ? "" : s).trim().replace(/,$/, "").trim();
 
 export function parseLm4Kit(text) {
   const lines = String(text).split(/\r?\n/);
   if (lines[0].trim() !== HEADER) throw new Error("not an LM4 drumkit list (missing the 'vst samples,' header)");
-  const name = (lines[1] || "").trim();
-  const folder = (lines[2] || "").trim();
-  const vendor = (lines[3] || "").trim();
+  const name = clean(lines[1]);
+  const folder = clean(lines[2]);
+  const vendor = clean(lines[3]);
   const pads = [];
   for (let i = 4; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -44,7 +50,41 @@ export function parseLm4Kit(text) {
 }
 
 export function readLm4Kit(file) {
-  return Object.assign({ container: "lm4-drumkit", path: file }, parseLm4Kit(fs.readFileSync(file, "utf8")));
+  const kit = parseLm4Kit(fs.readFileSync(file, "utf8"));
+  // The folder named in the header is relative to the kit file's own directory, not to the content
+  // root: "Wizoo Acoustic/Wizoo Rock Kit.wav.txt" names "Wizoo Acoustic Drums", which sits beside
+  // it. Resolving it here is the step that makes the samples reachable at all.
+  const sampleDir = path.join(path.dirname(file), kit.folder);
+  return Object.assign({ container: "lm4-drumkit", path: file, sampleDir }, kit);
+}
+
+/** Where each pad's sample actually is, and whether it is there. A kit is a map from MIDI note and
+ *  velocity to a file; this is that map with the paths filled in. */
+export function kitSamples(kit) {
+  const cache = new Map();
+  const out = [];
+  for (const pad of kit.pads || []) {
+    const key = String(pad.sample).toLowerCase();
+    if (!cache.has(key)) {
+      const file = path.join(kit.sampleDir, String(pad.sample));
+      cache.set(key, { path: file, exists: fs.existsSync(file) });
+    }
+    const hit = cache.get(key);
+    out.push({ pad: pad.pad, midi: pad.midi, name: pad.name, sample: pad.sample, velLo: pad.velLo, velHi: pad.velHi, group: pad.group, mode: pad.mode, path: hit.path, exists: hit.exists });
+  }
+  return out;
+}
+
+/** The pad a note and a velocity land on: the highest MIDI note at or below the asked one that has
+ *  a layer covering the velocity. Layers are contiguous ranges, so the first match is the answer. */
+export function pickPad(kit, midi, velocity = 100) {
+  const rows = (kit.pads || []).filter((p) => p.midi === midi);
+  const hit = rows.find((p) => velocity >= p.velLo && velocity <= p.velHi) || rows[0];
+  if (hit) return hit;
+  const below = (kit.pads || []).filter((p) => p.midi <= midi).map((p) => p.midi);
+  if (!below.length) return null;
+  const near = Math.max(...below);
+  return (kit.pads || []).find((p) => p.midi === near) || null;
 }
 
 /** Walk a LM4 content directory: every drumkit list (plain and the wav-flavoured copies) with its
