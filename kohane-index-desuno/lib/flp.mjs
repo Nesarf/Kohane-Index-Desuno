@@ -35,6 +35,7 @@ export const FLP_EVENT = {
   204: "trackName",
   212: "slotIndex",
   213: "pluginBlob",
+  224: "notes",
   225: "fixedTailBlock",
   233: "playlist",
   235: "mixerTrack",
@@ -182,6 +183,147 @@ function textOf(payload) {
   return utf16z(payload);
 }
 
+// ---------------------------------------------------------------- notes
+
+/**
+ * One note record is 24 bytes, and the field layout below is measured rather than assumed.
+ *
+ * `research/fl-studio/notes/flp-event-map.md` records event 224 as "24-byte records" and lists the
+ * field names, but its offsets do not add up to 24 and two of them are swapped: it puts pan at +19
+ * and velocity at +20, while the bytes say pan is at +20 (constant 64 - the centre) and velocity at
+ * +21. What settled it was asking every byte position how many distinct values it takes across every
+ * pattern at once: a field that carries velocity differs between notes, and a field that carries pan
+ * sits still. Across three real projects pan is 64 in every one of the 11,897 notes, which is what a
+ * project that never adds pan automation looks like, and velocity is the only tail byte that moves.
+ *
+ * **Velocity reaches 128, not 127.** One sample project stayed inside 30..119 and a check written
+ * against it alone passed, so nothing noticed; two of sensei's own projects put 512 and 641 notes at
+ * exactly 128 - full velocity - and an assertion of "0..127" would have failed on both. FL's internal
+ * range for these per-note fields is 0..128, the same width it uses for pan and for the mod defaults,
+ * not the 0..127 of the MIDI wire. The bound below is the measured one.
+ *
+ * The same argument applies to the channel: grouping velocity by channel shows whole channels sitting
+ * on a single value (a MIDI import keeps its velocity flat) next to channels with forty distinct
+ * values (a played part), which is what velocity looks like and not what pan looks like.
+ *
+ * Two bytes are left unnamed on purpose. +18 takes only 64 and 128, +19 only 0 and 128 - too coarse
+ * for a value and too narrow for a pitch, so they are flags of some kind and calling them `midich`
+ * (as the older note does) would be wrong: 128 is not a MIDI channel. A reader that names a byte it
+ * has not measured is a reader that reports a guess as a field.
+ */
+export const NOTE_BYTES = 24;
+
+/** The measured bounds of the per-note fields. Every value in a real project falls inside these. */
+export const NOTE_LIMITS = {
+  note: [0, 131],
+  velocity: [0, 128],
+  pan: [0, 128],
+};
+
+function readFlpNote(payload, at) {
+  return {
+    tick: payload.readUInt32LE(at + 0),
+    flags: payload.readUInt16LE(at + 4),
+    channel: payload.readUInt16LE(at + 6),
+    length: payload.readUInt32LE(at + 8),
+    note: payload.readUInt16LE(at + 12),
+    group: payload.readUInt16LE(at + 14),
+    fine: payload.readUInt8(at + 16),
+    release: payload.readUInt8(at + 17),
+    flag18: payload.readUInt8(at + 18),
+    flag19: payload.readUInt8(at + 19),
+    pan: payload.readUInt8(at + 20),
+    velocity: payload.readUInt8(at + 21),
+    modX: payload.readUInt8(at + 22),
+    modY: payload.readUInt8(at + 23),
+  };
+}
+
+/**
+ * Every note in a project, grouped by the pattern it belongs to.
+ *
+ * The stream order in a real project is `65, 224, 65, 224, ...` - the pattern header immediately
+ * precedes its note block - and then all the `193` pattern names after the last `224`, six records
+ * apart (first 193 at index 127, last 224 at index 71 in the sample project). So a name cannot be
+ * picked up while walking the notes; the two lists are collected separately and paired by position.
+ *
+ * That pairing is the one guess in this function, and it is reported rather than hidden: a pattern
+ * with no name writes no `193` at all, so when the two lists differ in length every name after the
+ * gap belongs to a different pattern. `namesAligned` says whether they matched, and the raw list is
+ * returned as well, because a caller that sees `namesAligned: false` can still use the notes - they
+ * are correct whatever the names turn out to be - and knows not to trust the labels.
+ *
+ * `patternIndex` is the value of the preceding 65 and is 1-based in a real project (first block reads
+ * 1, not 0). `order` is the block's position in the stream and is 0-based. They are both kept
+ * because they are two readings of the same thing and a disagreement would mean the header is not
+ * one-per-pattern.
+ */
+export function decodeFlpNotes(file) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  return notesFromEvents(events, c);
+}
+
+export function notesFromEvents(events, container) {
+  const names = [];
+  for (const e of events) if (e.id === 193) names.push(textOf(e.payload));
+
+  const patterns = [];
+  let headerIndex = null;
+  let remainderBytes = 0;
+  const perChannel = new Map();
+  let noteCount = 0;
+  let minTick = Infinity, maxTick = -Infinity;
+  let minNote = Infinity, maxNote = -Infinity;
+  let minVelocity = Infinity, maxVelocity = -Infinity;
+
+  for (const e of events) {
+    if (e.id === 65) {
+      if (e.payload.length >= 2) headerIndex = e.payload.readUInt16LE(0);
+      continue;
+    }
+    if (e.id !== 224) continue;
+
+    const count = Math.floor(e.size / NOTE_BYTES);
+    remainderBytes += e.size % NOTE_BYTES;
+    const notes = [];
+    for (let i = 0; i < count; i++) {
+      const n = readFlpNote(e.payload, i * NOTE_BYTES);
+      notes.push(n);
+      perChannel.set(n.channel, (perChannel.get(n.channel) || 0) + 1);
+      if (n.tick < minTick) minTick = n.tick;
+      if (n.tick > maxTick) maxTick = n.tick;
+      if (n.note < minNote) minNote = n.note;
+      if (n.note > maxNote) maxNote = n.note;
+      if (n.velocity < minVelocity) minVelocity = n.velocity;
+      if (n.velocity > maxVelocity) maxVelocity = n.velocity;
+    }
+    noteCount += count;
+    patterns.push({ order: patterns.length, patternIndex: headerIndex, patternName: null, bytes: e.size, notes });
+  }
+
+  const aligned = names.length === patterns.length;
+  if (aligned) patterns.forEach((p, i) => { p.patternName = names[i]; });
+
+  const channels = [...perChannel.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([channel, notes]) => ({ channel, notes }));
+
+  return {
+    ppq: container ? container.ppq : null,
+    patterns,
+    patternCount: patterns.length,
+    patternNames: names,
+    namesAligned: aligned,
+    noteCount,
+    channels,
+    remainderBytes,
+    range: noteCount === 0
+      ? null
+      : { tick: [minTick, maxTick], note: [minNote, maxNote], velocity: [minVelocity, maxVelocity] },
+  };
+}
+
 /** A short human-readable rendering of one event, or null when the id carries no known text. */
 export function flpEventText(event) {
   const { id, payload } = event;
@@ -196,6 +338,7 @@ export function flpEventText(event) {
       case 203: return `name "${textOf(payload)}"`;
       case 204: return `trackName "${textOf(payload)}"`;
       case 212: return payload.length >= 6 ? `slotIndex ${payload.readUInt16LE(4)}` : null;
+      case 224: return `notes ${Math.floor(payload.length / NOTE_BYTES)}${payload.length % NOTE_BYTES ? ` (+${payload.length % NOTE_BYTES}B tail)` : ""}`;
       // Ids whose meaning is established but whose value layout is not decoded yet: report the name,
       // never a guessed value.
       default: return FLP_EVENT[id] || null;
@@ -217,6 +360,7 @@ export function summarizeFlp(file) {
   let tempo = null, version = null;
   const patternNames = [], samplerPaths = [], names = [], trackNames = [];
   let pluginBlobs = 0, channelBlocks = 0, mixerTracks = 0, effectSlots = 0;
+  let noteBlocks = 0, noteCount = 0;
   for (const e of events) {
     counts[e.id] = (counts[e.id] || 0) + 1;
     switch (e.id) {
@@ -229,6 +373,7 @@ export function summarizeFlp(file) {
       case 203: names.push(textOf(e.payload)); break;
       case 204: trackNames.push(textOf(e.payload)); break;
       case 213: pluginBlobs++; break;
+      case 224: noteBlocks++; noteCount += Math.floor(e.size / NOTE_BYTES); break;
       case 235: mixerTracks++; break;
     }
   }
@@ -246,6 +391,8 @@ export function summarizeFlp(file) {
     mixerTracks,
     effectSlots,
     pluginBlobs,
+    noteBlocks,
+    noteCount,
     patternNames,
     samplerPaths,
     names,

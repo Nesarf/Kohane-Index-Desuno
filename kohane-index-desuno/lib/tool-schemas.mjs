@@ -173,8 +173,8 @@ export const TOOL_INPUT_SCHEMAS = {
       "properties": {
           "op": {
               "type": "string",
-              "enum": ["summary", "verify", "events", "rewrite"],
-              "description": "summary (default) | verify | events | rewrite"
+              "enum": ["summary", "verify", "events", "rewrite", "notes"],
+              "description": "summary (default) | verify | events | rewrite | notes"
           },
           "path": {
               "type": "string",
@@ -186,7 +186,11 @@ export const TOOL_INPUT_SCHEMAS = {
           },
           "limit": {
               "type": "number",
-              "description": "Max records listed in op=events; default 40"
+              "description": "Max records listed in op=events, or max notes per pattern in op=notes; default 40"
+          },
+          "pattern": {
+              "type": "number",
+              "description": "op=notes: only this pattern (by its index in the stream); omit for every pattern"
           }
       },
       "additionalProperties": false

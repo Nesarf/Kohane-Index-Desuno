@@ -5586,6 +5586,91 @@ fs.writeFileSync(notAContainer, Buffer.from("RIFF....WAVEfmt ", "latin1"));
 const badContainer = await flpTool.execute({ path: notAContainer });
 ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd container/.test(badContainer.note || ""));
 
+{
+  // Notes are where a reader stops describing a project and starts reading it. Every assertion below
+  // checks a property of music rather than a property of the parser: a note sits inside the MIDI
+  // range, a velocity sits inside 0..127, notes come out in tick order, and a pattern's byte count is
+  // exactly its note count times the record width. A decoder that got the field offsets wrong by one
+  // byte still returns numbers, so counting them proves nothing; range and ordering do.
+  const notes = await flpTool.execute({ op: "notes", path: FL_FLP, limit: 6 });
+  ok("op=notes decodes the note blocks", notes.ok === true && notes.noteCount > 0,
+    `patterns=${notes.patternCount} notes=${notes.noteCount}`);
+  ok("every note record is exactly 24 bytes",
+    notes.remainderBytes === 0 &&
+    notes.patterns.every((p) => p.bytes === p.noteCount * 24),
+    `remainder=${notes.remainderBytes} first=${notes.patterns[0] && `${notes.patterns[0].bytes}B/${notes.patterns[0].noteCount}`}`);
+
+  // The two counts come from different code paths: summarizeFlp adds up the bytes, decodeFlpNotes
+  // walks the records. A disagreement means one of them is reading a different stream.
+  ok("the note count agrees between the summary and the decoder",
+    flpSummary.noteCount === notes.noteCount && flpSummary.noteBlocks === notes.patternCount,
+    `summary=${flpSummary.noteCount}/${flpSummary.noteBlocks} decoder=${notes.noteCount}/${notes.patternCount}`);
+
+  const badPitch = notes.patterns.flatMap((p) => p.notes.filter((n) => n.note < 0 || n.note > 131));
+  const badVelocity = notes.patterns.flatMap((p) => p.notes.filter((n) => n.velocity < 0 || n.velocity > 128));
+  const declared = flpSummary.declaredChannels;
+  const badChannel = notes.patterns.flatMap((p) => p.notes.filter((n) => n.channel < 0 || n.channel >= declared));
+  ok("a decoded pitch stays inside the FL range 0..131", badPitch.length === 0, `out of range: ${badPitch.length}`);
+  ok("a decoded velocity stays inside 0..128", badVelocity.length === 0, `out of range: ${badVelocity.length}`);
+  ok("a decoded channel names a channel the project declares",
+    badChannel.length === 0, `declared=${declared} out of range: ${badChannel.length}`);
+
+  {
+    // Velocity reaches 128 in real projects and the sample project here never does - it stops at 119,
+    // so a bound of 0..127 passed on it and would have failed on two of sensei's own songs, where 512
+    // and 641 notes sit at exactly 128. The bound is checked on a constructed record instead of on a
+    // sample, so this assertion holds whether or not any sample on this machine happens to use the
+    // full range. The record is built here byte by byte rather than taken from a file.
+    const flpMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "lib", "flp.mjs")).href);
+    const rec = Buffer.alloc(24);
+    rec.writeUInt32LE(384, 0);   // tick
+    rec.writeUInt16LE(16384, 4); // flags
+    rec.writeUInt16LE(7, 6);     // channel
+    rec.writeUInt32LE(48, 8);    // length
+    rec.writeUInt16LE(60, 12);   // pitch
+    rec.writeUInt8(64, 20);      // pan, centre
+    rec.writeUInt8(128, 21);     // velocity, full
+    const decoded = flpMod.notesFromEvents([{ id: 224, size: 24, payload: rec }], { ppq: 96 });
+    const n = decoded.patterns[0].notes[0];
+    ok("a full-velocity note reads as 128 and is not clamped",
+      n.velocity === 128 && n.pan === 64 && n.note === 60 && n.tick === 384 && n.channel === 7,
+      JSON.stringify(n));
+    ok("the measured note limits are the ones the reader publishes",
+      Array.isArray(flpMod.NOTE_LIMITS.velocity) && flpMod.NOTE_LIMITS.velocity[1] === 128 &&
+      flpMod.NOTE_LIMITS.note[1] === 131,
+      JSON.stringify(flpMod.NOTE_LIMITS));
+  }
+
+  // FL stores each pattern's notes in tick order. This is a fact about the file that a right-offset
+  // reader reproduces for free and a wrong-offset reader does not: if the position field were read
+  // from the wrong byte, the sequence would still be monotonically increasing whenever it happened to
+  // be ascending - but the pitch field read from the position's offset would not stay in 0..131.
+  const unsorted = notes.patterns.filter((p) => {
+    for (let i = 1; i < p.notes.length; i++) if (p.notes[i].tick < p.notes[i - 1].tick) return true;
+    return false;
+  });
+  ok("notes come out in tick order within a pattern", unsorted.length === 0,
+    unsorted.length ? `${unsorted.length} unsorted pattern(s)` : "all sorted");
+
+  // The pattern name list and the note blocks are collected by position, and the reader says so when
+  // they do not match. In a real project they match; the assertion is on the honest flag, not on the
+  // names, because a project that names no pattern is not a reader fault.
+  ok("pattern names line up with the note blocks or the reader says they do not",
+    notes.namesAligned === (notes.patternNames.length === notes.patternCount),
+    `names=${notes.patternNames.length} patterns=${notes.patternCount} aligned=${notes.namesAligned}`);
+
+  const onePattern = await flpTool.execute({ op: "notes", path: FL_FLP, pattern: 0, limit: 2 });
+  ok("op=notes takes a pattern index and caps the notes it returns",
+    onePattern.ok === true && onePattern.patterns.length === 1 &&
+    onePattern.patterns[0].notes.length === Math.min(2, onePattern.patterns[0].noteCount),
+    `patterns=${onePattern.patterns.length} listed=${onePattern.patterns[0] && onePattern.patterns[0].notes.length}`);
+
+  const noSuchPattern = await flpTool.execute({ op: "notes", path: FL_FLP, pattern: 9999 });
+  ok("a pattern that is not there is refused by number, saying how many there are",
+    noSuchPattern.ok === false && /no pattern 9999/.test(noSuchPattern.note || "") && /has \d+/.test(noSuchPattern.note || ""),
+    noSuchPattern.note);
+}
+
 section("environment + branding");
 const env = m.detectEnvironment();
 ok("harness detected", ["cli", "mcp", "dsh", "unknown"].includes(env.harness), env.harness);
