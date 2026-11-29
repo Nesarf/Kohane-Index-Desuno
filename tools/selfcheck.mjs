@@ -5736,6 +5736,79 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
       badBpm.ok === true && badBpm.score.bpm === bpm && badBpm.assumptions.bpmFrom === "event 156",
       `bpm=${badBpm.score.bpm} from=${badBpm.assumptions.bpmFrom}`);
   }
+
+  {
+    // Writing notes back is where a reader becomes an editor, and the property that makes it safe is
+    // not "it produced a file": it is that everything the writer does not own came through untouched.
+    // The strongest form of that is a no-op - the same notes in, the same bytes out - and the second
+    // is that a single edited pitch moves one field and leaves the rest of the project alone.
+    const reading = await flpTool.execute({ op: "notes", path: FL_FLP, pattern: 0, limit: 5000 });
+    const original = reading.patterns[0].notes.map((n) => ({
+      tick: n.tick, channel: n.channel, length: n.length, note: n.note, velocity: n.velocity,
+    }));
+
+    const sameOut = path.join(TMP, "flp-notes-same.flp");
+    const same = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: sameOut, pattern: 0, notes: original });
+    const before = fs.readFileSync(FL_FLP);
+    const after = fs.readFileSync(sameOut);
+    ok("writing a pattern's own notes back reproduces the project byte for byte",
+      same.ok === true && same.selfIdentical === true && before.equals(after),
+      `ok=${same.ok} selfIdentical=${same.selfIdentical} bytes=${before.length}/${after.length} equal=${before.equals(after)}`);
+
+    // One pitch changed. The file has to differ - otherwise the writer ignored the request - and the
+    // playlist record has to be identical, which is the whole point: a project can be edited without
+    // understanding the arrangement it carries.
+    const edited = original.map((n, i) => (i === 0 ? { ...n, note: n.note === 60 ? 61 : 60 } : n));
+    const editOut = path.join(TMP, "flp-notes-edit.flp");
+    const w = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: editOut, pattern: 0, notes: edited });
+    const editBytes = fs.readFileSync(editOut);
+    let differences = 0;
+    let firstDiff = -1;
+    for (let i = 0; i < Math.min(before.length, editBytes.length); i++) {
+      if (before[i] !== editBytes[i]) { differences++; if (firstDiff < 0) firstDiff = i; }
+    }
+    const flpMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "lib", "flp.mjs")).href);
+    const payload233 = (file) => {
+      const c = flpMod.readFlpContainer(file);
+      const e = flpMod.parseFlpEvents(c.data).find((x) => x.id === 233);
+      return e ? e.payload : null;
+    };
+    const playlistBefore = payload233(FL_FLP);
+    const playlistAfter = payload233(editOut);
+    ok("an edited pitch changes the note and leaves the playlist record untouched",
+      w.ok === true && differences > 0 && firstDiff > 0 &&
+      playlistBefore && playlistAfter && playlistBefore.equals(playlistAfter),
+      `differing bytes=${differences} first=${firstDiff} playlist ${playlistBefore && playlistBefore.length}B equal=${playlistBefore && playlistAfter && playlistBefore.equals(playlistAfter)}`);
+
+    const readBack = await flpTool.execute({ op: "notes", path: editOut, pattern: 0, limit: 1 });
+    ok("the edited pitch is what the project now reports",
+      readBack.ok === true && readBack.patterns[0].notes[0].note === edited[0].note,
+      `${readBack.patterns[0] && readBack.patterns[0].notes[0].note} vs ${edited[0].note}`);
+
+    // Appending is the other shape the writer offers, and its count is what says the two modes are
+    // different code paths rather than one flag that does nothing.
+    const appendOut = path.join(TMP, "flp-notes-append.flp");
+    const app = await flpTool.execute({
+      op: "notes-write", path: FL_FLP, out: appendOut, pattern: 0,
+      notes: [{ tick: 384, channel: 0, length: 24, note: 72, velocity: 100 }], keep: "append",
+    });
+    ok("appending adds to the pattern instead of replacing it",
+      app.ok === true && app.writtenNotes === original.length + 1 && app.appendedNotes === 1,
+      `written=${app.writtenNotes} expected=${original.length + 1}`);
+
+    const noTick = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: appendOut, pattern: 0, notes: [{ channel: 0, note: 60 }] });
+    ok("a note without a tick is refused by name",
+      noTick.ok === false && /note 0 has no tick/.test(noTick.note || ""), noTick.note);
+    const noPattern = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: appendOut, notes: original });
+    ok("notes-write without a pattern is refused rather than guessing one",
+      noPattern.ok === false && /needs pattern/.test(noPattern.note || ""), noPattern.note);
+    const noNotes = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: appendOut, pattern: 0 });
+    ok("notes-write without notes is refused rather than writing an empty pattern",
+      noNotes.ok === false && /needs notes/.test(noNotes.note || ""), noNotes.note);
+    const beyond = await flpTool.execute({ op: "notes-write", path: FL_FLP, out: appendOut, pattern: 9999, notes: original });
+    ok("a pattern index that is not there is refused by the writer too",
+      beyond.ok === false && /no pattern 9999/.test(beyond.note || ""), beyond.note);
+  }
 }
 
 section("environment + branding");

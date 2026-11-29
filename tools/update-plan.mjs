@@ -41,31 +41,54 @@ if (!ids.has("flp-notes")) {
   });
 }
 
-const ROUND = "FLP to score";
-if (!String(plan.status.asOf).includes(ROUND)) {
+const ROUND2 = "FLP to score";
+if (!String(plan.status.asOf).includes(ROUND2) && !String(plan.status.asOf).includes("FLP write")) {
   const goal = plan.goals.find((g) => g.id === "flp-notes");
   goal.status = "done";
-  goal.title = "FL Studio projects read as music, not only as containers: notes decoded, and a project written as a score";
 
-  plan.status.asOf = `2026-11-30 (${ROUND}: the notes a project holds become a .kbs the synth plays)`;
+  plan.status.asOf = `2026-11-30 (${ROUND2}: the notes a project holds become a .kbs the synth plays)`;
   plan.status.judges.selfcheck = "655 assertions, 0 failing";
 
   plan.status.languages.lines = { js: 25392, rust: 11462, csharp: 1594 };
   plan.status.languages.codeShare = { js: "66.0%", rust: "29.8%", csharp: "4.1%" };
   plan.status.languages.bytes = { js: 1378152, rust: 446280, csharp: 68758 };
   plan.status.languages.totalCodeLines = 38448;
+}
+
+const ROUND3 = "FLP write";
+if (!String(plan.status.asOf).includes(ROUND3)) {
+  const goal = plan.goals.find((g) => g.id === "flp-notes");
+  goal.title = "FL Studio projects read as music and written back as music: notes decoded, a project rendered as a score, and notes replaced without disturbing the arrangement";
+
+  plan.status.asOf = "2026-11-30 (FLP write: a pattern's notes can be replaced and the arrangement comes through untouched)";
+  plan.status.judges.selfcheck = "663 assertions, 0 failing";
+
+  plan.status.languages.lines = { js: 25941, rust: 11462, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "66.5%", rust: "29.4%", csharp: "4.1%" };
+  plan.status.languages.bytes = { js: 1405603, rust: 446280, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 38997;
   plan.status.languages.movement =
-    "The split moved the wrong way for the second round running, and it is recorded rather than smoothed: js 66.0% / rust 29.8% / csharp 4.1% of 38,448 lines, from 65.4 / 30.3 / 4.2. All of both rounds' work is JavaScript. Two rounds is a pattern rather than a wobble: reading a file format, and then converting what it holds into a document, are JS-shaped jobs until the format's answer is compared against a Rust answer. The FLP reader has no Rust counterpart at all, so nothing here moves the ratio toward the plan. The deployment decision about trusting the bridge is still the only mechanism that makes JS lines fall, and it needs a human.";
+    "The split moved the wrong way for the third round running and three rounds is a trend, not a wobble: js 66.5% / rust 29.4% / csharp 4.1% of 38,997 lines, from 66.0 / 29.8 / 4.1. Every line of the FLP work is JavaScript because the FLP reader has no Rust counterpart at all, and both halves of that work - reading a format, then writing it back safely - are the kind of thing that gets compared against a Rust answer only once the format is understood. The deployment decision about trusting the bridge is still the only mechanism that makes JS lines fall, and it needs a human. Recording this as a trend rather than three coincidences is the point: the language plan is not being advanced by this arc, and pretending the FLP work counts toward it would be the kind of number that looks better and means less.";
+
+  goal.notes =
+    goal.notes +
+    " The third half is the writer: writeFlpNotes replaces one pattern's note block and carries every other record through byte for byte, which is how a project can be edited without understanding the playlist it holds. Two properties are judged. Writing a pattern's own notes back reproduces the project byte for byte - 811,244 bytes, first differing byte none - and that property did not hold at first: the original writer filled the undecoded tail fields (flag18, flag19) with fixed defaults and the file diverged at byte 2,642, because some notes carry 128 where the default said 0. Each new record now takes the 24 bytes already in that slot as its template and overwrites only the five measured fields. The second property is that changing one pitch moves one byte (byte 2,566) and leaves the playlist record identical, which is the whole point of not decoding 233: it does not have to be understood to be preserved.";
+  if (!goal.touches.includes("tools/flp-playlist-lanes.mjs")) {
+    goal.touches.push(
+      "tools/flp-playlist-u8.mjs",
+      "tools/flp-playlist-lanes.mjs",
+    );
+  }
 
   plan.status.lastRound =
     plan.status.lastRound +
-    " Then the notes a project holds became something the synth can play. op=notes had turned event 224 into notes; op=score turns those notes into a kohane-score document, one part per channel, tick converted through the project's own ppq and tempo (a note at tick T is T*60/(bpm*ppq) seconds) and velocity scaled from the file's 0..128 to the score's 0..1. The judge that matters does not compare the score against itself: the score is written to a .kbs and handed to library_audio op=kbs, which parses it, picks a part and replays it - 152 notes found, 532,056 frames, 11.084 seconds - so the document is one the rest of KID accepts as music rather than one that merely has the right shape. Two smaller judges are arithmetic: the tick conversion has to land back on an integer tick, and velocity 100 has to come out as 0.78125 rather than 100/127. Three of the four failing judges written this round were the judge's own fault and are worth recording as such: the tick tolerance was 1e-9 against a value the reader rounds to six decimals, and the frames were looked for at the top level twice where they live inside `replayed` and inside `mix`. What the round could NOT do is read the arrangement. Event 233, the playlist body, is one record per project and a multiple of 32 bytes in all three (119, 1,544 and 2,884), and the boundary was settled by trying all 32 offsets: only offset 0 divides the payload evenly, and +0 is the only field that never goes backwards, so it is the time position. But no 16-bit slot stays under the pattern count across projects with 22, 24 and 33 patterns, so whichever field names a pattern is not a plain 16-bit word at a fixed offset, and two near-misses are recorded rather than claimed: u16 +6 minus the constant 20,480 gives 22, 27 and 36 - the first exactly the pattern count of the sample project and the other two three too many - and u32 +12 tops out at 499, 499 and 498, which echoes the 500 records event 238 always carries. The blocker is not effort but evidence: there is no project whose playlist contents are known to check a reading against, and the existing writer (kohane-compose-flp.mjs) writes channels and notes but not a playlist. So op=score takes `pattern` and exports that one exactly, or lays the patterns end to end and says in the document it returns that this is stored order and not what the song does. selfcheck went 649 to 655, and the static checkers all pass.";
+    " Then the writer, and with it the answer to the question the playlist work had been circling. writeFlpNotes replaces one pattern's note block and carries every other record through byte for byte, so a project can be edited without understanding the arrangement it holds. Two properties are judged and both are strong. Writing a pattern's own notes back reproduces the project byte for byte - 811,244 bytes, no differing byte - and that property failed the first time it was tested, which is why it is worth having: the first writer filled the undecoded tail of each note (flag18, flag19) with fixed defaults, and a no-op rewrite diverged at byte 2,642 because some notes in that project carry 128 where the default said 0. A field nobody has decoded is exactly the field that must not be invented, so each new record now takes the 24 bytes already in its slot as a template and overwrites only the five fields the reader measured; notes beyond the original count have no template and get the known defaults. The second property is that changing one pitch moves exactly one byte - byte 2,566, the note field of that record - while the 3,808-byte playlist record compares equal. That is the payoff of leaving 233 alone: it does not have to be understood to be preserved, and the arrangement of a project survives an edit to its notes. Appending is the other mode (152 notes to 153) and four refusals name the field that was wrong: no pattern, no notes, a note without a tick, a pattern index that is not there. selfcheck went 655 to 663, and the eight static checkers pass. The round also spent real effort failing at 233 and wrote down what failed, which is the part most likely to save the next attempt: seven hypotheses are now excluded with the measurement that excluded each - 218/228 as notes, a header before the records, a 16-bit pattern reference, +8 as an absolute end, +8 as a length, one record per pattern-channel lane, and +12 as a track number - and the correction that made those tests meaningful was finding that the pattern count is 65's distinct values (27 for Kivotos, not its 24 note blocks), so every earlier range check had been applying the wrong bound.";
+}
 
+const ROUND2B = plan.status.nextStep;
+if (String(plan.status.asOf).includes(ROUND3) && !String(ROUND2B).includes("writeFlpNotes")) {
   plan.status.nextStep =
-    "The FLP reader turns a project into a score, and the one thing it cannot say is when each pattern plays. Reading event 233 needs a control sample rather than more offsets: a project holding one pattern, one playlist item, at position 0 with a known length, which the writer has to learn to emit first (kohane-compose-flp.mjs writes channels and notes, not a playlist). With that sample the near-misses recorded in flp-event-map.md 4.2 - u16 +6 minus 20,480 against the pattern count, and u32 +12 against 238's fixed 500 - become checkable in one reading. The smaller FLP gap is the FL 10 tempo, where event 156 answers null and op=score therefore needs bpm passed in. Beyond the FLP reader the queue is unchanged and still longer than one round: the byte-taking forms for sf2, fxp and lm4, the last decoders a page cannot reach; the kpb key arriving as bytes for wasm; and the deployment decision about trusting the bridge, which remains the only path by which JS lines fall.";
-
-  plan.status.goals.done = plan.goals.filter((g) => g.status === "done").length;
-  plan.status.goals.total = plan.goals.length;
+    "The FLP reader now reads, renders and writes: op=notes decodes, op=score hands the notes to the synth, and op=notes-write replaces a pattern's notes while the arrangement comes through untouched. What it still cannot do is say WHEN each pattern plays, because event 233 is undecoded - and the last round established that more offsets will not settle it, only a control sample whose playlist contents are known. The writer is now the tool that could produce one: it can already emit a note block, so what it needs next is to emit a 233 as well, and once it can write a playlist it can write a KNOWN one. The smaller FLP gap is unchanged: a FL 10 project answers null for event 156, so op=score needs bpm passed in. Beyond the FLP reader the queue is unchanged and still longer than one round: the byte-taking forms for sf2, fxp and lm4, the last decoders a page cannot reach; the kpb key arriving as bytes for wasm; and the deployment decision about trusting the bridge, which remains the only path by which JS lines fall.";
 }
 
 const missingTouches = [];

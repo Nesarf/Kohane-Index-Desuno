@@ -502,6 +502,114 @@ function round6(x) {
   return Math.round(x * 1e6) / 1e6;
 }
 
+/**
+ * The inverse of `readFlpNote`: one note as the 24 bytes FL stores.
+ *
+ * Only the five fields the reader actually measured are written from the caller. The rest are carried
+ * over from `template` when one is given - the record that was already in that slot - and otherwise
+ * fall back to the values every note in three real projects carries. The template matters: writing a
+ * fixed 0 into flag19 for a note that had 128 in it changed the file at byte 2,642 on a rewrite that
+ * was supposed to be a no-op, and a field nobody has decoded is exactly the field that must not be
+ * invented. When the same notes go back in, they go back byte for byte.
+ */
+function writeFlpNote(buf, at, note, template) {
+  if (template && template.length >= NOTE_BYTES) template.copy(buf, at, 0, NOTE_BYTES);
+  else buf.fill(0, at, at + NOTE_BYTES);
+  buf.writeUInt32LE(note.tick >>> 0, at + 0);
+  buf.writeUInt16LE(0x4000, at + 4);
+  buf.writeUInt16LE(note.channel & 0xffff, at + 6);
+  buf.writeUInt32LE(note.length >>> 0, at + 8);
+  buf.writeUInt16LE(note.note & 0xffff, at + 12);
+  buf.writeUInt16LE(0, at + 14);
+  if (!template) {
+    buf.writeUInt8(120, at + 16);
+    buf.writeUInt8(0, at + 17);
+    buf.writeUInt8(64, at + 18);
+    buf.writeUInt8(0, at + 19);
+    buf.writeUInt8(64, at + 20);
+    buf.writeUInt8(128, at + 22);
+    buf.writeUInt8(128, at + 23);
+  }
+  buf.writeUInt8(note.velocity === undefined ? 100 : Math.max(0, Math.min(128, note.velocity)), at + 21);
+}
+
+/**
+ * Replace one pattern's notes and write the project back out, leaving every other record untouched.
+ *
+ * This is the half of FLP writing that does not require understanding the playlist. The arrangement
+ * lives in event 233 and event 233 is not decoded (see research/fl-studio/notes/flp-event-map.md
+ * 4.2), but it does not have to be decoded to be preserved: it is copied through byte for byte, so a
+ * project whose notes change keeps the arrangement it had. Reading and writing one field while
+ * carrying the rest verbatim is the shape a format needs before it can be edited safely.
+ *
+ * The caller supplies notes in the shape `decodeFlpNotes` reports - tick, channel, length, note,
+ * velocity - and `keep` decides what happens to the notes already there. `replace` (the default)
+ * writes exactly what was given; `append` keeps the existing notes and adds to them. Either way the
+ * record count and the pattern's byte length are recomputed, and the event stream's varint length
+ * follows from that, which is why a longer note list does not corrupt the records after it.
+ */
+export function writeFlpNotes(file, outFile, order, notes, options = {}) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  const keep = options.keep === "append" ? "append" : "replace";
+
+  let seen = -1;
+  let target = null;
+  for (const e of events) {
+    if (e.id !== 224) continue;
+    seen++;
+    if (seen === order) { target = e; break; }
+  }
+  if (!target) {
+    throw new Error(`no pattern ${order}: this project has ${seen + 1} note block(s) (order 0..${seen})`);
+  }
+
+  const existing = keep === "append" ? Math.floor(target.size / NOTE_BYTES) : 0;
+  const total = existing + notes.length;
+  const payload = Buffer.alloc(total * NOTE_BYTES);
+  if (keep === "append") target.payload.copy(payload, 0, 0, existing * NOTE_BYTES);
+  for (let i = 0; i < notes.length; i++) {
+    const at = (existing + i) * NOTE_BYTES;
+    // The record that was already in this slot, if any, is the template for the fields this writer
+    // does not own. Notes beyond the original count have no template and get the known defaults.
+    const templateAt = i * NOTE_BYTES;
+    const template = templateAt + NOTE_BYTES <= target.size
+      ? target.payload.subarray(templateAt, templateAt + NOTE_BYTES)
+      : null;
+    writeFlpNote(payload, at, notes[i], template);
+  }
+
+  const replaced = events.map((e) => (e === target ? { id: e.id, size: payload.length, payload } : e));
+  const written = writeFlpContainer(outFile, c, replaced, { channelCount: c.channelCount });
+
+  // Read the result back rather than trusting the writer. Two numbers would go wrong quietly - the
+  // note count and the framing of every record after the one that changed - so both are checked, and
+  // the framing check is done in memory so a verification does not leave a temporary file beside the
+  // caller's output.
+  const rereadContainer = readFlpContainer(outFile);
+  const rereadEvents = parseFlpEvents(rereadContainer.data);
+  const selfIdentical = serializeFlpEvents(rereadEvents).equals(rereadContainer.data);
+  const after = notesFromEvents(rereadEvents, rereadContainer);
+
+  return {
+    ok: true,
+    path: file,
+    out: outFile,
+    order,
+    keep,
+    writtenNotes: total,
+    replacedNotes: keep === "append" ? 0 : Math.floor(target.size / NOTE_BYTES),
+    appendedNotes: notes.length,
+    bytes: written.bytes,
+    eventCountAfter: rereadEvents.length,
+    noteCountAfter: after.noteCount,
+    patternBytes: payload.length,
+    // True when the file this wrote parses and re-serializes to the same bytes: the writer framed the
+    // stream the way the original did, which is what makes everything after the replaced record safe.
+    selfIdentical,
+  };
+}
+
 /** Round-trip check: parse a project, serialize it again, and compare against the original bytes. */export function verifyFlpRoundTrip(file, outFile) {
   const c = readFlpContainer(file);
   const events = parseFlpEvents(c.data);

@@ -173,8 +173,8 @@ export const TOOL_INPUT_SCHEMAS = {
       "properties": {
           "op": {
               "type": "string",
-              "enum": ["summary", "verify", "events", "rewrite", "notes", "score"],
-              "description": "summary (default) | verify | events | rewrite | notes | score"
+              "enum": ["summary", "verify", "events", "rewrite", "notes", "score", "notes-write"],
+              "description": "summary (default) | verify | events | rewrite | notes | score | notes-write"
           },
           "path": {
               "type": "string",
@@ -182,7 +182,7 @@ export const TOOL_INPUT_SCHEMAS = {
           },
           "out": {
               "type": "string",
-              "description": "Destination path for op=verify or op=rewrite"
+              "description": "Destination path for op=verify, op=rewrite or op=notes-write"
           },
           "limit": {
               "type": "number",
@@ -190,7 +190,7 @@ export const TOOL_INPUT_SCHEMAS = {
           },
           "pattern": {
               "type": "number",
-              "description": "op=notes or op=score: only this pattern (by its index in the stream); omit for every pattern"
+              "description": "op=notes, op=score or op=notes-write: which pattern, by its index in the stream (0-based); omit for every pattern"
           },
           "bpm": {
               "type": "number",
@@ -199,6 +199,27 @@ export const TOOL_INPUT_SCHEMAS = {
           "title": {
               "type": "string",
               "description": "op=score: title for the score; defaults to the project's file name"
+          },
+          "notes": {
+              "type": "array",
+              "description": "op=notes-write: the notes to write, each {tick, channel, length, note, velocity} - the fields decodeFlpNotes reports",
+              "items": {
+                  "type": "object",
+                  "properties": {
+                      "tick": { "type": "number" },
+                      "channel": { "type": "number" },
+                      "length": { "type": "number" },
+                      "note": { "type": "number" },
+                      "velocity": { "type": "number" }
+                  },
+                  "required": ["tick", "channel", "note"],
+                  "additionalProperties": false
+              }
+          },
+          "keep": {
+              "type": "string",
+              "enum": ["replace", "append"],
+              "description": "op=notes-write: replace the pattern's notes (default) or append to them"
           }
       },
       "additionalProperties": false
