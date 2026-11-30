@@ -39,6 +39,7 @@ mod waves;
 extern "system" {
     fn LoadLibraryW(path: *const u16) -> Hmodule;
     fn GetProcAddress(module: Hmodule, name: *const u8) -> *mut c_void;
+    fn FreeLibrary(module: Hmodule) -> i32;
     fn AddVectoredExceptionHandler(first: u32, handler: VectoredHandler) -> *mut c_void;
 }
 
@@ -713,5 +714,33 @@ fn main() {
                 }
             }
         }
+
+        // The library was never released, so it was still loaded when the process began to tear down,
+        // and a plugin's DllMain runs at exactly that point - after the CRT has started taking the
+        // ground out from under it.  That is what the 0xC000041D at exit was.  The evidence fits it
+        // and nothing else: the fault address sat inside this module rather than in the host, the
+        // object pointer was still live, and every allocation the host had made was deliberately
+        // leaked, so nothing of the host's had been freed at all.  Releasing the library here runs
+        // that detach while the host, its method table and the wave pool are all still valid, which is
+        // the only ordering a plugin can survive.
+        //
+        // It goes last on purpose: every plugin call in this program has already happened by the time
+        // it runs, so a library whose code is gone cannot be called into afterwards.
+        //
+        // The escape hatch is what separates the two explanations for the old fault.  Leaving through
+        // process::exit skips Rust's own static teardown but does not skip DllMain, so a run that still
+        // faults with the switch set is faulting in the plugin's detach; a run that exits cleanly is
+        // faulting in the host's teardown instead, which is a different and more ordinary bug.
+        //
+        // Measured both ways, which is what makes this a cause rather than a story: with the switch set
+        // the run still dies at 0xC000041D with six faults, without it the same run exits 0 with none,
+        // and the WAV comes out byte-identical either way (sha256 238dc59304ae791d...), so nothing about
+        // the audio moved and the ordering is the whole of the fix.
+        if std::env::var_os("PROBE_SKIP_FREE").is_some() {
+            trace("leaving through process::exit without releasing the library");
+            std::process::exit(0);
+        }
+        let freed = FreeLibrary(module);
+        trace(&format!("FreeLibrary -> {freed}"));
     }
 }

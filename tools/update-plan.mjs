@@ -384,6 +384,26 @@ if (!appliedRounds.includes(ROUND17)) {
     "The FL host now drives every oscillator its generator has, so what is left on that path is not breadth but the two defects that have not moved in months: the post-render teardown still faults with 0xC000041D after the WAV is closed, and Soundgoodizer still dies in its constructor at [host+0x30]. Both are host-side and both are now the oldest open things in the plan. The next generator question is worth naming before it is asked: 3x Osc has no filter and no envelope, so it settles what a voice is but not what a channel is, and the next instrument to load should be one that owns a parameter the host has to answer rather than one that only reads tables. Elsewhere the queue is unchanged: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
 }
 
+const ROUND18 = "the exit fault was the plugin detach";
+// ---------------------------------------------------------------- ROUND18
+if (!appliedRounds.includes(ROUND18)) {
+  appliedRounds.push(ROUND18);
+  // One line of fix, and an experiment that decided which of two explanations it was.
+  plan.status.languages.lines = { js: 27778, rust: 12906, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.7%", rust: "30.5%", csharp: "3.8%" };
+  plan.status.languages.bytes = { js: 1552113, rust: 514232, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42278;
+  plan.status.languages.movement =
+    "29 lines of Rust and nothing else this round, which is the right shape for a fix: the whole change is a FreeLibrary call at the end of the program and the comments that say why it belongs there. The language ratio did not move.";
+  plan.status.asOf = "2026-12-01 (the exit fault was the plugin's own detach running after the host had gone, and one release call fixes it)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the exit fault was fixed, and it had been the oldest open thing in the plan. Every run of the FL probe ended at 0xC000041D after writing its WAV: six faults recorded by the vector handler, the last of them a jump to 0x3770000000c, which is not an address in any module. The reading that explains it was already available and had been ignored for months - the host never released the library. LoadLibrary ran at the top of every probe and FreeLibrary never did, so the plugin was still mapped when the process began to tear down, and a plugin's DllMain runs at exactly that point, after the CRT has started taking the ground out from under it. The fault address sat inside the module rather than in the host, the object pointer was still live, and every allocation the host had made was deliberately leaked, so nothing of the host's had been freed at all. What turns that from a plausible story into a cause is an experiment that separates the two candidate explanations. Leaving through process::exit skips Rust's own static teardown and does not skip DllMain: with that switch set the run still dies at 0xC000041D with six faults, and without it - with a FreeLibrary placed after the last plugin call - the same run exits 0 with none. So the fault was the plugin's detach all along, and moving that detach earlier, to a moment when the host, its method table and the wave pool are all still valid, is the whole fix. The audio is untouched: the WAV is byte-identical either way, sha256 238dc59304ae791d5948c24d162350bf64dccb9a1cb512ec9a99a70094b14a1a in both runs, which is what says this was an ordering fix and not a behaviour change. One thing was checked before believing it: the release call goes after every plugin call in the program, so a library whose code is unmapped cannot be entered afterwards - that is why the call sits at the very end rather than beside the render loop where it would have been tidier.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.nextStep =
+    "One of the two old defects is closed, so the other one is now the oldest thing in the plan: Soundgoodizer dies inside its own constructor at the [host+0x30] call, which is two arguments away from being understood. That is the next narrow read. Beyond it the queue is unchanged and each item is a decision rather than a chore: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample. The FL host itself is now in a state worth naming: it drives every oscillator a generator has, it exits cleanly, and what it does not have is a filter or an envelope - 3x Osc owns neither, so the next instrument loaded should be one that owns a parameter the host has to answer, not one that only reads tables.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
