@@ -3048,6 +3048,13 @@ section("kbi preset conversion");
     JSON.stringify({ name: conv2.name, source: conv2.source }));
 
   // The op surface: convert one fixture file to disk and read it back.
+  // Pinned to JS on purpose, and pinned HERE rather than inherited from an earlier setting: the kba
+  // section lifts the global pin so the bridge can answer, and the line that used to restore it sat
+  // inside an `if` that only runs when this machine has the real SoundFont corpus. On CI it does not,
+  // so the restore never happened and this judge silently started comparing the Rust answer against
+  // fields only the JS implementation produces. Local green, CI red - the exact shape of a setting
+  // that depends on a file.
+  process.env.KOHANE_RUST_BRIDGE = "0";
   const fxpFile = path.join(TMP, "fixture.fxp");
   fs.writeFileSync(fxpFile, fxpFixture);
   const kbiOut = path.join(TMP, "fixture.kbi");
@@ -3479,6 +3486,9 @@ section("lm4 sampler");
     JSON.stringify(readBack.tracks));
 
   // End to end: the mixer plays the kit and the result reaches the bus it was routed to.
+  // Same pin as the kbi section, and for the same reason: this judge asserts the detail fields only
+  // the JS mixer reports, so it must run against the JS mixer.
+  process.env.KOHANE_RUST_BRIDGE = "0";
   const scoreFile = path.join(TMP, "lm4-sampler", "sampler.kbs");
   const mixFile = path.join(TMP, "lm4-sampler", "sampler.kbm");
   fs.writeFileSync(scoreFile, kbmMod.writeKbs({
