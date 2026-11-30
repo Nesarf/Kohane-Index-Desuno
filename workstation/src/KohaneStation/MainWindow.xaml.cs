@@ -59,7 +59,16 @@ public sealed partial class MainWindow : Window
 
     private WaterfallView? _waterfall;
 
-    private readonly HttpClient _http = new();
+    // The client carries a timeout because the default hundred seconds is indistinguishable from a
+    // hang: an engine that wedges leaves "识读中" on the screen with no way to tell the difference
+    // between a slow decode and a dead process. Twenty seconds is longer than any operation this
+    // window asks for and short enough that a wedged bridge is reported instead of waited on.
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    // One token for the analyze path at a time. Single-flight here is not about throughput - the
+    // engine is one process and queued work is work the user no longer wants - it is about the case
+    // where somebody points at a second file while the first is still being read: the old request
+    // gets cancelled so the answer on screen belongs to the path in the box.
+    private CancellationTokenSource? _analyzeCts;
     private JsonElement? _lastResult;
     private JsonElement? _lastVcs;
     private bool _capabilitiesLoaded;
@@ -114,21 +123,22 @@ public sealed partial class MainWindow : Window
 
     // ---------- engine bridge helpers ----------
 
-    private async Task<HttpResponseMessage> PostToolAsync(string name, object? args)
+    private async Task<HttpResponseMessage> PostToolAsync(string name, object? args, CancellationToken token = default)
     {
         var body = JsonSerializer.Serialize(new { name, args });
         using var content = new StringContent(body, Encoding.UTF8, "application/json");
-        return await _http.PostAsync($"{Bridge}/tools/call", content);
+        return await _http.PostAsync($"{Bridge}/tools/call", content, token);
     }
 
-    private async Task<JsonElement> PostToolJsonAsync(string name, object? args)
+    private async Task<JsonElement> PostToolJsonAsync(string name, object? args, CancellationToken token = default)
     {
-        using var resp = await PostToolAsync(name, args);
-        var text = await resp.Content.ReadAsStringAsync();
+        using var resp = await PostToolAsync(name, args, token);
+        var text = await resp.Content.ReadAsStringAsync(token);
         return JsonSerializer.Deserialize<JsonElement>(text);
     }
 
-    private async Task<string> GetBridgeAsync(string path) => await _http.GetStringAsync($"{Bridge}{path}");
+    private async Task<string> GetBridgeAsync(string path, CancellationToken token = default) =>
+        await _http.GetStringAsync($"{Bridge}{path}", token);
 
     private Brush Res(string key) => (Brush)Application.Current.Resources[key];
 
@@ -335,11 +345,11 @@ public sealed partial class MainWindow : Window
     /// format, the chip in the header, and the face in the corner. A path outside a repository or a
     /// machine without git is answered, not failed, so this never blocks an analysis.
     /// </summary>
-    private async Task<JsonElement?> AskVcsAsync(string path)
+    private async Task<JsonElement?> AskVcsAsync(string path, CancellationToken token = default)
     {
         try
         {
-            var vcs = await PostToolJsonAsync("library_vcs", new { op = "status", path });
+            var vcs = await PostToolJsonAsync("library_vcs", new { op = "status", path }, token);
             if (vcs.ValueKind != JsonValueKind.Object) return null;
 
             // A bridge running an older engine answers 404 with a JSON error body. Without this guard
@@ -423,6 +433,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        // Single-flight. Cancelling the previous run before starting this one is what makes the answer
+        // on screen belong to the path in the box; without it two requests race and the slower one
+        // wins by arriving last. The engine is one process, so the cancelled request would have been
+        // queued work nobody wants rather than parallel work.
+        _analyzeCts?.Cancel();
+        _analyzeCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _analyzeCts = cts;
+        var token = cts.Token;
+
         SetVerdict("idle", "…", "识读中", "…");
         SetMood("bankai");
         TintAnalyzerCard(false);
@@ -433,7 +453,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var sniff = await PostToolJsonAsync("library_sniff", new { path });
+            var sniff = await PostToolJsonAsync("library_sniff", new { path }, token);
             _lastResult = sniff;
 
             var detected = sniff.TryGetProperty("detected", out var d) && d.GetBoolean();
@@ -450,7 +470,7 @@ public sealed partial class MainWindow : Window
             var flags = JoinFlags(sniff);
 
             // the working-tree state, asked in the same breath as the magic bytes
-            var vcs = await AskVcsAsync(path);
+            var vcs = await AskVcsAsync(path, token);
             var inRepo = vcs is not null && Get(vcs.Value, "state", "none") != "none";
             var look = vcs is not null ? LookOf(vcs.Value) : null;
 
@@ -497,6 +517,21 @@ public sealed partial class MainWindow : Window
             var scoreExt = Path.GetExtension(path).ToLowerInvariant();
             if (scoreExt is ".mid" or ".midi" or ".kbs") await LoadWaterfallAsync(path);
             App.Trace($"analyze: done - detected={detected} type={type} format={format}");
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // A newer analyze replaced this one. Saying so beats leaving a stale verdict on screen
+            // that belongs to a path the user has already moved away from.
+            AnalyzerHint.Text = "已被新的查询取代。";
+        }
+        catch (TaskCanceledException)
+        {
+            // The client's own timeout rather than a cancellation we asked for. Two different
+            // failures, so two different sentences - a hang and a replacement must not read alike.
+            SetVerdict("bad", "!", "超时", "20 秒");
+            SetMood("pout");
+            SetVcsBadge(null);
+            AnalyzerHint.Text = "引擎二十秒内没有回答，可能卡住了。";
         }
         catch (Exception ex)
         {
