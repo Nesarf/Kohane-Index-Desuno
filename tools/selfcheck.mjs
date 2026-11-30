@@ -23,6 +23,16 @@ const TMP = process.env.KOHANE_HARNESS_TMP
   ? path.join(process.env.KOHANE_HARNESS_TMP, "kohane-selfcheck")
   : path.join("E:", "DaShaoHuo", "cache", "tmp", "kohane-selfcheck");
 const PNG = path.join(ROOT, "kohane!!!", "122062154_p0.png");
+// The judges in this file were written against the JS implementation and mostly assert facts only
+// that implementation produces: a writer's `written` flag, a `sourceFormat` name, a sampler's
+// `samplerTracks` count, and the scheduler fields a pooled sweep reports. Those are implementation
+// choices rather than contract, so pinning them here is honest - what is being judged is the JS side.
+//
+// This has to be explicit now that the bridge answers by default whenever the Rust binary is present:
+// without the pin, five of them started comparing the Rust answer against itself and failing on
+// fields the Rust side never promised. The bridge's own judge sets the switch back on for the one
+// comparison that is supposed to cross implementations.
+process.env.KOHANE_RUST_BRIDGE = "0";
 const FL_FST = path.join(ROOT, "research", "fl-studio", "samples", "formats", "Accordeon.fst");
 // The FLP section judges a real project when this machine has one and a generated fixture when it
 // does not. `research/` is gitignored - it holds 165 MB of third-party material - so the sample the
@@ -5655,8 +5665,13 @@ section("rust cross-check");
           // the JS original; and the JS whitelist agrees with the rust registry's dispatched list.
           const kbaFile = path.join(TMP, "rust-x-adpcm.kba");
           if (fs.existsSync(kbaFile)) {
+            // The default is now "use Rust when its binary is there", so the JS answer has to be
+            // pinned explicitly here. Without that, both sides of this comparison would come from
+            // the same implementation and the judge would pass without testing anything - which is
+            // the failure mode this section exists to catch, not to commit.
+            process.env.KOHANE_RUST_BRIDGE = "0";
             const native = await audioToolForDispatch.execute({ op: "kba", path: kbaFile });
-            process.env.KOHANE_RUST_BRIDGE = "1";
+            delete process.env.KOHANE_RUST_BRIDGE;
             process.env.KOHANE_RUST_BIN = rustBin;
             const bridged = await audioToolForDispatch.execute({ op: "kba", path: kbaFile });
             ok("the rust bridge answers kba read in the same shape as the JS original",

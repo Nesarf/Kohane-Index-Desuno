@@ -25,6 +25,18 @@ jobs:
         working-directory: kohane-index-desuno
         run: npm install --no-audit --no-fund
 
+      # Half of the engine is Rust, and until this step existed the pipeline never built that half -
+      # so the bridge, which now answers by default when the binary is present, could not be exercised
+      # on CI at all, and every op it covers silently fell through to its JS copy. That is the
+      # condition that has to end before any JS implementation can be retired.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: build the rust core
+        working-directory: rust/decoders
+        run: cargo build --release
+
       - name: invariants (unicode / consistency / portability / isolation / contract)
         working-directory: kohane-index-desuno
         env:

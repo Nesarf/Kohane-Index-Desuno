@@ -30,11 +30,13 @@ export const library_format =   {
     async execute(args) {
       const op = String(args.op || "").toLowerCase();
       // The rust bridge, on the same terms as library_audio's: a wired op answers from the rust
-      // binary when the bridge is switched on, a bridge failure or a handled:false answer falls
-      // through to the implementation below, and nothing is ever half-answered. The two kpb ops are
-      // wired; an installation with no key yet answers handled:false so the JS side creates one
-      // here, because that is the side that owns the decision.
-      if (process.env.KOHANE_RUST_BRIDGE && RUST_DISPATCHED_OPS.has(op)) {
+      // Rust first when its binary is there, JS as the fallback - the same default the audio tool
+      // took this round, and for the same reason: an opt-in bridge makes the finished half optional.
+      // KOHANE_RUST_BRIDGE=0 pins this side. A bridge failure or a handled:false answer falls through
+      // to the implementation below, and nothing is ever half-answered. The two kpb ops are wired; an
+      // installation with no key yet answers handled:false so the JS side creates one here, because
+      // that is the side that owns the decision.
+      if (process.env.KOHANE_RUST_BRIDGE !== "0" && RUST_DISPATCHED_OPS.has(op)) {
         const bridged = rustBridgeOp("library_format", op, args);
         if (bridged !== null && bridged.handled !== false) return bridged;
       }

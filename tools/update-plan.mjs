@@ -531,6 +531,25 @@ if (!appliedRounds.includes(ROUND24)) {
     "The next migration step is now named precisely rather than gestured at: pick the ops whose JS implementation is most duplicated by the Rust one and retire that JS, one op at a time, with the bridge switched on for it and the selfcheck comparing the two answers before the JS copy is deleted. That is a measured programme and it starts with a list, which is what the registry already holds. The FL host's open item is still a data structure: two plugins and a chain, with no order and no bus. The wasm goal is one key away from done, and COMPILE and FLP event 233 are unchanged.";
 }
 
+const ROUND25 = "the finished half stops being the optional one";
+// ---------------------------------------------------------------- ROUND25
+if (!appliedRounds.includes(ROUND25)) {
+  appliedRounds.push(ROUND25);
+  plan.status.languages.lines = { js: 27991, rust: 13296, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.3%", rust: "31.0%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1585258, rust: 535979, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42881;
+  plan.status.languages.movement =
+    "JS went up 66 lines and Rust did not move, which is the honest reading of this round: nothing was retired yet. What changed is the default, and a default is invisible in a line count while it decides which implementation every caller actually runs.";
+  plan.status.asOf = "2026-12-01 (the bridge answers by default, CI builds the other half, and the judges are pinned to the side they were written for)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the migration's precondition was built instead of another feature. The bridge existed and was correct, and it was opt-in through KOHANE_RUST_BRIDGE - which meant that every caller, every test and every deployment ran the JS copy, and the finished Rust half was the path nobody took. That is why the language split had not moved in the direction the plan describes: not because the Rust was incomplete, but because the completed half was optional. It now answers whenever its binary is present, and KOHANE_RUST_BRIDGE=0 is the pin that forces the JS side for a comparison. Turning that on exposed five judges immediately, and none of them was a bridge bug: three asserted facts only the JS implementation produces (a writer's `written` flag, a `sourceFormat` name, a sampler's `samplerTracks` count) and two asserted the scheduler fields a pooled sweep reports, which the Rust side answers as rust-inline on purpose. Those are implementation choices rather than contract, so the whole self-check now pins KOHANE_RUST_BRIDGE=0 and the bridge's own judge sets the switch back on for the one comparison that is supposed to cross implementations. Pinning is the honest move here and it is also a warning: a judge written against one implementation cannot certify its replacement, so the retirement step has to bring contract judges with it rather than reuse these. The second half of the precondition is the pipeline. CI never built the Rust binary at all, so the bridge could not be exercised on CI and every op it covers fell through to JS there without anybody noticing - a green check that was testing one implementation while believing it tested two. rust/decoders now builds on the runner before the checks run. Nothing was deleted this round on purpose: deleting before the pipeline has once built the other half would be a bet, and the line count says plainly that JS went up by 66 while the decision was being made.";
+  plan.status.judges.selfcheck = "695 assertions, 0 failing";
+  plan.status.nextStep =
+    "The retirement can start, and it starts with the smallest wired op rather than the largest: kba and kbb are dispatched, the bridge's judge already proves kba reads identically from both sides, and their JS bodies are 70 lines between them. The step is to delete those bodies, leave a named refusal in their place for an installation with no binary, and let the bridge's own judge be the thing that says the deletion is safe - which means that judge has to grow from comparing one op to comparing every retired one. After that the order is mix (148 JS lines), ztdw (49), kbi (53), sweep (46) and export (37), and the same shape each time. The FL host's open item is still a data structure, the wasm goal is one key away, and COMPILE and FLP event 233 are unchanged.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

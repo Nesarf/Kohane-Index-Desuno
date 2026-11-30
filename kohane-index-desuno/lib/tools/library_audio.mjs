@@ -41,11 +41,13 @@ export const library_audio =   {
     inputSchema: TOOL_INPUT_SCHEMAS.library_audio,
     async execute(args) {
       const op = String(args.op || "peaks").toLowerCase();
-      // The rust bridge: when KOHANE_RUST_BRIDGE is set and the op is wired into the rust
-      // dispatch, the answer comes from the rust binary through its `op` entry - the shell
-      // routes, the answer shape stays the JS tool's own. A bridge failure or a handled:false
-      // answer falls through to the JS original, never to a broken answer.
-      if (process.env.KOHANE_RUST_BRIDGE && RUST_DISPATCHED_OPS.has(op)) {
+      // The rust bridge answers whenever its binary is there, and the JS original below is the
+      // fallback. This used to be opt-in through KOHANE_RUST_BRIDGE, which made the JS copy the
+      // default path and the finished Rust one the path nobody took - and a migration cannot retire
+      // anything while its completed half is the optional one. KOHANE_RUST_BRIDGE=0 pins the JS side,
+      // which is what a comparison needs. A bridge failure or a handled:false answer still falls
+      // through to the implementation below, never to a broken answer.
+      if (process.env.KOHANE_RUST_BRIDGE !== "0" && RUST_DISPATCHED_OPS.has(op)) {
         const bridged = rustBridgeOp("library_audio", op, args);
         if (bridged !== null && bridged.handled !== false) return bridged;
       }
