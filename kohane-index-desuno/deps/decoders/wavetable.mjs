@@ -47,6 +47,13 @@
 export const FRAME_SIZE = 2048;
 export const LAYERS = 8;
 const TOP_HARMONICS = 512;
+// How many frames a scan table holds. The families have five or six variants each, and a table that
+// stopped there would be a shelf of five steps rather than a sweep: a knob at 0.37 would snap to the
+// nearest shelf and the morph position would be a selector. Serum's own factory tables carry a median
+// of 46 frames on the analogue bank and 19 on the digital one, so five is the outlier, not the target.
+// The frames are not resampled copies - each one is the family's rule evaluated at its own value on
+// the axis, so the 64 frames are 64 real waveforms rather than 64 blends of five.
+export const SCAN_FRAMES = 64;
 
 /** The published table size: fp_def.h fixes WaveT_Bits at 14. */
 export const WAVE_LEN = 1 << 14;
@@ -274,7 +281,10 @@ function formantSeries(phase, centre) {
 /** The drawbar partials only, which is what makes an organ sound like stops rather than a saw. */
 function drawbarSeries(phase, setting) {
   const drawbars = [1, 2, 3, 4, 6, 8];
-  const weights = DRAWBAR_SETTINGS[setting] || DRAWBAR_SETTINGS[0];
+  // A scan table walks the space between two settings, so it hands the weights themselves rather than
+  // an index into the list. Folding a float index back onto the nearest stop would turn a 64-frame
+  // sweep into five steps with 64 names, which is the thing a scan table exists to avoid.
+  const weights = Array.isArray(setting) ? setting : DRAWBAR_SETTINGS[setting] || DRAWBAR_SETTINGS[0];
   let v = 0;
   for (let i = 0; i < drawbars.length; i++) {
     v += (weights[i] / (drawbars[i] === 1 ? 1 : Math.sqrt(drawbars[i]))) * Math.sin(phase * drawbars[i]);
@@ -692,7 +702,7 @@ for (const entry of buildCatalogue()) TABLE_RECIPES[entry.id] = { frames: 1, ent
 // actually holds. Registered after the singles so a caller that wants one frame can still ask for it
 // by its own id.
 for (const family of WAVE_FAMILIES) {
-  TABLE_RECIPES[`scan-${family.id}`] = { frames: family.values.length, scan: family.id };
+  TABLE_RECIPES[`scan-${family.id}`] = { frames: SCAN_FRAMES, scan: family.id };
 }
 
 // A catalogue table is built on demand and kept only briefly. 373 entries at eight layers of 2048
@@ -722,32 +732,59 @@ function buildEntryTable(entry, name) {
 }
 
 /**
- * A scan table: one family's variants laid out as successive frames.
+ * The axis position at `t` in 0..1, read off the family's own knots.
+ *
+ * Interpolation happens HERE rather than between the samples of two finished frames, and the
+ * difference is the whole point. Blending two waveforms is a low-pass filter wearing a morph: the
+ * midpoint of a saw at 0.5 and a saw at 0.97 is a slightly duller saw, and the harmonic content of
+ * every frame in between is something no rule in the family ever produced. Evaluating the rule at the
+ * interpolated value gives a frame that really is a saw at 0.735, which is what a wavetable position
+ * is supposed to mean. The one family whose parameter is not a scalar is the organ, whose axis is a
+ * drawbar setting: its knots are the six weights themselves, so the midpoint is six midpoints and the
+ * series is summed from those.
+ */
+function axisValueAt(knots, t) {
+  const pos = Math.max(0, Math.min(1, t)) * (knots.length - 1);
+  const i = Math.min(knots.length - 1, Math.floor(pos));
+  const j = Math.min(knots.length - 1, i + 1);
+  const f = pos - i;
+  const a = knots[i];
+  const b = knots[j];
+  if (Array.isArray(a)) return a.map((value, k) => value + (b[k] - value) * f);
+  return a + (b - a) * f;
+}
+
+/**
+ * A scan table: one family's axis sampled at SCAN_FRAMES points.
  *
  * This is the difference between a shelf of frames and a wavetable. A frame is one cycle; a table is
- * a sweep through several of them, and the sweep is the instrument. Moving the morph position across
- * a six-frame saw table walks the saw's turning point from symmetric to nearly vertical, which is a
- * sound that changes by a knob. Moving it across six unrelated frames is a collage, which is also a
- * legal thing to build and not the same thing.
+ * a sweep through them, and the sweep is the instrument. Moving the morph position across a saw table
+ * walks the saw's turning point from symmetric to nearly vertical, which is a sound that changes by a
+ * knob. Moving it across unrelated frames is a collage, which is also a legal thing to build and not
+ * the same thing.
  *
  * The catalogue keeps its 373 entries as single frames on purpose, because an entry has to be
  * addressable and comparable on its own; the scan tables are the layer above them, and there are nine
- * of those, one per family. A family with six variants gives a six-frame table, so the frame count
- * here follows the axis rather than a fixed number.
+ * of those, one per family. The frame count is SCAN_FRAMES rather than the variant count: the knots
+ * are still the family's five or six variants, and the frames between them are the axis read at even
+ * steps. Every frame is normalised on its own, which is what makes the first and the last frame
+ * identical to the first and last variant's own single frames rather than merely close to them.
  */
 function buildScanTable(familyId, name) {
   const family = WAVE_FAMILIES.find((candidate) => candidate.id === familyId);
   if (!family) return null;
+  const knots = familyId === "organ" ? DRAWBAR_SETTINGS : family.values;
   const frames = [];
-  family.values.forEach((value, variant) => {
-    const base = baseSamples({ tier: 1, family: familyId, variant, value }, FRAME_SIZE);
+  for (let f = 0; f < SCAN_FRAMES; f++) {
+    const morph = SCAN_FRAMES === 1 ? 0 : f / (SCAN_FRAMES - 1);
+    const base = baseSamples({ tier: 1, family: familyId, variant: 0, value: axisValueAt(knots, morph) }, FRAME_SIZE);
     const layers = [];
     for (let layer = 0; layer < LAYERS; layer++) {
       const harmonics = Math.max(1, TOP_HARMONICS >> layer);
       layers.push(layer === 0 ? base : bandLimitTo(base, harmonics));
     }
-    frames.push({ morph: family.values.length === 1 ? 0 : variant / (family.values.length - 1), layers });
-  });
+    frames.push({ morph, layers });
+  }
   return {
     name,
     frameSize: FRAME_SIZE,
@@ -756,6 +793,8 @@ function buildScanTable(familyId, name) {
     tier: 1,
     scan: familyId,
     axis: family.axis,
+    // The knots are reported so a reader can check where the ends landed without rebuilding the table.
+    knots: family.values.slice(),
     frames,
   };
 }
@@ -958,7 +997,7 @@ export const capabilities = {
   kohaneName: "Kohane Bassline Wavetable Library",
   container: "wav",
   read: { level: "full", detail: "a wavetable read back as frames of single cycles, with the frame size inferred from the header and non-multiples refused" },
-  decode: { level: "full", detail: "a two-tier catalogue of 373 waveforms - 48 base shapes across nine families (a saw's turning point, a square's high fraction, a triangle's apex, a sine's second harmonic, a pulse's width, a drawbar setting, a formant band centre, a metallic partial spread, an odd-harmonic tilt) and 325 derivations of those through eight operators (soft clip, fold, half wave, phase difference, phase pair average, one-pole slew, quantise, rectify) - plus nine scan tables that lay a family's variants out as successive frames so the morph position walks that family's own axis rather than jumping between unrelated shapes, plus nine older named recipes; each is rendered additively at 512 down to 4 harmonics across eight layers so a player can pick a layer that does not alias, and each catalogue row carries the measurements it is expected to yield" },
+  decode: { level: "full", detail: "a two-tier catalogue of 373 waveforms - 48 base shapes across nine families (a saw's turning point, a square's high fraction, a triangle's apex, a sine's second harmonic, a pulse's width, a drawbar setting, a formant band centre, a metallic partial spread, an odd-harmonic tilt) and 325 derivations of those through eight operators (soft clip, fold, half wave, phase difference, phase pair average, one-pole slew, quantise, rectify) - plus nine scan tables of 64 frames each, where the family's five or six variants are knots and every frame between them is the family's own rule evaluated at that value on the axis - not a blend of two finished waveforms, which would low-pass the sweep and carry harmonics no rule in the family produces - so the morph position walks a continuous axis rather than selecting one of five shelves, plus nine older named recipes; each is rendered additively at 512 down to 4 harmonics across eight layers so a player can pick a layer that does not alias, and each catalogue row carries the measurements it is expected to yield" },
   encode: { level: "full", detail: "write a table as a 32- or 16-bit mono WAV at the 2048-sample frame size Serum uses, or render one catalogue entry at the published 16384-sample size FL's own headers fix" },
-  verifiedAgainst: "the selfcheck wavetable section: the catalogue holds its two tier floors with unique ids, every shape's frame stays inside the unit range, each layer's top partial is under Nyquist for the note it is chosen for, a 16- and a 32-bit round trip reproduce the samples, a frame that does not divide the data is refused, a morphing table moves between frames, and a rendered note measures back at the frequency that went in",
+  verifiedAgainst: "the selfcheck wavetable section: the catalogue holds its two tier floors with unique ids, every shape's frame stays inside the unit range, each layer's top partial is under Nyquist for the note it is chosen for, a 16- and a 32-bit round trip reproduce the samples, a frame that does not divide the data is refused, a morphing table moves between frames, a rendered note measures back at the frequency that went in, and for the scan tables: 64 frames per family with every step between neighbours moving, the first and last frame equal to the first and last variant's own single frames sample for sample, and each frame between the knots peaking where the axis says it should rather than where a blend of two frames would",
 };

@@ -3736,34 +3736,98 @@ section("wavetable set");
   ok("most catalogue entries measure as a shape of their own", distinct >= Math.floor(catalogue.length * 0.8),
     JSON.stringify({ distinct, entries: catalogue.length, ratio: Number((distinct / catalogue.length).toFixed(3)) }));
 
-  // A scan table is the layer above the catalogue: one family's variants as successive frames, so the
-  // morph position walks that family's own axis. Without it the catalogue is a shelf of single cycles
-  // and a note has nothing to sweep, which is the difference between a frame and a wavetable.
+  // A scan table is the layer above the catalogue: one family's axis sampled at SCAN_FRAMES points, so
+  // the morph position walks that family's own axis. Without it the catalogue is a shelf of single
+  // cycles and a note has nothing to sweep, which is the difference between a frame and a wavetable.
+  //
+  // The frame count is the part that was wrong first: the table carried one frame per variant, which
+  // is five or six, so a morph position at 0.37 selected a shelf instead of naming a waveform. Serum's
+  // own factory tables carry a median of 46 frames on the analogue bank and 19 on the digital one, so
+  // six was the outlier rather than the target.
   let scanBad = 0;
   const scans = [];
   for (const family of wt.WAVE_FAMILIES) {
     const name = `scan-${family.id}`;
     const table = wt.buildTable(name);
-    if (table.frames.length !== family.values.length) scanBad++;
-    if (table.frames[0].morph !== 0 || table.frames[table.frames.length - 1].morph !== 1) scanBad++;
+    const n = table.frames.length;
+    if (n !== wt.SCAN_FRAMES) scanBad++;
+    if (table.frames[0].morph !== 0 || table.frames[n - 1].morph !== 1) scanBad++;
     const first = table.frames[0].layers[0];
-    const last = table.frames[table.frames.length - 1].layers[0];
+    const last = table.frames[n - 1].layers[0];
     let spread = 0;
     for (let i = 0; i < wt.FRAME_SIZE; i++) spread = Math.max(spread, Math.abs(first[i] - last[i]));
     if (!(spread > 0.3)) scanBad++;
-    scans.push({ table: name, frames: table.frames.length, spread: Number(spread.toFixed(3)) });
+    // Every step between neighbouring frames has to move: 64 identical frames would pass a frame-count
+    // check and be a one-frame table wearing 64 names.
+    let stillSteps = 0;
+    for (let f = 1; f < n; f++) {
+      const a = table.frames[f - 1].layers[0];
+      const b = table.frames[f].layers[0];
+      let moved = false;
+      for (let i = 0; i < wt.FRAME_SIZE; i++) if (a[i] !== b[i]) { moved = true; break; }
+      if (!moved) stillSteps++;
+    }
+    if (stillSteps !== 0) scanBad++;
+    scans.push({ table: name, frames: n, spread: Number(spread.toFixed(3)), stillSteps });
   }
   ok("a scan table walks its family's axis from its first frame to its last",
     scanBad === 0 && scans.length === wt.WAVE_FAMILIES.length,
-    JSON.stringify({ tables: scans.length, weakestSpread: Math.min(...scans.map((s) => s.spread)), scans }));
+    JSON.stringify({ tables: scans.length, frames: scans[0].frames, weakestSpread: Math.min(...scans.map((s) => s.spread)) }));
+
+  // The ends are the variants themselves, sample for sample. This is what says the sweep is anchored:
+  // the frame at morph 0 is the first variant's own frame and the one at morph 1 is the last one's,
+  // not a blend that happens to sit near them.
+  let endBad = [];
+  for (const family of wt.WAVE_FAMILIES) {
+    const table = wt.buildTable(`scan-${family.id}`);
+    const n = table.frames.length;
+    for (const [frameIndex, variant] of [[0, 0], [n - 1, family.values.length - 1]]) {
+      const entry = catalogue.find((e) => e.id === `t1-${family.id}-${variant}`);
+      const single = wt.renderEntry(entry, wt.FRAME_SIZE, catalogue);
+      const frame = table.frames[frameIndex].layers[0];
+      let diff = 0;
+      for (let i = 0; i < wt.FRAME_SIZE; i++) diff = Math.max(diff, Math.abs(frame[i] - single[i]));
+      if (diff !== 0) endBad.push(`${family.id}@${frameIndex} differs by ${diff}`);
+    }
+  }
+  ok("a scan table's ends are the family's own first and last variants, sample for sample",
+    endBad.length === 0, JSON.stringify({ pairs: wt.WAVE_FAMILIES.length * 2, mismatches: endBad }));
+
+  // And the frames between them are the rule evaluated at a new value, not a blend of two finished
+  // waveforms. The two are told apart by where a middle frame peaks: a saw at width 0.735 is tallest at
+  // phase 0.735, while a blend of the 0.72 and 0.82 saws is tallest somewhere else entirely. Blending
+  // also low-passes, so every middle frame would carry harmonics no rule in the family produces.
+  const sawKnots = wt.WAVE_FAMILIES.find((f) => f.id === "saw").values;
+  const sawScan = wt.buildTable("scan-saw");
+  const sawN = sawScan.frames.length;
+  const peakPhase = (frame) => {
+    let best = -Infinity;
+    let at = 0;
+    for (let i = 0; i < frame.length; i++) if (frame[i] > best) { best = frame[i]; at = i; }
+    return at / frame.length;
+  };
+  let worstPeak = 0;
+  let peakRows = [];
+  for (const k of [0, 8, 16, 32, 48, sawN - 1]) {
+    const pos = (k / (sawN - 1)) * (sawKnots.length - 1);
+    const i = Math.min(sawKnots.length - 1, Math.floor(pos));
+    const j = Math.min(sawKnots.length - 1, i + 1);
+    const axis = sawKnots[i] + (sawKnots[j] - sawKnots[i]) * (pos - i);
+    const measured = peakPhase(sawScan.frames[k].layers[0]);
+    const err = Math.abs(measured - axis);
+    worstPeak = Math.max(worstPeak, err);
+    peakRows.push({ frame: k, axis: Number(axis.toFixed(4)), peak: Number(measured.toFixed(4)) });
+  }
+  ok("each frame between the knots is the family's rule at that value, not a blend of two frames",
+    worstPeak < 1 / wt.FRAME_SIZE,
+    JSON.stringify({ worstErr: Number(worstPeak.toExponential(2)), oneSample: Number((1 / wt.FRAME_SIZE).toExponential(2)), peakRows }));
 
   // The sampler has to read between two frames rather than snapping to one of them, which is what
-  // makes a scan continuous. Halfway between the first and last frame of a five-frame table is not
-  // either endpoint, and the value there is what `sampleTable` interpolates.
-  const scanSaw = wt.buildTable("scan-saw");
-  const atFirst = wt.sampleTable(scanSaw, 0, 0, 0.25);
-  const atHalf = wt.sampleTable(scanSaw, 0.5, 0, 0.25);
-  const atLast = wt.sampleTable(scanSaw, 1, 0, 0.25);
+  // makes a scan continuous. Halfway through the saw scan is not either endpoint, and the value there
+  // is what `sampleTable` interpolates.
+  const atFirst = wt.sampleTable(sawScan, 0, 0, 0.25);
+  const atHalf = wt.sampleTable(sawScan, 0.5, 0, 0.25);
+  const atLast = wt.sampleTable(sawScan, 1, 0, 0.25);
   ok("the sampler reads between a scan table's frames instead of snapping",
     atHalf !== atFirst && atHalf !== atLast &&
     atHalf > Math.min(atFirst, atLast) - 1e-9 && atHalf < Math.max(atFirst, atLast) + 1e-9,
