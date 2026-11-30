@@ -114,6 +114,29 @@ extern "system" fn noop() -> usize {
     0
 }
 
+/// Render one block through the plugin and report what came back.  The destination is cleared
+/// first because an effect adds to its output buffer rather than replacing it, so a leftover
+/// reading from a previous call would be measured as if the plugin had written it.
+unsafe fn render_once(
+    render: extern "system" fn(*mut c_void, *mut f32, *mut f32, i32),
+    instance: *mut c_void,
+    src: &[f32],
+    dst: &mut [f32],
+    frames: usize,
+) -> (f32, f32) {
+    for value in dst.iter_mut() {
+        *value = 0.0;
+    }
+    render(instance, src.as_ptr() as *mut f32, dst.as_mut_ptr(), frames as i32);
+    let mut peak = 0.0f32;
+    let mut energy = 0.0f64;
+    for value in dst.iter() {
+        peak = peak.max(value.abs());
+        energy += (*value as f64) * (*value as f64);
+    }
+    (peak, (energy / dst.len() as f64).sqrt() as f32)
+}
+
 /// Records where the process died.  EXCEPTION_POINTERS -> EXCEPTION_RECORD, and the faulting
 /// address sits at +16 of that record (code 4, flags 4, nested record 8, address 8).
 extern "system" fn on_vectored(pointers: *mut c_void) -> i32 {
@@ -254,29 +277,97 @@ fn main() {
             if eff_render == 0 {
                 trace("eff_render: slot 7 is empty, this plugin does not render");
             } else {
-                trace(&format!("eff_render 0x{eff_render:x} frames {FRAMES}"));
                 let render: extern "system" fn(*mut c_void, *mut f32, *mut f32, i32) =
                     std::mem::transmute(eff_render);
-                render(instance as *mut c_void, src.as_mut_ptr(), dst.as_mut_ptr(), FRAMES as i32);
+                let dispatcher: extern "system" fn(*mut c_void, usize, usize, usize) -> usize =
+                    std::mem::transmute(*((vmt + 8) as *const usize));
+                let get_name: extern "system" fn(*mut c_void, i32, i32, i32, *mut u8) =
+                    std::mem::transmute(*((vmt + 4 * 8) as *const usize));
+                let process_param: extern "system" fn(*mut c_void, i32, i32, i32) -> i32 =
+                    std::mem::transmute(*((vmt + 6 * 8) as *const usize));
 
-                let mut peak = 0.0f32;
-                let mut energy = 0.0f64;
-                let mut diff = 0.0f64;
-                for i in 0..FRAMES * 2 {
-                    peak = peak.max(dst[i].abs());
-                    energy += (dst[i] as f64) * (dst[i] as f64);
-                    let d = (dst[i] - src[i]) as f64;
-                    diff += d * d;
+                // Ask the plugin what its parameters are called before asking it to change one:
+                // a judgement needs a name to hold the number against.  FPN_Param is section 0.
+                // The range is deliberately short by default: asking this plugin for index 1
+                // takes the process down at 0x6a972c with a null dereference, so the count is a
+                // ceiling to raise by hand rather than one to discover by crashing.
+                let limit: usize = std::env::var("PROBE_PARAMS")
+                    .ok()
+                    .and_then(|text| text.parse().ok())
+                    .unwrap_or(1);
+                let mut name = vec![0u8; 512];
+                let mut param_count = 0usize;
+                for index in 0..limit {
+                    name.iter_mut().for_each(|byte| *byte = 0);
+                    get_name(instance as *mut c_void, 0, index as i32, 0, name.as_mut_ptr());
+                    let text = String::from_utf8_lossy(&name);
+                    let text = text.split('\0').next().unwrap_or("");
+                    if text.is_empty() {
+                        break;
+                    }
+                    // FL prefixes a displayed name with ^X markers for colour and emphasis.
+                    let mut plain = String::new();
+                    let mut chars = text.chars();
+                    while let Some(ch) = chars.next() {
+                        if ch == '^' {
+                            chars.next();
+                        } else {
+                            plain.push(ch);
+                        }
+                    }
+                    // FPD_GetParamInfo(26) with the index answers with the PI_* flags.
+                    let info = dispatcher(instance as *mut c_void, 26, index, 0);
+                    trace(&format!("param[{index}] {plain:?} raw={text:?} info=0x{info:x}"));
+                    param_count += 1;
                 }
+                trace(&format!("param count {param_count} (limit {limit})"));
+
+                // Three messages FL sends before the first block.  Without them a plugin answers
+                // every render with a passthrough, which is indistinguishable from an effect whose
+                // parameter did nothing - the confusion this round is here to break.
+                for (id, index, value, label) in [
+                    (4usize, 0usize, 48000usize, "SetSampleRate"),
+                    (3, 0, FRAMES, "SetBlockSize"),
+                    (11, 0, 1, "SetEnabled"),
+                ] {
+                    let answer = dispatcher(instance as *mut c_void, id, index, value);
+                    trace(&format!("dispatcher {label}(value {value}) -> {answer}"));
+                }
+
+                trace(&format!("eff_render 0x{eff_render:x} frames {FRAMES}"));
+                let (peak, rms) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
+                let (_, base) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
                 trace(&format!(
-                    "render out: peak {peak:.6} rms {:.6} rms-vs-input {:.6}",
-                    (energy / (FRAMES * 2) as f64).sqrt(),
-                    (diff / (FRAMES * 2) as f64).sqrt()
+                    "render default: peak {peak:.6} rms {rms:.6} (repeat rms {base:.6})"
                 ));
-                trace(&format!(
-                    "render first frames in/out: {:.5} {:.5} / {:.5} {:.5}",
-                    src[0], src[1], dst[0], dst[1]
-                ));
+
+                // The judgement this round is after: push a parameter to each end and require
+                // the output to move.  A host that merely writes silence into a buffer also
+                // produces a stable reading, so stability alone is not evidence of anything.
+                for index in 0..param_count.min(4) {
+                    let mut readings = Vec::new();
+                    // The scale of a parameter value is the plugin's own business, so the sweep
+                    // covers the two candidates rather than only the automation range: FL's
+                    // 0..65535 and the coarser 0..1280 that its older controls used.  RECFlags=1
+                    // marks the change as a real edit instead of a host-side refresh.
+                    for value in [0i32, 128, 1280, 4096, 65535] {
+                        let applied = process_param(instance as *mut c_void, index as i32, value, 1);
+                        let (p, r) =
+                            render_once(render, instance as *mut c_void, src, dst, FRAMES);
+                        trace(&format!(
+                            "  param[{index}]={value:<6} applied={applied} peak {p:.6} rms {r:.6}"
+                        ));
+                        readings.push(r);
+                    }
+                    let spread = readings
+                        .iter()
+                        .fold(0.0f32, |a, b| a.max(*b))
+                        - readings.iter().fold(f32::MAX, |a, b| a.min(*b));
+                    trace(&format!(
+                        "  param[{index}] spread {spread:.6} ({})",
+                        if spread > 1e-3 { "moves" } else { "no move" }
+                    ));
+                }
             }
         }
     }
