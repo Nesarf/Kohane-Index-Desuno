@@ -114,7 +114,88 @@ extern "system" fn noop() -> usize {
     0
 }
 
-/// Render one block through the plugin and report what came back.  The destination is cleared
+/// A voice-based generator.  Notes arrive as voices and each voice renders its own block, which
+/// is the other conversation in the goal and the reason the class table separates the two: an
+/// effect implements slot 7 (Eff_Render) and leaves 8 empty, while this generator leaves both
+/// empty and fills 9 through 13 - TriggerVoice, Voice_Release, Voice_Kill, Voice_ProcessEvent and
+/// Voice_Render.
+unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
+    const FRAMES: usize = 4800; // 100 ms per block
+    const BLOCKS: usize = 8;    // 800 ms, long enough for a release to show
+
+    let slot = |index: usize| *((vmt + index * 8) as *const usize);
+    let trigger: extern "system" fn(*mut c_void, *mut f32, usize) -> usize =
+        std::mem::transmute(slot(9));
+    let release: extern "system" fn(*mut c_void, usize) = std::mem::transmute(slot(10));
+    let kill: extern "system" fn(*mut c_void, usize) = std::mem::transmute(slot(11));
+    let render: extern "system" fn(*mut c_void, usize, *mut f32, *mut i32) -> i32 =
+        std::mem::transmute(slot(13));
+    let process_param: extern "system" fn(*mut c_void, i32, i32, i32) -> i32 =
+        std::mem::transmute(slot(6));
+
+    // The render loop reads `piVar1[1]` - the int at +4 of each 0x24-byte oscillator record -
+    // and only takes the wavetable path when it is non-zero.  The wavetable pointer sits at
+    // +24 of the same record.  Reading both before and after the parameter write says whether
+    // the control is wired to the field the renderer reads, which guessing cannot.
+    let osc = instance as usize + 0x160;
+    let shape_before = *((osc + 4) as *const u32);
+    let applied = process_param(instance, 1, 0, 1);
+    let shape_after = *((osc + 4) as *const u32);
+    let wavetable = *((osc + 24) as *const usize);
+    trace(&format!(
+        "osc1 shape {shape_before} -> {shape_after} (applied {applied}) wavetable 0x{wavetable:x}"
+    ));
+
+    // TVoiceParams is two TLevelParams of {Pan, Vol, Pitch in cents, FCut, FRes}, all float.
+    // The init and final sets are identical: nothing is being swept, the voice just plays.
+    let mut params = [0.0f32; 10];
+    params[0] = 0.0; // init pan, centred
+    params[1] = 0.5; // init volume
+    params[2] = 0.0; // init pitch, no offset from the channel's root note
+    params[3] = 1.0; // init filter cutoff, open
+    params[4] = 0.0; // init resonance
+    params[5] = 0.0; // final pan
+    params[6] = 0.5; // final volume
+    params[7] = 0.0; // final pitch
+    params[8] = 1.0; // final cutoff
+    params[9] = 0.0; // final resonance
+
+    let handle = trigger(instance, params.as_mut_ptr(), 0);
+    trace(&format!("trigger_voice -> 0x{handle:x}"));
+    if handle == 0 {
+        trace("trigger_voice answered nothing, this generator wants a different setup");
+        return;
+    }
+
+    let out: &'static mut [f32] = Box::leak(vec![0.0f32; FRAMES * 2].into_boxed_slice());
+    let mut peak = 0.0f32;
+    let mut energy = 0.0f64;
+    for block in 0..BLOCKS {
+        out.iter_mut().for_each(|value| *value = 0.0);
+        let mut length = FRAMES as i32;
+        let status = render(instance, handle, out.as_mut_ptr(), &mut length);
+        let mut block_peak = 0.0f32;
+        for value in out.iter() {
+            block_peak = block_peak.max(value.abs());
+            peak = peak.max(value.abs());
+            energy += (*value as f64) * (*value as f64);
+        }
+        if block == 0 || block == BLOCKS - 1 {
+            // FVR_Ok is 0, FVR_NoMoreData is 1.
+            trace(&format!(
+                "voice_render block {block}: status {status} length {length} peak {block_peak:.6}"
+            ));
+        }
+    }
+    trace(&format!(
+        "voice out: peak {peak:.6} rms {:.6}",
+        (energy / (FRAMES * 2 * BLOCKS) as f64).sqrt()
+    ));
+
+    release(instance, handle);
+    kill(instance, handle);
+    trace("voice released and killed");
+}
 /// first because an effect adds to its output buffer rather than replacing it, so a leftover
 /// reading from a previous call would be measured as if the plugin had written it.
 unsafe fn render_once(
@@ -274,65 +355,68 @@ fn main() {
                 src[frame * 2] = value;
                 src[frame * 2 + 1] = value;
             }
-            if eff_render == 0 {
+            // Parameter names are read before the branch, because both conversations need them:
+            // an effect to sweep, a generator to find which control builds its oscillators.
+            let dispatcher: extern "system" fn(*mut c_void, usize, usize, usize) -> usize =
+                std::mem::transmute(*((vmt + 8) as *const usize));
+            let get_name: extern "system" fn(*mut c_void, i32, i32, i32, *mut u8) =
+                std::mem::transmute(*((vmt + 4 * 8) as *const usize));
+            let limit: usize = std::env::var("PROBE_PARAMS")
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(4);
+            let mut name = vec![0u8; 512];
+            let mut param_count = 0usize;
+            for index in 0..limit {
+                name.iter_mut().for_each(|byte| *byte = 0);
+                get_name(instance as *mut c_void, 0, index as i32, 0, name.as_mut_ptr());
+                let text = String::from_utf8_lossy(&name);
+                let text = text.split('\0').next().unwrap_or("");
+                if text.is_empty() {
+                    break;
+                }
+                // FL prefixes a displayed name with ^X markers for colour and emphasis.
+                let mut plain = String::new();
+                let mut chars = text.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '^' {
+                        chars.next();
+                    } else {
+                        plain.push(ch);
+                    }
+                }
+                let info = dispatcher(instance as *mut c_void, 26, index, 0);
+                trace(&format!("param[{index}] {plain:?} raw={text:?} info=0x{info:x}"));
+                param_count += 1;
+            }
+            trace(&format!("param count {param_count} (limit {limit})"));
+
+            // Three messages FL sends before the first block.  Without them a plugin answers
+            // every render with a passthrough, and a generator leaves its oscillators
+            // unbuilt - which reads as a null wavetable rather than as a missing message.
+            for (id, index, value, label) in [
+                (4usize, 0usize, 48000usize, "SetSampleRate"),
+                (3, 0, FRAMES, "SetBlockSize"),
+                (11, 0, 1, "SetEnabled"),
+            ] {
+                let answer = dispatcher(instance as *mut c_void, id, index, value);
+                trace(&format!("dispatcher {label}(value {value}) -> {answer}"));
+            }
+
+            let gen_render = *((vmt + 8 * 8) as *const usize);
+            if eff_render != 0 && eff_render == gen_render {
+                // Slots 7 and 8 hold the same address, so both are Delphi's stub: this plugin
+                // renders through voices instead of through either block entry.  That is the
+                // generator conversation, and it is a different one all the way down.
+                trace("class table: Eff_Render and Gen_Render are one stub, this is a voice generator");
+                run_voice_generator(instance as *mut c_void, vmt);
+            } else if eff_render == 0 {
                 trace("eff_render: slot 7 is empty, this plugin does not render");
             } else {
                 let render: extern "system" fn(*mut c_void, *mut f32, *mut f32, i32) =
                     std::mem::transmute(eff_render);
-                let dispatcher: extern "system" fn(*mut c_void, usize, usize, usize) -> usize =
-                    std::mem::transmute(*((vmt + 8) as *const usize));
-                let get_name: extern "system" fn(*mut c_void, i32, i32, i32, *mut u8) =
-                    std::mem::transmute(*((vmt + 4 * 8) as *const usize));
                 let process_param: extern "system" fn(*mut c_void, i32, i32, i32) -> i32 =
                     std::mem::transmute(*((vmt + 6 * 8) as *const usize));
-
-                // Ask the plugin what its parameters are called before asking it to change one:
-                // a judgement needs a name to hold the number against.  FPN_Param is section 0.
-                // The range is deliberately short by default: asking this plugin for index 1
-                // takes the process down at 0x6a972c with a null dereference, so the count is a
-                // ceiling to raise by hand rather than one to discover by crashing.
-                let limit: usize = std::env::var("PROBE_PARAMS")
-                    .ok()
-                    .and_then(|text| text.parse().ok())
-                    .unwrap_or(1);
-                let mut name = vec![0u8; 512];
-                let mut param_count = 0usize;
-                for index in 0..limit {
-                    name.iter_mut().for_each(|byte| *byte = 0);
-                    get_name(instance as *mut c_void, 0, index as i32, 0, name.as_mut_ptr());
-                    let text = String::from_utf8_lossy(&name);
-                    let text = text.split('\0').next().unwrap_or("");
-                    if text.is_empty() {
-                        break;
-                    }
-                    // FL prefixes a displayed name with ^X markers for colour and emphasis.
-                    let mut plain = String::new();
-                    let mut chars = text.chars();
-                    while let Some(ch) = chars.next() {
-                        if ch == '^' {
-                            chars.next();
-                        } else {
-                            plain.push(ch);
-                        }
-                    }
-                    // FPD_GetParamInfo(26) with the index answers with the PI_* flags.
-                    let info = dispatcher(instance as *mut c_void, 26, index, 0);
-                    trace(&format!("param[{index}] {plain:?} raw={text:?} info=0x{info:x}"));
-                    param_count += 1;
-                }
-                trace(&format!("param count {param_count} (limit {limit})"));
-
-                // Three messages FL sends before the first block.  Without them a plugin answers
-                // every render with a passthrough, which is indistinguishable from an effect whose
-                // parameter did nothing - the confusion this round is here to break.
-                for (id, index, value, label) in [
-                    (4usize, 0usize, 48000usize, "SetSampleRate"),
-                    (3, 0, FRAMES, "SetBlockSize"),
-                    (11, 0, 1, "SetEnabled"),
-                ] {
-                    let answer = dispatcher(instance as *mut c_void, id, index, value);
-                    trace(&format!("dispatcher {label}(value {value}) -> {answer}"));
-                }
 
                 trace(&format!("eff_render 0x{eff_render:x} frames {FRAMES}"));
                 let (peak, rms) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
