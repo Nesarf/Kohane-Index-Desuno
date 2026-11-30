@@ -74,3 +74,4 @@ kohane!!!/
 # source beside it and a fresh checkout rebuilds it.
 rust/host/target/
 rust/fruityhost/target/
+rust/fruityhost/.trace.log
