@@ -404,6 +404,26 @@ if (!appliedRounds.includes(ROUND18)) {
     "One of the two old defects is closed, so the other one is now the oldest thing in the plan: Soundgoodizer dies inside its own constructor at the [host+0x30] call, which is two arguments away from being understood. That is the next narrow read. Beyond it the queue is unchanged and each item is a decision rather than a chore: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample. The FL host itself is now in a state worth naming: it drives every oscillator a generator has, it exits cleanly, and what it does not have is a filter or an envelope - 3x Osc owns neither, so the next instrument loaded should be one that owns a parameter the host has to answer, not one that only reads tables.";
 }
 
+const ROUND19 = "message 71 is the host";
+// ---------------------------------------------------------------- ROUND19
+if (!appliedRounds.includes(ROUND19)) {
+  appliedRounds.push(ROUND19);
+  // The second long-standing defect, and its cause was a message nobody had named.
+  plan.status.languages.lines = { js: 27798, rust: 12962, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.6%", rust: "30.6%", csharp: "3.8%" };
+  plan.status.languages.bytes = { js: 1556042, rust: 517018, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42354;
+  plan.status.languages.movement =
+    "76 lines of Rust, all of it reading one constructor: the host-slot-6 logger, the message that answers 71 with the host object, and the comments that make the next reader's first hour shorter. No JS moved.";
+  plan.status.asOf = "2026-12-01 (Soundgoodizer constructs, because message 71 is the host itself)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then Soundgoodizer was made to construct, and the answer was a message nobody had named. The fault had been read as 'dies inside its own constructor at the [host+0x30] call' for months, which was close enough to be misleading. The call site is real - FUN_00759180 does call through offset 0x30 - but the pointer it reaches through is not the host. Following it back: the constructor stores the answer to message 71 in a small wrapper object at instance+0xe0, the wrapper's only field is that answer, and the effect then treats the wrapper's +8 as the host itself and calls entry 6 of its method table. Our dispatch answered 71 with zero, because 71 appears in no SDK in this repository and nothing needed it until now. So the chain was *(instance+0xe0) -> +8 -> zero, and the faulting instruction is the first one that dereferences it, MOV RBX,[RCX] with RCX=0 - which the register capture showed as rcx=0, rdx=0 and an address equal to the instruction pointer. Answering 71 with the host object is the whole fix. Soundgoodizer now constructs, renders at peak 0.905151 with rms 0.517873, and its one parameter moves the output by 0.248351 across the sweep, which is the difference between a plugin that loads and a plugin that works. 3x Osc was re-run afterwards because it asks 71 too and had been surviving on the zero: it still renders shape 4 at crest 2.2083 and still exits 0. One thing came out of the fix that was not the goal: with the wrapper pointing at a real host, the entry-6 calls finally arrived, and they name what that entry is. Five calls, with the paths Soundgoodizer\\Data\\, Samples\\, Envelopes\\, LFO\\ and Maps\\, a resource id of 0x3fb, and a 1024-byte buffer for the answer. So entry 6 is a data-directory lookup, and the host currently answers null - the plugin's own not-found branch - which means the effect runs on its defaults rather than on any file it would have loaded. Reading it properly needs FL's rule for resolving a relative data path, which has not been measured, so it stays written down as an unknown rather than answered with a guess that would send the plugin somewhere wrong.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.nextStep =
+    "Both of the plan's long-standing host defects are closed as of this round, and what is left in them is smaller and better specified than what was there before. For Soundgoodizer the open item is entry 6: five relative paths the effect asks for and one measurement nobody has taken, which is where FL resolves a data path given a prog-path. For the FL host generally the open item is 3x Osc's filter and envelope, which it does not own, so the next instrument loaded should be one that owns a parameter the host must answer rather than one that only reads tables. Elsewhere nothing moved: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

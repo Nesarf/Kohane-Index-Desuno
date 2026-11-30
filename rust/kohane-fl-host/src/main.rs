@@ -51,6 +51,9 @@ extern "system" {
 static TRACE_PATH: OnceLock<String> = OnceLock::new();
 static PROG_PATH_ANSI: OnceLock<Vec<u8>> = OnceLock::new();
 static PROG_PATH_WIDE: OnceLock<Vec<u16>> = OnceLock::new();
+/// The host object's address, so a message handler can hand it back.  One message needs exactly that:
+/// see the 71 arm in `answer`.
+static HOST_ADDR: OnceLock<usize> = OnceLock::new();
 
 /// Append one line to the trace.  A file, not a buffer: the run worth reading is the one that
 /// ends the process, and a buffer dies with it.
@@ -105,6 +108,13 @@ fn answer(msg: i32, index: usize, value: usize) -> usize {
         46 => unsafe { GetDesktopWindow() },
         // FHD_GetProjDataPath(47): the 20.7 build asks this; the 20.8 SDK no longer lists it.
         47 => PROG_PATH_ANSI.get().map(|s| s.as_ptr() as usize).unwrap_or(0),
+        // Message 71, which the 20.8 SDK does not list and which nothing named until the fault was
+        // read.  The answer is not stored as a number: the constructor wraps whatever comes back in a
+        // small object at instance+0xe0, and later treats *(+8) of that wrapper as the host itself,
+        // calling its method table entry 6.  Answering zero left the wrapper holding nothing, so
+        // Soundgoodizer walked *(+8) of a null and died at the address the register capture kept
+        // showing.  Answering with the host object is what the message is for.
+        71 => HOST_ADDR.get().copied().unwrap_or(0),
         // FHD_GetNumInOut(50) / FHD_GetInName(51) / FHD_GetOutName(52): one in, one out.
         50 | 51 | 52 => 1,
         _ => 0,
@@ -136,8 +146,50 @@ extern "system" fn compute_lr_vol(
     0
 }
 
-extern "system" fn noop() -> usize {
+/// The host's entry at +0x30, which turns out to be a data-directory lookup and not anything the SDK
+/// in this repository describes.  Once message 71 was answered correctly the calls arrived, and the
+/// five of them name the paths the effect looks for:
+///
+///   Soundgoodizer\Data\             Soundgoodizer\Data\Samples\    Soundgoodizer\Data\Envelopes\
+///   Soundgoodizer\Data\LFO\         Soundgoodizer\Data\Maps\
+///
+/// The arguments are a resource id (0x3fb), the relative path, two integers and a 1024-byte buffer, and
+/// the answer is written into that buffer as well as returned.  This answers null, which is the
+/// plugin's own "not found" branch, so the effect runs on its defaults rather than on any file it
+/// would have loaded.  Reading it correctly means knowing where FL looks for a relative data path,
+/// which has not been measured yet - so this stays a recorded unknown rather than a guess that would
+/// send the plugin looking in the wrong place.
+extern "system" fn host_slot6(
+    host: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+) -> usize {
+    let text = unsafe {
+        let bytes = b as *const u8;
+        if bytes.is_null() {
+            String::from("<null>")
+        } else {
+            let mut out = Vec::new();
+            for i in 0..96usize {
+                let byte = *bytes.add(i);
+                if byte == 0 {
+                    break;
+                }
+                out.push(byte);
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        }
+    };
+    trace(&format!(
+        "host slot6: host=0x{host:x} a=0x{a:x} text={text:?} c=0x{c:x} d=0x{d:x} out=0x{e:x}"
+    ));
     0
+}
+
+extern "system" fn noop() -> usize {    0
 }
 
 /// A voice-based generator.  Notes arrive as voices and each voice renders its own block, which
@@ -538,6 +590,9 @@ fn main() {
         // fixed by the two neighbours already measured on another plugin: LockPlugin and
         // UnlockPlugin answer at +0x100 and +0x108, entries 32 and 33.
         vtable[31] = compute_lr_vol as *const () as usize;
+        // 6 = the entry Soundgoodizer reaches during construction.  Filled with a real function rather
+        // than the no-op so the trace says whether the call arrives at all.
+        vtable[6] = host_slot6 as *const () as usize;
 
         let host: &'static mut [usize; 12] = Box::leak(Box::new([0usize; 12]));
         host[0] = vtable.as_ptr() as usize;
@@ -577,6 +632,7 @@ fn main() {
         // its own class pointer, so slot 1 should not matter - but the probe that worked handed
         // in the host twice, and matching that removes one difference from the next run.
         let host_addr = host.as_ptr() as usize;
+        let _ = HOST_ADDR.set(host_addr);
         let instance = create(host_addr, host_addr);
         trace(&format!("instance 0x{:x}", instance as usize));
 
