@@ -464,6 +464,26 @@ if (!appliedRounds.includes(ROUND21)) {
     "The host now has both halves of what a mixer track needs - a block the plugin can read and a block it can write - and it has shown a signal moving between them. What it has not done is move a signal between two different plugins, which is one process and two instances away and would be the first real chain: Soundgoodizer's output becoming Fruity Center's input, with each stage's level measured. That is the next step and it is small. Beyond the host, the queue is unchanged: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
 }
 
+const ROUND22 = "a signal crosses from one plugin into another";
+// ---------------------------------------------------------------- ROUND22
+if (!appliedRounds.includes(ROUND22)) {
+  appliedRounds.push(ROUND22);
+  // Two instances, one host, and a reading that belongs to neither plugin alone.
+  plan.status.languages.lines = { js: 27858, rust: 13203, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.3%", rust: "31.0%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1567605, rust: 532001, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42655;
+  plan.status.languages.movement =
+    "124 lines of Rust. Rust crossed thirty-one percent, and for the first time the reason is worth naming precisely: none of it is a second implementation of anything. It is a host learning to hold two plugins at once, which is the thing a DAW is and the thing this repository had never done.";
+  plan.status.asOf = "2026-12-01 (two plugins, one host, and a signal that crosses between them)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then a signal crossed from one plugin into another, and getting there cost two host bugs that had been invisible while only one plugin was ever loaded. The first: the host object was twelve words, sized to the seven wavetable pointers it fills, while TFruityPlugHost declares a class pointer, two ints, a window handle, ten wavetable slots, four temp-buffer pointers and thirty reserved ints - 0x100 bytes. A thirty-two byte host read by a plugin that walks its own temp buffers hands out whatever sits after it, and the second plugin's crash was a call to an address outside every loaded module. The host is forty words now, which is the declaration rather than the part this host happens to use. The second: the three messages sent before the first block (SetSampleRate, SetBlockSize, SetEnabled) were sent only to the first instance, so the second answered every render with silence - and silence from an effect that is enabled and silence from one that is not are the same reading. Both are fixed, and the second stage now reports its own numbers. One mistake was mine and not the host's: the chain first read Eff_Render from slot 6 because the process_param call one line above uses that offset, and slot 6 is a different method - calling it faulted inside the second library with the return address already overwritten, which is what a call into the wrong method looks like. Slot 7 is Eff_Render, the same slot the first plugin's renderer comes from. The judgement needs three readings and not two, because a second stage that does nothing produces the same answer as a chain that only ran the first. With a compressor in both positions on a 440 Hz tone: first stage alone 0.757451 peak and 0.533041 rms, second stage alone on the original tone 0.941750 and 0.492243, and the chain 0.939423 and 0.616391. The chain's rms is neither of the two, and it is higher than both - which is what a second compressor does to a signal that has already had its dynamics flattened, and is not something either stage produces on its own. Fruity Center was the second stage in an earlier run and the chain came back at 0.758590 against the first stage's 0.757451, near-identity because that plugin is near-identity at its defaults; the compressor pair is the reading that decides anything.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.nextStep =
+    "The host can now do what a mixer track does: hold two plugins, hand one's output to the other, and measure each stage separately. What it has no notion of is order - the chain is two instances named in a probe, not a graph - and there is no bus, so a third plugin or a second input has nowhere to go. That is the next shape, and it is a data structure rather than a measurement. Elsewhere the queue is unchanged and every item is a decision: the wasm target still has no byte-taking form for sf2, fxp or lm4, which is the last third of a goal that is otherwise done; the kpb envelope reads its key from a file; the wavetable catalogue has no Rust mirror; COMPILE is unstarted and its meaning is still unsettled; and FLP event 233 waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

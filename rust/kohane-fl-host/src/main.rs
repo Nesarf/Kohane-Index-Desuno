@@ -661,7 +661,7 @@ fn main() {
         // calls the host at +0x100 and +0x108, which are LockPlugin and UnlockPlugin, entries 32
         // and 33.  A two-entry table answers Dispatcher and then jumps past its end into nothing,
         // which is exactly the null call the vector handler caught.
-        const VTABLE_SLOTS: usize = 64;
+        const VTABLE_SLOTS: usize = 128;
         let vtable: &'static mut [usize; VTABLE_SLOTS] = Box::leak(Box::new([0usize; VTABLE_SLOTS]));
         for slot in vtable.iter_mut() {
             *slot = noop as *const () as usize;
@@ -683,7 +683,13 @@ fn main() {
         vtable[36] = get_in_buffer as *const () as usize;
         vtable[37] = get_out_buffer as *const () as usize;
 
-        let host: &'static mut [usize; 12] = Box::leak(Box::new([0usize; 12]));
+        // The size that matters is not how many entries the host has methods for, it is how many
+        // fields a plugin reads.  TFruityPlugHost carries a class pointer, two ints, a window handle,
+        // ten wavetable pointers, four temp-buffer pointers and thirty reserved ints, which comes to
+        // 0x100 bytes - and a host sized to the seven wavetables it fills is a host that hands out
+        // whatever happens to sit after it.  That was the second plugin's crash: a 12-word host, read
+        // past its end, produced a call to an address outside every loaded module.
+        let host: &'static mut [usize; 40] = Box::leak(Box::new([0usize; 40]));
         host[0] = vtable.as_ptr() as usize;
         // *(self+0xa8) is this host object, and ProcessParam copies the wavetable for shape N
         // straight out of *(host + 0x18 + N*8).  So entries 3 through 9 are the seven waveforms
@@ -847,6 +853,124 @@ fn main() {
                 trace(&format!(
                     "render chain: {passes} pass(es), last peak {peak:.6} rms {rms:.6}"
                 ));
+
+                // A second effect, so the signal crosses from one plugin into another rather than
+                // round in a circle inside one.  The two libraries share this host, which is exactly
+                // what FL does: one host object, many plugins, each with its own class table.
+                //
+                // The judgement needs three readings, not two.  A alone and the chain A into B can
+                // look the same if B is near-identity, so B is also run alone on the same tone - and
+                // then the chain reading has to sit between two readings that differ from each other,
+                // which no single gain stage can fake.
+                if let Ok(path) = std::env::var("PROBE_CHAIN_DLL") {
+                    if !path.is_empty() {
+                        for frame in 0..FRAMES {
+                            let phase = frame as f32 * 440.0 * 2.0 * std::f32::consts::PI / 48000.0;
+                            let value = phase.sin() * 0.5;
+                            src[frame * 2] = value;
+                            src[frame * 2 + 1] = value;
+                        }
+                        let module_b = LoadLibraryW(wide(&path).as_ptr());
+                        let proc_b = if module_b.is_null() {
+                            trace(&format!("chain: could not load {path}"));
+                            std::ptr::null_mut()
+                        } else {
+                            GetProcAddress(module_b, b"CreatePlugInstance\0".as_ptr())
+                        };
+                        if proc_b.is_null() {
+                            trace("chain: the second library has no CreatePlugInstance");
+                        } else {
+                            let create_b: CreateInstanceFn = std::mem::transmute(proc_b);
+                            let instance_b = create_b(host_addr, host_addr);
+                            trace(&format!("chain: second instance 0x{:x}", instance_b as usize));
+                            if !instance_b.is_null() {
+                                let vmt_b = *((instance_b as usize) as *const usize);
+                                trace(&format!("chain: vmt_b 0x{vmt_b:x}"));
+                                // Printed for the same reason the first plugin's table was printed: the
+                                // slot number that works for one class is a measurement, not a rule, and
+                                // the second class has to be read rather than assumed.
+                                for slot in 0..16usize {
+                                    let entry = *((vmt_b + slot * 8) as *const usize);
+                                    let base = module_b as usize;
+                                    let inside = entry >= base && entry < base + 0x900000;
+                                    trace(&format!(
+                                        "chain vmt_b[{slot}] 0x{entry:x}{}",
+                                        if inside { "" } else { " outside" }
+                                    ));
+                                }
+                                // The three messages this host sends before the first block have to
+                                // reach the second plugin too.  Without SetEnabled an effect answers
+                                // every render with silence that is indistinguishable from an effect
+                                // with nothing to say, which is what the first chain run produced:
+                                // both the second stage and the whole chain read exactly zero.
+                                let dispatch_b: extern "system" fn(*mut c_void, usize, usize, usize) -> usize =
+                                    std::mem::transmute(*((vmt_b + 8) as *const usize));
+                                for (id, value) in [
+                                    (4usize, 48000usize),
+                                    (3, FRAMES),
+                                    (11, 1),
+                                ] {
+                                    let answer = dispatch_b(instance_b as *mut c_void, id, 0, value);
+                                    trace(&format!(
+                                        "chain second: msg {id} value {value} -> {answer}"
+                                    ));
+                                }
+                                // Slot 7, the same slot the first plugin's Eff_Render comes from -
+                                // the first attempt used slot 6 here and called straight into a
+                                // different method, which faulted inside the second library rather
+                                // than anywhere in the host.
+                                let eff_render_b = *((vmt_b + 7 * 8) as *const usize);
+                                trace(&format!("chain: second Eff_Render 0x{eff_render_b:x}"));
+                                let render_b: extern "system" fn(*mut c_void, *mut f32, *mut f32, i32) =
+                                    std::mem::transmute(eff_render_b);
+                                let mid: &'static mut [f32] =
+                                    Box::leak(vec![0.0f32; FRAMES * 2].into_boxed_slice());
+                                // The switch exists to separate two explanations that look the same
+                                // from outside: a fault while the second plugin is being constructed
+                                // and driven, or a fault on the second render call into the first
+                                // plugin.  With the switch set and no fault, the construction is
+                                // clean and the render path is the suspect.
+                                if std::env::var_os("PROBE_CHAIN_SKIP_RENDER").is_some() {
+                                    trace("chain: render skipped on request");
+                                } else {
+                                trace("chain: stage one");
+                                let (a_peak, a_rms) =
+                                    render_once(render, instance as *mut c_void, src, mid, FRAMES);
+                                trace("chain: stage one done");
+                                trace("chain: stage two");
+                                let (b_peak, b_rms) = render_once(
+                                    render_b,
+                                    instance_b as *mut c_void,
+                                    mid,
+                                    dst,
+                                    FRAMES,
+                                );
+                                trace("chain: stage two done");
+                                trace("chain: second alone");
+                                let (solo_peak, solo_rms) = render_once(
+                                    render_b,
+                                    instance_b as *mut c_void,
+                                    src,
+                                    dst,
+                                    FRAMES,
+                                );
+                                trace("chain: second alone done");
+                                trace(&format!(
+                                    "chain first stage alone: peak {a_peak:.6} rms {a_rms:.6}"
+                                ));
+                                trace(&format!(
+                                    "chain second stage alone: peak {solo_peak:.6} rms {solo_rms:.6}"
+                                ));
+                                trace(&format!(
+                                    "chain through both: peak {b_peak:.6} rms {b_rms:.6}"
+                                ));
+                                }
+                                let freed_b = FreeLibrary(module_b);
+                                trace(&format!("chain: released the second library -> {freed_b}"));
+                            }
+                        }
+                    }
+                }
 
                 // The sweep below is about the control, so it gets the original tone back rather than
                 // whatever the chain ended on - otherwise a reading that moved could be the input
