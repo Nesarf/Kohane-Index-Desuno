@@ -9,6 +9,82 @@ use std::path::Path;
 use vst3_host::audio::SignalSource;
 use vst3_host::simple;
 
+/// Does this DLL export FL's private plugin entry?  Loading the module is the only honest test:
+/// the export table of a Delphi plugin is not something a filename or a header flag can tell us.
+#[cfg(windows)]
+fn exports_create_plug_instance(path: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> i32;
+    }
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let module = LoadLibraryW(wide.as_ptr());
+        if module.is_null() {
+            return false;
+        }
+        let found = !GetProcAddress(module, b"CreatePlugInstance\0".as_ptr()).is_null();
+        FreeLibrary(module);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn exports_create_plug_instance(_path: &str) -> bool {
+    false
+}
+
+/// Read a 32-bit float WAV and measure it here, in this process.  The number that matters is
+/// computed from the samples on disk rather than quoted by the host that wrote them.
+fn measure_wav(path: &str) -> Option<(f32, f64, usize, usize, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
+    let rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+    let bits = u16::from_le_bytes([bytes[34], bytes[35]]);
+    let format = u16::from_le_bytes([bytes[20], bytes[21]]);
+    if format != 3 || bits != 32 || channels == 0 {
+        return None;
+    }
+    let data = &bytes[44..];
+    let total = data.len() / 4;
+    let mut peak = 0.0f32;
+    let mut energy = 0.0f64;
+    for index in 0..total {
+        let sample = f32::from_le_bytes([
+            data[index * 4],
+            data[index * 4 + 1],
+            data[index * 4 + 2],
+            data[index * 4 + 3],
+        ]);
+        peak = peak.max(sample.abs());
+        energy += (sample as f64) * (sample as f64);
+    }
+    // Rising zero crossings on the left channel: the pitch, not the level.
+    let mut crossings = 0usize;
+    let mut previous = 0.0f32;
+    for frame in data.chunks_exact(4 * channels as usize) {
+        let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+        if previous <= 0.0 && left > 0.0 {
+            crossings += 1;
+        }
+        previous = left;
+    }
+    let rms = if total > 0 {
+        (energy / total as f64).sqrt()
+    } else {
+        0.0
+    };
+    // Frames, not samples: a crossing count over a duration is a frequency only if the
+    // denominator is time, and two channels double the sample count without doubling the time.
+    Some((peak, rms, crossings, total / channels as usize, rate))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let plugin_path = args
@@ -23,6 +99,54 @@ fn main() {
     if !Path::new(&plugin_path).exists() {
         println!("status  : missing on disk");
         std::process::exit(1);
+    }
+
+    // FL's own plugins are not VST3: they export exactly one entry, CreatePlugInstance, and take
+    // a private host object.  That host lives in its own binary because a fault in the plugin
+    // must not reach this process - the same isolation the VST3 path gets from its feature flag.
+    if plugin_path.to_lowercase().ends_with(".dll") && exports_create_plug_instance(&plugin_path) {
+        println!("format  : FL native (CreatePlugInstance)");
+        let host_exe = std::env::var("KID_FRUITYHOST").unwrap_or_else(|_| {
+            String::from(r"rust\fruityhost\target\release\fruityhost.exe")
+        });
+        let prog_path = std::env::var("KID_FL_PROGPATH")
+            .unwrap_or_else(|_| String::from(r"C:\Program Files\Image-Line"));
+        let log_path = std::env::temp_dir().join("kid-fruity-trace.log");
+        let status = std::process::Command::new(&host_exe)
+            .arg(&plugin_path)
+            .arg(&prog_path)
+            .arg(&log_path)
+            .env("PROBE_WAV", &out_path)
+            .env("PROBE_PARAMS", "6")
+            .status();
+        match status {
+            Ok(code) => println!("host    : {host_exe} exited {code}"),
+            Err(error) => {
+                println!("host    : could not run {host_exe} ({error})");
+                std::process::exit(3);
+            }
+        }
+        match measure_wav(&out_path) {
+            Some((peak, rms, crossings, frames, rate)) => {
+                println!(
+                    "render  : {out_path} ({frames} frames, {rate} Hz, peak {peak:.6}, rms {rms:.6})"
+                );
+                // The count is over the whole file, so dividing by its duration in seconds gives
+                // a frequency.  A caller can hold that against the pitch it asked for.
+                let seconds = frames as f64 / rate as f64;
+                let hz = if seconds > 0.0 {
+                    crossings as f64 / seconds
+                } else {
+                    0.0
+                };
+                println!("measure : {crossings} rising crossings over {seconds:.3}s ({hz:.1} Hz if a tone)");
+            }
+            None => {
+                println!("render  : no readable float WAV at {out_path}");
+                std::process::exit(4);
+            }
+        }
+        return;
     }
 
     match simple::get_plugin_info(&plugin_path) {

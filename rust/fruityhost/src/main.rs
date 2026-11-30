@@ -226,6 +226,7 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     }
 
     let out: &'static mut [f32] = Box::leak(vec![0.0f32; FRAMES * 2].into_boxed_slice());
+    let mut collected: Vec<f32> = Vec::with_capacity(FRAMES * 2 * BLOCKS);
     let mut peak = 0.0f32;
     let mut energy = 0.0f64;
     for block in 0..BLOCKS {
@@ -242,6 +243,7 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
             }
             previous = frame[0];
         }
+        collected.extend_from_slice(out);
         let mut block_peak = 0.0f32;
         for value in out.iter() {
             block_peak = block_peak.max(value.abs());
@@ -263,6 +265,12 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     release(instance, handle);
     kill(instance, handle);
     trace("voice released and killed");
+
+    // The render is a file when the caller asked for one: another process can then measure the
+    // samples instead of trusting these numbers, which is what makes it a reference.
+    if let Some(path) = std::env::var("PROBE_WAV").ok().filter(|text| !text.is_empty()) {
+        write_wav(&path, &collected, 48000);
+    }
 }
 /// first because an effect adds to its output buffer rather than replacing it, so a leftover
 /// reading from a previous call would be measured as if the plugin had written it.
@@ -312,6 +320,41 @@ extern "system" fn on_vectored(pointers: *mut c_void) -> i32 {
         }
     }
     0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Write an interleaved stereo buffer as a 32-bit IEEE-float WAV.  The point is that the file
+/// outlives this process: a caller in another process measures the samples rather than taking
+/// this host's word for what they contain.
+fn write_wav(path: &str, samples: &[f32], sample_rate: u32) {
+    use std::io::Write;
+    let channels = 2u16;
+    let bits = 32u16;
+    let block_align = channels * bits / 8;
+    let byte_rate = sample_rate * block_align as u32;
+    let data_bytes = (samples.len() * 4) as u32;
+    let mut out = Vec::with_capacity(44 + samples.len() * 4);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes()); // 3 = IEEE float
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for value in samples {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    match std::fs::File::create(path) {
+        Ok(mut file) => {
+            let _ = file.write_all(&out);
+            trace(&format!("wrote {path} ({} bytes)", out.len()));
+        }
+        Err(error) => trace(&format!("could not write {path}: {error}")),
+    }
 }
 
 fn wide(text: &str) -> Vec<u16> {
