@@ -512,6 +512,25 @@ if (!appliedRounds.includes(ROUND23)) {
     "The wasm goal is one measurement away from done: the kpb envelope's key arrives from a file, and moving it behind a byte parameter is the same shape of change as sf2's was - an entry point that stops asking for a path. That is the next narrow step. The FL host's open item is a data structure rather than a measurement now: it holds two plugins and hands one's output to the other, but it has no notion of order, no bus, and a third plugin has nowhere to go. Elsewhere the queue is unchanged: the wavetable catalogue has no Rust mirror, COMPILE is unstarted and its meaning is still unsettled, and FLP event 233 waits on a control sample.";
 }
 
+const ROUND24 = "the language split is two implementations, not one";
+// ---------------------------------------------------------------- ROUND24
+if (!appliedRounds.includes(ROUND24)) {
+  appliedRounds.push(ROUND24);
+  // A measurement of where the JS actually lives, and a correction to a sentence in the plan that had
+  // been reading as if the migration were finished.
+  plan.status.asOf = "2026-12-01 (the language split measured by area: JS is two live implementations plus the judges, not one shell)";
+  const langGoal = plan.goals.find((g) => g.id === "lang-plan");
+  if (langGoal) {
+    langGoal.notes =
+      "Rust carries the engine, decoders, DSP and judges (one binary, MCP and CLI entries, same-source WASM); the C# WinUI workstation stays on the HTTP bridge. Migration is stage-by-stage, never big-bang: decoder kernel first, then the tool surface, then the shell. research/ probes stay JS and are not migrated. **As of this round the sentence that read 'JS keeps only the DSH plugin thin shell' was not true and is corrected here rather than left standing.** Measured by area: kohane-index-desuno/lib is 9,714 lines, which is the implementation of all 17 tools plus core.mjs; kohane-index-desuno/deps is 7,025 lines, which is the JS decoder family; tools/selfcheck.mjs is 6,409 lines, which is a judge and belongs in JS by the plan. Against that, rust/decoders is 11,610 lines. So the decoders exist twice - once in Rust and once in JS - and only ten ops have an exec dispatch, which is why the JS copy has not been retired. The bridge is a route that works (see thin-shell); retiring the JS originals is a separate step that has not been taken, and until it is, the split measures the size of two implementations rather than the progress of a migration. The one honest way to read the GitHub bar is this: Rust went from nothing to roughly a quarter of the repository, and everything still in JS is either the judge, a probe, or a second copy of something Rust already does.";
+  }
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the language split was measured by area rather than quoted as one number, and the exercise corrected a sentence in the plan. The GitHub bar reads 71.7% JavaScript against 24.3% Rust, which is a byte count over the tracked tree; this repository's own ruler counts lines and added the same files, so the two disagree in the way the two units always do - by bytes the JS share is 68.5% before the vendored Unity library is excluded. Neither number says a migration is incomplete by itself. What says it is the breakdown: kohane-index-desuno/lib is 9,714 JS lines and is the implementation of all seventeen tools, kohane-index-desuno/deps is 7,025 JS lines and is the decoder family, tools/selfcheck.mjs is 6,409 JS lines and is the judge that belongs there by design, and rust/decoders is 11,610 Rust lines. So the decoders exist twice, and the JS copy has not retired because only ten ops have an exec dispatch. The goal's note had been reading 'JS keeps only the DSH plugin thin shell as a process bridge', which was a description of where the plan intends to arrive and not of where the tree is. It now says both things and names the step that has not been taken. This is the second time this repository has found a status line describing an intention as if it were a measurement - the first was the update-plan guard that never guarded anything - and the remedy is the same both times: measure the thing, then write what was measured.";
+  plan.status.nextStep =
+    "The next migration step is now named precisely rather than gestured at: pick the ops whose JS implementation is most duplicated by the Rust one and retire that JS, one op at a time, with the bridge switched on for it and the selfcheck comparing the two answers before the JS copy is deleted. That is a measured programme and it starts with a list, which is what the registry already holds. The FL host's open item is still a data structure: two plugins and a chain, with no order and no bus. The wasm goal is one key away from done, and COMPILE and FLP event 233 are unchanged.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
