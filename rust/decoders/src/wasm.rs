@@ -146,6 +146,57 @@ fn kbs_answer(buf: &[u8]) -> String {
     }
 }
 
+/// The three containers that used to open a path and nothing else.  Each parses from a slice already;
+/// what they lacked was an entry point that says so, which is why a page could reach a .kba and a .kbs
+/// but not a SoundFont, an .fxp or an LM4 kit.  The wrapper only adds the `ok` envelope, so a caller
+/// can tell "parsed" from "refused" without inspecting the document.
+fn sf2_answer(buf: &[u8]) -> String {
+    match crate::parsers::sf2::parse_sf2(buf) {
+        Ok(doc) => Json::obj(vec![("ok", Json::Bool(true)), ("soundfont", doc.to_json())]).render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
+fn fxp_answer(buf: &[u8]) -> String {
+    match crate::parsers::fxp::parse_fpch(buf) {
+        Ok(doc) => Json::obj(vec![("ok", Json::Bool(true)), ("preset", doc.to_json())]).render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
+fn lm4_answer(buf: &[u8]) -> String {
+    // The LM4 kit is a text document rather than a binary container, so the bytes have to be UTF-8
+    // before the parser sees them.  A file that is not is refused by name rather than lossily
+    // converted: replacing invalid sequences would change the document the answer is supposed to
+    // describe, and the caller would have no way to tell.
+    let text = match std::str::from_utf8(buf) {
+        Ok(text) => text,
+        Err(error) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("note", Json::str(format!("not UTF-8: {error}"))),
+            ])
+            .render()
+        }
+    };
+    match crate::parsers::lm4::parse_lm4_kit(text) {
+        Ok(doc) => Json::obj(vec![("ok", Json::Bool(true)), ("kit", doc.to_json())]).render(),
+        Err(note) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("note", Json::str(note)),
+        ])
+        .render(),
+    }
+}
+
 /// The wave envelope of a WAV or AIFF stream the caller holds in memory.
 #[no_mangle]
 pub extern "C" fn kid_peaks(ptr: *const u8, len: usize, buckets: usize, out: *mut u8, cap: usize) -> usize {
@@ -171,6 +222,37 @@ pub extern "C" fn kid_kba_stats(ptr: *const u8, len: usize, out: *mut u8, cap: u
 pub extern "C" fn kid_read_kbs(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
     let text = match input(ptr, len) {
         Some(slice) => kbs_answer(slice),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
+}
+
+/// A SoundFont as JSON, from bytes.  The parser never needed a path - only its entry point asked for
+/// one, which was the whole of what kept a page away from the format.
+#[no_mangle]
+pub extern "C" fn kid_read_sf2(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => sf2_answer(slice),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
+}
+
+/// An .fxp preset as JSON, from bytes.
+#[no_mangle]
+pub extern "C" fn kid_read_fxp(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => fxp_answer(slice),
+        None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
+    };
+    write_out(&text, out, cap)
+}
+
+/// An LM4 kit as JSON, from its text.
+#[no_mangle]
+pub extern "C" fn kid_read_lm4(ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> usize {
+    let text = match input(ptr, len) {
+        Some(slice) => lm4_answer(slice),
         None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
     };
     write_out(&text, out, cap)

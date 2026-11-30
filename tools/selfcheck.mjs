@@ -1925,7 +1925,8 @@ section("wasm module");
     const names = WebAssembly.Module.exports(mod).map((x) => x.name);
     const e = new WebAssembly.Instance(mod, {}).exports;
     ok("the wasm module loads and exports the byte-in surface",
-      ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs"].every((n) => names.includes(n)) && names.includes("memory"),
+      ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs",
+        "kid_read_sf2", "kid_read_fxp", "kid_read_lm4"].every((n) => names.includes(n)) && names.includes("memory"),
       JSON.stringify({ names, bytes: fs.statSync(wasmFile).size }));
     ok("the module reports the ABI it was built for",
       e.kid_abi() === 2, JSON.stringify({ abi: e.kid_abi() }));
@@ -2024,6 +2025,52 @@ section("wasm module");
     ok("a stream the module cannot decode comes back as a refusal, not a trap",
       !!parsedBad && parsedBad.ok === false && typeof parsedBad.note === "string" && parsedBad.note.length > 0,
       JSON.stringify({ note: parsedBad && parsedBad.note }));
+
+    // The three containers that used to open a path and nothing else. The LM4 kit is the one whose
+    // document is text, so a kit can be written right here and parsed on both sides - which is the
+    // only comparison that says the module does the work rather than forwarding it somewhere.
+    const lm4Text = Buffer.from([
+      "vst samples,",
+      "Wasm Kit",
+      "C:\\kits",
+      "KID",
+      "0, 0, 0, 36, Kick, kick.wav, 0, 127, 0, 0, 0, 0, 0, 0",
+      "1, 0, 0, 38, Snare, snare.wav, 1, 126, 0, 0, 0, 0, 0, 0",
+      "-1",
+      "",
+    ].join("\r\n"), "utf8");
+    const wasmKit = callJson("kid_read_lm4", lm4Text);
+    let parsedKit = null;
+    try { parsedKit = wasmKit.text ? JSON.parse(wasmKit.text) : null; } catch { parsedKit = null; }
+    const lm4Js = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "lm4.mjs")).href);
+    const jsKit = lm4Js.parseLm4Kit(lm4Text.toString("utf8"));
+    ok("an LM4 kit parses inside the module and agrees with the reader's own answer",
+      !!parsedKit && parsedKit.ok === true && !!parsedKit.kit &&
+      parsedKit.kit.format === "lm4-drumkit" &&
+      parsedKit.kit.name === jsKit.name &&
+      parsedKit.kit.pads.length === jsKit.pads.length &&
+      parsedKit.kit.pads[0].sample === jsKit.pads[0].sample &&
+      parsedKit.kit.pads[1].midi === jsKit.pads[1].midi,
+      JSON.stringify({ wasm: parsedKit && parsedKit.kit ? parsedKit.kit.pads.length : null, js: jsKit.pads.length }));
+
+    // The other two are binary, and the honest byte-surface claim is the one that can be made without
+    // counterfeiting a container: a stream that is not one comes back as a refusal that names what
+    // was wrong, through the same channel, rather than trapping in a runtime that cannot catch it.
+    //
+    // The SoundFont probe had to stop looking like one. The first version began with RIFF and carried
+    // sfbk at offset 8, which passed the marker check and produced a parsed-but-empty font - a true
+    // answer to a question nobody asked. Bytes that are plainly not a container ask the question.
+    for (const [name, bytes, label] of [
+      ["kid_read_sf2", Buffer.from("this is not a SoundFont and never claimed to be one", "utf8"), "SoundFont"],
+      ["kid_read_fxp", Buffer.from("not an FPCh preset, just some bytes pretending to be one", "utf8"), "fxp preset"],
+    ]) {
+      const answer = callJson(name, bytes);
+      let parsed = null;
+      try { parsed = answer.text ? JSON.parse(answer.text) : null; } catch { parsed = null; }
+      ok(`a ${label} the module cannot open comes back as a refusal, not a trap`,
+        !!parsed && parsed.ok === false && typeof parsed.note === "string" && parsed.note.length > 0,
+        JSON.stringify({ export: name, note: parsed && parsed.note }));
+    }
   } else {
     ok("the wasm module is present (skipped: nothing built for wasm32-unknown-unknown)", true, "skipped");
   }

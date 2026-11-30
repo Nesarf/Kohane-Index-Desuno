@@ -484,6 +484,34 @@ if (!appliedRounds.includes(ROUND22)) {
     "The host can now do what a mixer track does: hold two plugins, hand one's output to the other, and measure each stage separately. What it has no notion of is order - the chain is two instances named in a probe, not a graph - and there is no bus, so a third plugin or a second input has nowhere to go. That is the next shape, and it is a data structure rather than a measurement. Elsewhere the queue is unchanged and every item is a decision: the wasm target still has no byte-taking form for sf2, fxp or lm4, which is the last third of a goal that is otherwise done; the kpb envelope reads its key from a file; the wavetable catalogue has no Rust mirror; COMPILE is unstarted and its meaning is still unsettled; and FLP event 233 waits on a control sample.";
 }
 
+const ROUND23 = "a page can reach every decoder the crate has";
+// ---------------------------------------------------------------- ROUND23
+if (!appliedRounds.includes(ROUND23)) {
+  appliedRounds.push(ROUND23);
+  plan.status.languages.lines = { js: 27925, rust: 13296, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.2%", rust: "31.1%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1574672, rust: 535979, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42815;
+  plan.status.languages.movement =
+    "93 lines of Rust and 67 of JS, and the split between them is the round: the Rust is three entry points and one function moved behind a byte boundary, the JS is the judges that say the move is real.";
+  plan.status.asOf = "2026-12-01 (the wasm surface reaches sf2, fxp and lm4, and what is left of that goal is one key)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the wasm surface reached the last three decoders, which closes the first of the two reasons that goal was still open. Nothing needed re-implementing, and that is the whole finding: sf2, fxp and lm4 each parsed from a slice already - what they lacked was an entry point that says so. sf2 was the one with real work in it, and the work was a move rather than a rewrite: read_sf2 opened the file and then parsed it in the same function, so the body was extracted into parse_sf2(buf) and read_sf2 became the filesystem wrapper around it. The other two already had a byte-shaped core (parse_fpch over a slice, parse_lm4_kit over text) and only wanted the wrapper that adds the ok envelope - which exists so a caller can tell parsed from refused without inspecting the document. The LM4 kit is the one of the three whose container is text, so the judge can write a kit inside the test and compare the module's answer against the JS reader's over the same bytes: two pads, one name, the same sample on the first and the same midi note on the second. The other two are binary, and the claim made about them is the honest one that can be made without counterfeiting a container - a stream that is not one comes back as a refusal naming what was wrong, through the same channel, rather than trapping in a runtime that cannot catch it. That judge was wrong on its first run in a way worth keeping: the probe bytes began with RIFF and carried sfbk at offset 8, which passed the marker check and produced a parsed-but-empty font, so the module answered true to a question nobody asked. Bytes that plainly are not a container ask the right one. The module is now 182,112 bytes with eleven exports at ABI 2, and what that goal is still open for is one thing rather than three: the kpb envelope reads its key from .library.key, which is the only place in the crate that still assumes a filesystem.";
+  const wasmGoal = plan.goals.find((g) => g.id === "wasm");
+  if (wasmGoal) {
+    // The goal's own note is what library_project op=plan shows, so it is what has to stop claiming
+    // that three decoders are unreachable. Written from the measurement, not from the plan's hopes.
+    const kept = wasmGoal.notes.split("Still open for two reasons:")[0];
+    wasmGoal.notes =
+      kept +
+      "As of the last round that surface is ten byte-taking decoders rather than seven: sf2, fxp and lm4 joined it, and none of them needed a second implementation - sf2's parse_sf2 was a move of the body out of read_sf2, and parse_fpch and parse_lm4_kit already took a slice and a text. The module is 182,112 bytes at ABI 2. The judge that holds this is two-sided on purpose: an LM4 kit is written inside the test as text and parsed by both sides over the same bytes, so the module is shown to do the work rather than forwarding it, while sf2 and fxp are shown through refusals that name the container - the only claim about a binary format that can be made without counterfeiting one. Still open for one reason now: the kpb envelope reads its key from .library.key, which is the only place in the crate that assumes a filesystem. The key would have to arrive as bytes like everything else.";
+  }
+  plan.status.judges.selfcheck = "695 assertions, 0 failing";
+  plan.status.nextStep =
+    "The wasm goal is one measurement away from done: the kpb envelope's key arrives from a file, and moving it behind a byte parameter is the same shape of change as sf2's was - an entry point that stops asking for a path. That is the next narrow step. The FL host's open item is a data structure rather than a measurement now: it holds two plugins and hands one's output to the other, but it has no notion of order, no bus, and a third plugin has nowhere to go. Elsewhere the queue is unchanged: the wavetable catalogue has no Rust mirror, COMPILE is unstarted and its meaning is still unsettled, and FLP event 233 waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

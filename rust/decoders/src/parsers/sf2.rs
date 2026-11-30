@@ -118,9 +118,13 @@ fn walk_list<F: FnMut(&str, usize, usize)>(buf: &[u8], from: usize, to: usize, m
     }
 }
 
-pub fn read_sf2(file: &str) -> Result<Sf2, String> {
-    let buf = fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-    if buf.len() < 12 || fourcc(&buf, 0) != "RIFF" || fourcc(&buf, 8) != "sfbk" {
+/// The parser proper, over bytes.  `read_sf2` was the only entry point, which is why a page could not
+/// reach a SoundFont at all: opening a path is the one thing a browser has no way to do.  The body
+/// below was already written against a slice and never touched the filesystem, so this is a move
+/// rather than a rewrite - `read_sf2` becomes the filesystem wrapper and the parsing stays where it
+/// was, which is what keeps the CLI and the module on one implementation instead of two.
+pub fn parse_sf2(buf: &[u8]) -> Result<Sf2, String> {
+    if buf.len() < 12 || fourcc(buf, 0) != "RIFF" || fourcc(buf, 8) != "sfbk" {
         return Err("not a SoundFont (no RIFF/sfbk marker)".into());
     }
     let mut out = Sf2 {
@@ -248,4 +252,11 @@ pub fn read_sf2(file: &str) -> Result<Sf2, String> {
         at = end + (size % 2);
     }
     Ok(out)
+}
+
+/// The filesystem entry point: read, then parse.  Kept so the CLI and the registry go on naming a
+/// path, while the bytes they end up holding are the ones `parse_sf2` sees.
+pub fn read_sf2(file: &str) -> Result<Sf2, String> {
+    let buf = fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    parse_sf2(&buf)
 }
