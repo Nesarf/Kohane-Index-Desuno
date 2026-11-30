@@ -374,7 +374,7 @@ fn wide(text: &str) -> Vec<u16> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
-        eprintln!("usage: fruityhost <plugin.dll> <prog-path> <trace.log>");
+        eprintln!("usage: kohane-fl-host <plugin.dll> <prog-path> <trace.log>");
         std::process::exit(2);
     }
     let (plugin, prog, trace_file) = (&args[1], &args[2], &args[3]);

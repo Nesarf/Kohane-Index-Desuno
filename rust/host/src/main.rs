@@ -106,8 +106,8 @@ fn main() {
     // must not reach this process - the same isolation the VST3 path gets from its feature flag.
     if plugin_path.to_lowercase().ends_with(".dll") && exports_create_plug_instance(&plugin_path) {
         println!("format  : FL native (CreatePlugInstance)");
-        let host_exe = std::env::var("KID_FRUITYHOST").unwrap_or_else(|_| {
-            String::from(r"rust\fruityhost\target\release\fruityhost.exe")
+        let host_exe = std::env::var("KID_FL_HOST").unwrap_or_else(|_| {
+            String::from(r"rust\kohane-fl-host\target\release\kohane-fl-host.exe")
         });
         let prog_path = std::env::var("KID_FL_PROGPATH")
             .unwrap_or_else(|_| String::from(r"C:\Program Files\Image-Line"));

@@ -43,6 +43,7 @@ class BitReader {
  */
 export const capabilities = {
   id: "flac",
+  kohaneName: "Kohane Bassline Stream Reader (FLAC)",
   container: "flac",
   read: { level: "metadata", detail: "stream marker, metadata blocks, STREAMINFO, Vorbis comments, first frame header" },
   decode: { level: "none", detail: "subframe decoding (constant/verbatim/fixed/LPC, Rice coding, channel decorrelation) is not implemented" },

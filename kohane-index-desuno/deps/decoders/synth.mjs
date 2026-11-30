@@ -30,7 +30,7 @@
 // the sine does not, which is why the sine oscillator is judged within a tolerance of its own.
 export const capabilities = {
   id: "synth",
-  kohaneName: "Kohane Bassline Keygen Synth",
+  kohaneName: "Kohane Bassline Voice",
   container: "none",
   read: { level: "none", detail: "this module generates; scores are plain note-event data" },
   decode: { level: "none", detail: "not applicable" },

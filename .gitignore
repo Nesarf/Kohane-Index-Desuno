@@ -73,5 +73,5 @@ kohane!!!/
 # Every crate's build tree, not only the decoder's: a target directory is generated from the
 # source beside it and a fresh checkout rebuilds it.
 rust/host/target/
-rust/fruityhost/target/
-rust/fruityhost/.trace.log
+rust/kohane-fl-host/target/
+rust/kohane-fl-host/.trace.log

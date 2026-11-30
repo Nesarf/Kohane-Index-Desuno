@@ -40,6 +40,7 @@ function readBoxes(buf, from, to, visit) {
 
 export const capabilities = {
   id: "isobmff",
+  kohaneName: "Kohane Bassline Movie Reader (ISOBMFF)",
   container: "mp4/mov/m4a/3gp/heic (ISO base media)",
   read: { level: "metadata", detail: "box walk through moov/trak/mdia/minf/stbl, mvhd and mdhd timing (version 0 and 1), tkhd pixel size, hdlr handler type, stsd codec fourcc plus audio rate and channels" },
   decode: { level: "none", detail: "elementary streams are not decoded: this reads what the file says about its tracks" },

@@ -147,7 +147,7 @@ if (!appliedRounds.includes(ROUND6)) {
   goal.title =
     "KID runs as a DAW: one of FL's own plugins now loads into a host KID writes, and compile plus decompile wait behind it";
 
-  for (const t of ["rust/fruityhost/Cargo.toml", "rust/fruityhost/src/main.rs"]) {
+  for (const t of ["rust/kohane-fl-host/Cargo.toml", "rust/kohane-fl-host/src/main.rs", "rust/kohane-fl-host/src/waves.rs"]) {
     if (!goal.touches.includes(t)) goal.touches.push(t);
   }
 

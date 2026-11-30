@@ -955,7 +955,7 @@ export function readTable(buf, { frameSize = FRAME_SIZE } = {}) {
 
 export const capabilities = {
   id: "wavetable",
-  kohaneName: "Kohane Bassline Wavetable Set",
+  kohaneName: "Kohane Bassline Wavetable Library",
   container: "wav",
   read: { level: "full", detail: "a wavetable read back as frames of single cycles, with the frame size inferred from the header and non-multiples refused" },
   decode: { level: "full", detail: "a two-tier catalogue of 373 waveforms - 48 base shapes across nine families (a saw's turning point, a square's high fraction, a triangle's apex, a sine's second harmonic, a pulse's width, a drawbar setting, a formant band centre, a metallic partial spread, an odd-harmonic tilt) and 325 derivations of those through eight operators (soft clip, fold, half wave, phase difference, phase pair average, one-pole slew, quantise, rectify) - plus nine scan tables that lay a family's variants out as successive frames so the morph position walks that family's own axis rather than jumping between unrelated shapes, plus nine older named recipes; each is rendered additively at 512 down to 4 harmonics across eight layers so a player can pick a layer that does not alias, and each catalogue row carries the measurements it is expected to yield" },

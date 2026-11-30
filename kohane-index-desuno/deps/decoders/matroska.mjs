@@ -82,6 +82,7 @@ function text(buf, at, length) {
  */
 export const capabilities = {
   id: "matroska",
+  kohaneName: "Kohane Bassline Movie Reader (Matroska)",
   container: "matroska/webm",
   read: { level: "metadata", detail: "EBML walk (recursive through master elements), Info (duration, timecode scale, muxing app, title), Tracks (number, type, codec id, video size, audio rate/channels/bit depth)" },
   decode: { level: "none", detail: "elementary streams are not decoded: this reads the container's own description of its tracks" },
