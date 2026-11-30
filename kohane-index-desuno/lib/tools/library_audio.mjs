@@ -697,11 +697,17 @@ export const library_audio =   {
           }
         }
         if (!args.path) return { ok: false, op, note: "ztdw needs the --path config to report the directory, or --path config + --source merge + --index/--sample to extract" };
-        try {
-          return Object.assign({ ok: true, op, path: args.path }, readZtdwConfig(String(args.path)));
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // The report half retires; the extraction that writes a staged WAV stays. dispatch_ztdw takes
+        // path and source already and answers handled:false when --out is present, because staging the
+        // samples as WAV needs the JS writer - so the split here is the dispatch's own line, not one
+        // invented for this file.
+        if (!args.path) return { ok: false, op, note: "ztdw needs the --path config to report the directory, or --path config --source merge for a region" };
+        return {
+          ok: false,
+          op,
+          note: `the ztdw directory report is answered by the rust core, and no binary was found to run it. ` +
+            `Build it with cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "lmkit") {

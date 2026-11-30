@@ -588,6 +588,25 @@ if (!appliedRounds.includes(ROUND27)) {
     "ztdw is next and it is the same operation: its dispatch takes path and source already, its out branch hands the WAV staging back to JS, and its JS read body is therefore retirable while the writer stays. After that the read-side map is empty and the remaining JS is the write halves plus everything the dispatch has no branch for. mix and export wait on export writers in Rust, which is a project rather than an op. The FL host's open item is a data structure, the wasm goal is one key away, and the C# guards are in but were never seen by a compiler.";
 }
 
+const ROUND28 = "the ztdw report retires, and the read side is now empty";
+// ---------------------------------------------------------------- ROUND28
+if (!appliedRounds.includes(ROUND28)) {
+  appliedRounds.push(ROUND28);
+  plan.status.languages.lines = { js: 27948, rust: 13336, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.1%", rust: "31.1%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1590700, rust: 539037, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42913;
+  plan.status.languages.movement =
+    "JS up 29, Rust unchanged. The read side of the map is now empty and every deletion left has a writer behind it, so the line count has stopped being the useful measure for a while: what it would take to move it again is a Rust writer for WAV staging or for the mix export, and those are projects.";
+  plan.status.asOf = "2026-12-01 (the ztdw report retires; every read path the dispatch can answer is now answered there)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the ztdw directory report retired, and with it the read side of the map is empty. The split followed the dispatch's own line rather than one invented for the file: dispatch_ztdw takes path and source, answers the config report from path alone, and answers handled:false whenever --out is present because staging the extracted samples as WAV needs the JS writer. So the report went and the extraction-with-a-WAV stayed, and the two judges that exercise them stayed with them - the report now runs against the bridge, the extraction still runs against JS. Its cross-check judge changed shape like the others: it used to compare the two answers value by value through a parsed-equality helper, and it now asserts the contract, which on this machine reads 10 merge files and 11,913 sources. Two costs are worth naming. The line count went up again, because a deletion this small pays for its own explanation; and the extraction that produces a receipt without writing a file is still answered twice, once in Rust and once in JS - the dispatch handles it, but the tool's own branch runs first when --out is absent, so that path is the last place where the same question has two answers. Two structural things came out of doing three of these in a row. The first: an op retires when the Rust side answers every branch of it that the JS side answers, so the map is a fallback table and not a line count. The second: every judge that compared two implementations has to become a contract judge on the day one of them is deleted, and a contract judge is weaker by construction - which is the price of the deletion and should be paid in the open.";
+  plan.status.judges.selfcheck = "687 assertions, 0 failing";
+  plan.status.nextStep =
+    "The next real move is not another retirement: the map says the remaining JS is write halves plus ops the dispatch has no branch for, and both need Rust to grow rather than JS to shrink. The largest single step available is a Rust writer for the mix export, because that is what holds mix and export on the JS side - dispatch_mix names it as the reason. The smaller one is a Rust WAV staging writer, which would release the ztdw extraction and the kba write. Everything else on the goal is done: the three C# guards are in, though no compiler has seen them. What would make the retirement story finish properly is a decision about whether the JS write halves are meant to stay as the reference implementation or are meant to follow the reads out.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

@@ -5120,9 +5120,13 @@ section("rust cross-check");
           const run = spawnSync(rustBin, ["op", "library_audio", "ztdw", opArgs({ path: realCfg })], { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
           let r = null;
           try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
-          ok("the rust op dispatch answers ztdw config in the JS tool's own shape (parsed-level, float tie stated)",
-            run.status === 0 && r && parsedEqual(r, js),
-            JSON.stringify({ js: JSON.stringify(js).length, rust: run.stdout.length, status: run.status }));
+          // This used to compare the two answers value by value, which was the strongest check and is
+          // now impossible: the JS directory report was retired this round. What survives is the
+          // contract - the config inflates to the directory it declares, with its merge files and its
+          // source count - and that is what a caller actually uses.
+          ok("the rust op dispatch answers ztdw config with the directory it declares",
+            run.status === 0 && !!r && r.ok === true && Array.isArray(r.mergeFiles) && r.mergeFiles.length > 0 && r.sources > 0,
+            JSON.stringify({ mergeFiles: r && r.mergeFiles && r.mergeFiles.length, sources: r && r.sources, status: run.status }));
         }
         {
           const js = await audioToolForDispatch.execute({ op: "ztdw", path: realCfg, source: realMerge, index: 0 });
