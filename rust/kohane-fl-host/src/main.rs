@@ -26,6 +26,7 @@
 
 use std::ffi::c_void;
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 type Hmodule = *mut c_void;
@@ -54,6 +55,11 @@ static PROG_PATH_WIDE: OnceLock<Vec<u16>> = OnceLock::new();
 /// The host object's address, so a message handler can hand it back.  One message needs exactly that:
 /// see the 71 arm in `answer`.
 static HOST_ADDR: OnceLock<usize> = OnceLock::new();
+/// The block being rendered right now, so entries 36 and 37 can answer with it.  One block at a time
+/// is the whole model: this host renders serially, so there is never a second one to confuse it with.
+static CURRENT_IN: AtomicUsize = AtomicUsize::new(0);
+static CURRENT_OUT: AtomicUsize = AtomicUsize::new(0);
+static INPUT_FILLED: AtomicUsize = AtomicUsize::new(0);
 
 /// Append one line to the trace.  A file, not a buffer: the run worth reading is the one that
 /// ends the process, and a buffer dies with it.
@@ -220,6 +226,44 @@ extern "system" fn host_slot6(
 
 extern "system" fn noop() -> usize {
     0
+}
+
+/// Entries 36 and 37: where the plugin's input and output are.
+///
+/// TIOBuffer is `{ void *Buffer; DWORD Flags; }`, sixteen bytes once the padding is counted, and the
+/// host writes into the caller's struct rather than returning a pointer - the return value is not the
+/// interface.  Flags carries IO_Filled (1) on an input that holds signal, and IO_Lock/IO_Unlock (0 and
+/// 1) around an output the plugin is about to add to.  This host is serial and holds no lock at all, so
+/// the flag reports what is true here rather than pretending to synchronise: an input is filled when a
+/// previous stage wrote one, and an output is always unlocked because nothing else can be writing.
+///
+/// Neither plugin measured so far asks these - an effect takes its buffers as Eff_Render arguments and
+/// 3x Osc asks GetMixBuffer - so the honest statement is that this is the layer for the next plugin
+/// rather than a fix for the current two.  The trace says which, every block.
+unsafe fn write_io_buffer(iobuf: usize, buffer: usize, flags: u32) {
+    if iobuf == 0 {
+        return;
+    }
+    *((iobuf) as *mut usize) = buffer;
+    *((iobuf + 8) as *mut u32) = flags;
+}
+
+extern "system" fn get_in_buffer(_host: usize, _tag: usize, index: usize, iobuf: usize) -> usize {
+    let buffer = CURRENT_IN.load(Ordering::Relaxed);
+    let filled = INPUT_FILLED.load(Ordering::Relaxed) as u32;
+    trace(&format!(
+        "host get_in_buffer index {index} -> 0x{buffer:x} flags {filled}"
+    ));
+    unsafe { write_io_buffer(iobuf, buffer, filled) };
+    buffer
+}
+
+extern "system" fn get_out_buffer(_host: usize, _tag: usize, index: usize, iobuf: usize) -> usize {
+    let buffer = CURRENT_OUT.load(Ordering::Relaxed);
+    trace(&format!("host get_out_buffer index {index} -> 0x{buffer:x}"));
+    // IO_Lock is 0, so an output that is about to be written carries no flag at all.
+    unsafe { write_io_buffer(iobuf, buffer, 0) };
+    buffer
 }
 
 /// A voice-based generator.  Notes arrive as voices and each voice renders its own block, which
@@ -487,7 +531,16 @@ unsafe fn render_once(
     for value in dst.iter_mut() {
         *value = 0.0;
     }
+    // Published before the call and cleared after it, so a plugin that asks entries 36 and 37 during
+    // its own render gets this block and nothing else.  Cleared rather than left standing: a stale
+    // pointer that outlives the block is how a host hands out memory it no longer owns.
+    CURRENT_IN.store(src.as_ptr() as usize, Ordering::Relaxed);
+    CURRENT_OUT.store(dst.as_mut_ptr() as usize, Ordering::Relaxed);
+    INPUT_FILLED.store(1, Ordering::Relaxed);
     render(instance, src.as_ptr() as *mut f32, dst.as_mut_ptr(), frames as i32);
+    CURRENT_IN.store(0, Ordering::Relaxed);
+    CURRENT_OUT.store(0, Ordering::Relaxed);
+    INPUT_FILLED.store(0, Ordering::Relaxed);
     let mut peak = 0.0f32;
     let mut energy = 0.0f64;
     for value in dst.iter() {
@@ -623,6 +676,12 @@ fn main() {
         // 6 = the entry Soundgoodizer reaches during construction.  Filled with a real function rather
         // than the no-op so the trace says whether the call arrives at all.
         vtable[6] = host_slot6 as *const () as usize;
+        // 36 and 37 are GetInBuffer and GetOutBuffer, counted off the SDK's declaration order and
+        // pinned by the same two neighbours that fixed 31: LockPlugin and UnlockPlugin answer at
+        // entries 32 and 33, which comes out one short of GetInBuffer if a single earlier entry is
+        // dropped.  They answer with the block being rendered.
+        vtable[36] = get_in_buffer as *const () as usize;
+        vtable[37] = get_out_buffer as *const () as usize;
 
         let host: &'static mut [usize; 12] = Box::leak(Box::new([0usize; 12]));
         host[0] = vtable.as_ptr() as usize;
@@ -765,11 +824,39 @@ fn main() {
                     std::mem::transmute(*((vmt + 6 * 8) as *const usize));
 
                 trace(&format!("eff_render 0x{eff_render:x} frames {FRAMES}"));
-                let (peak, rms) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
-                let (_, base) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
+                // A chain, not a repeat.  Feeding the same input twice only says the plugin is
+                // deterministic; copying each output back into the input says the signal a stage
+                // produced is the signal the next stage consumes, which is the whole of what a mixer
+                // track is and the thing this host had no way to show before.  A compressor run this
+                // way has to move: each pass sees a level closer to its own target.
+                let passes: usize = std::env::var("PROBE_PASSES")
+                    .ok()
+                    .and_then(|text| text.parse().ok())
+                    .unwrap_or(3usize)
+                    .max(1);
+                let mut last = (0.0f32, 0.0f32);
+                for pass in 0..passes {
+                    let (peak, rms) = render_once(render, instance as *mut c_void, src, dst, FRAMES);
+                    trace(&format!("  pass {pass}: peak {peak:.6} rms {rms:.6}"));
+                    last = (peak, rms);
+                    if pass + 1 < passes {
+                        src.copy_from_slice(dst);
+                    }
+                }
+                let (peak, rms) = last;
                 trace(&format!(
-                    "render default: peak {peak:.6} rms {rms:.6} (repeat rms {base:.6})"
+                    "render chain: {passes} pass(es), last peak {peak:.6} rms {rms:.6}"
                 ));
+
+                // The sweep below is about the control, so it gets the original tone back rather than
+                // whatever the chain ended on - otherwise a reading that moved could be the input
+                // having moved rather than the parameter.
+                for frame in 0..FRAMES {
+                    let phase = frame as f32 * 440.0 * 2.0 * std::f32::consts::PI / 48000.0;
+                    let value = phase.sin() * 0.5;
+                    src[frame * 2] = value;
+                    src[frame * 2 + 1] = value;
+                }
 
                 // The judgement this round is after: push a parameter to each end and require
                 // the output to move.  A host that merely writes silence into a buffer also

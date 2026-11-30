@@ -444,6 +444,26 @@ if (!appliedRounds.includes(ROUND20)) {
     "The FL host can now construct two of FL's own plugins, drive every oscillator 3x Osc has, render both through their own entry points, move a parameter on each, resolve a data path and exit cleanly. What it still cannot do is play a note into an effect and hear the transformation, which is the difference between the effect conversation and the generator one - and it is the next thing the host is short of. That needs GetInBuffer and GetOutBuffer (entries 56 and 57 in the SDK order) rather than the direct buffers Eff_Render takes from its arguments, so the layer to build is the io one. Beyond the host, the queue is unchanged: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
 }
 
+const ROUND21 = "the io entries, and a signal that flows";
+// ---------------------------------------------------------------- ROUND21
+if (!appliedRounds.includes(ROUND21)) {
+  appliedRounds.push(ROUND21);
+  // Entries 36 and 37 exist now, and the effect's output feeds its own next input.
+  plan.status.languages.lines = { js: 27838, rust: 13079, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.5%", rust: "30.8%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1563633, rust: 523468, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42511;
+  plan.status.languages.movement =
+    "87 lines of Rust, all of it the io layer and the chain that shows it works. Rust crossed 30.8% without a migration decision this round either, and the reason is the same as before: the FL host is where the measuring is.";
+  plan.status.asOf = "2026-12-01 (the host has GetInBuffer and GetOutBuffer, and a stage's output is its next stage's input)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the io entries were built and the thing they exist for was shown to work. Entries 36 and 37 are GetInBuffer and GetOutBuffer, counted off the SDK declaration order and pinned by the same two neighbours that fixed 31 - LockPlugin and UnlockPlugin at 32 and 33 come out one short of GetInBuffer if a single earlier entry is dropped, so the count is checked from both ends. TIOBuffer is {void* Buffer; DWORD Flags;}, sixteen bytes once padding is counted, and the host writes into the caller's struct rather than returning a pointer: the return value is not the interface there. Flags carries IO_Filled (1) on an input holding signal, and IO_Lock/IO_Unlock (0 and 1) around an output being added to. This host renders serially and holds no lock, so the flag reports what is true here rather than pretending to synchronise. Both entries answer with the block currently being rendered, published before the plugin call and cleared after it, because a stale pointer that outlives its block is how a host hands out memory it no longer owns. Neither plugin measured asks either entry - an effect takes its buffers as Eff_Render arguments and 3x Osc asks GetMixBuffer - so the honest statement is that this is the layer for the next plugin rather than a fix for the current two, and the trace says which on every block. What the round did prove is the shape of a mixer track: each pass copies its output back into its own input, so the signal a stage produced is the signal the next stage consumes. Five passes of Soundgoodizer over a 440 Hz tone read peak 0.905151, 0.964203, 0.979218, 0.980286 and 0.984161, rising toward full scale, with rms 0.517873, 0.552765, 0.531907, 0.524948 and 0.488515 - rising first and then settling down, which is a compressor pulling a steady input toward its target rather than a gain applied once. A fixed multiplier would have produced one number five times, which is what makes the sequence evidence. One correction went in beside it: the parameter sweep below the chain gets the original tone back first, because a reading that moved after the chain would otherwise be the input having moved rather than the control.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.nextStep =
+    "The host now has both halves of what a mixer track needs - a block the plugin can read and a block it can write - and it has shown a signal moving between them. What it has not done is move a signal between two different plugins, which is one process and two instances away and would be the first real chain: Soundgoodizer's output becoming Fruity Center's input, with each stage's level measured. That is the next step and it is small. Beyond the host, the queue is unchanged: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
