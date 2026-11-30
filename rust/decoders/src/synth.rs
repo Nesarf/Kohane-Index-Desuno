@@ -24,6 +24,9 @@ use crate::json::Json;
 use crate::md5;
 
 const MIDDLE_A: f64 = 440.0;
+/// One turn of phase. Named so the modulated modes read as phase arithmetic rather than as a
+/// constant repeated five times, and so the JS side's `2 * Math.PI` has one obvious counterpart.
+const TAU: f64 = std::f64::consts::TAU;
 const CUTOFF_FLOOR: f64 = 20.0;
 const FILTER_ENV_DEFAULT: (f64, f64, f64, f64) = (0.001, 0.15, 0.0, 0.05);
 
@@ -533,6 +536,14 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         wave: u8, // 0 sine, 1 square, 2 saw, 3 triangle, 4 noise
         noise_state: Option<u32>,
         phase: f64,
+        /// 0 none, 1 phase modulation, 2 amplitude modulation, 3 hard sync, 4 pulse-width modulation.
+        /// Kept apart from `wave` because a mode runs a second oscillator, so it is not a shape at all.
+        mode: u8,
+        mod_ratio: f64,
+        mod_index: f64,
+        depth: f64,
+        width: f64,
+        mod_phase: f64,
         filter: Option<Filter>,
         pitch_env: Option<(f64, f64)>,
     }
@@ -559,16 +570,42 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         }
         let wave_name = str_of(n, "wave");
         let wave_name = if wave_name.is_empty() { default_wave.clone() } else { wave_name };
-        let wave = match wave_name.as_str() {
-            "sine" => 0u8,
-            "square" => 1u8,
-            "saw" => 2u8,
-            "triangle" => 3u8,
-            "noise" => 4u8,
+        // The four modulated modes keep `wave` at the carrier shape and put the difference in `mode`,
+        // so the render loop can share one phase advance between them. Sync's carrier is a saw and the
+        // pulse mode's is a rectangle, which is what those two effects are traditionally built on.
+        let (wave, mode) = match wave_name.as_str() {
+            "sine" => (0u8, 0u8),
+            "square" => (1u8, 0u8),
+            "saw" => (2u8, 0u8),
+            "triangle" => (3u8, 0u8),
+            "noise" => (4u8, 0u8),
+            "fm" => (0u8, 1u8),
+            "am" => (0u8, 2u8),
+            "sync" => (2u8, 3u8),
+            "pwm" => (1u8, 4u8),
             _ => {
                 let shown = if wave_name.is_empty() { default_wave.clone() } else { wave_name.clone() };
-                return Err(format!("unknown wave \"{shown}\" (sine, square, saw, triangle, noise)"));
+                return Err(format!("unknown wave \"{shown}\" (sine, square, saw, triangle, noise, fm, am, sync, pwm)"));
             }
+        };
+        // The four numbers a modulated note can carry. Each default is the value that still sounds like
+        // something on its own: an octave ratio is harmonic, an index of one is a full phase cycle of
+        // modulation, half depth is audible without suppressing the carrier, half width is a square.
+        let mod_ratio = match num_of(n, "ratio") {
+            Some(v) if v.is_finite() && v > 0.0 => v,
+            _ => 2.0,
+        };
+        let mod_index = match num_of(n, "index") {
+            Some(v) if v.is_finite() => v.max(0.0),
+            _ => 1.0,
+        };
+        let depth = match num_of(n, "depth") {
+            Some(v) if v.is_finite() => v.max(0.0).min(1.0),
+            _ => 0.5,
+        };
+        let width = match num_of(n, "width") {
+            Some(v) if v.is_finite() => v.max(0.02).min(0.98),
+            _ => 0.5,
         };
         let filter = match n.get("filter") {
             None | Some(Json::Null) => default_filter,
@@ -590,6 +627,12 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             wave,
             noise_state: if wave == 4 { Some(noise_seed(pitch, ni)) } else { None },
             phase: 0.0,
+            mode,
+            mod_ratio,
+            mod_index,
+            depth,
+            width,
+            mod_phase: 0.0,
             filter,
             pitch_env,
         });
@@ -620,12 +663,55 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
                 Some((amount, time)) => n.step * (1.0 + amount * pitch_env_at(local, time)),
                 None => n.step,
             };
-            let mut wv = match n.wave {
-                0 => wave_sine(n.phase),
-                1 => wave_square(n.phase),
-                2 => wave_saw(n.phase),
-                3 => wave_triangle(n.phase),
-                _ => next_noise(n.noise_state.as_mut().unwrap()) * 2.0 - 1.0,
+            // A modulated mode runs a second oscillator, so the master's wrap has to be known before
+            // the slave's phase is written: that wrap is exactly what resets it in hard sync.
+            let next_phase = n.phase + step;
+            let wrapped = next_phase >= 1.0;
+            let mut wv = if n.mode == 0 {
+                match n.wave {
+                    0 => wave_sine(n.phase),
+                    1 => wave_square(n.phase),
+                    2 => wave_saw(n.phase),
+                    3 => wave_triangle(n.phase),
+                    _ => next_noise(n.noise_state.as_mut().unwrap()) * 2.0 - 1.0,
+                }
+            } else {
+                let out = match n.mode {
+                    // Phase modulation rather than true frequency modulation: the modulator is added
+                    // to the carrier's phase. The two are the same for a sine carrier and this one
+                    // does not drift, which is the form every synth that ships "FM" actually uses.
+                    1 => {
+                        let m = (TAU * n.mod_phase).sin();
+                        (TAU * (n.phase + n.mod_index * m)).sin()
+                    }
+                    // Ring-style amplitude modulation: the depth sets how far the gain swings, so
+                    // depth 0 is the plain carrier.
+                    2 => {
+                        let m = 0.5 - 0.5 * (TAU * n.mod_phase).cos();
+                        (TAU * n.phase).sin() * (1.0 - n.depth * m)
+                    }
+                    // The slave runs `mod_ratio` times faster and the master's wrap forces it back to
+                    // zero. The discontinuity at that reset is the whole sound.
+                    3 => 1.0 - 2.0 * n.mod_phase,
+                    // A rectangle whose width is swept by the modulator.
+                    _ => {
+                        let w = (n.width + n.depth * 0.5 * (TAU * n.mod_phase).sin())
+                            .max(0.02)
+                            .min(0.98);
+                        if n.phase < w {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                };
+                let mod_next = n.mod_phase + step * n.mod_ratio;
+                n.mod_phase = if n.mode == 3 && wrapped {
+                    0.0
+                } else {
+                    mod_next - mod_next.floor()
+                };
+                out
             };
             if let Some(f) = n.filter {
                 let cutoff_base = match &automation {
@@ -635,10 +721,7 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
                 wv = filter_step(&f, wv, &mut st, local, n.dur, rate, cutoff_ceiling, cutoff_base);
             }
             samples[i] += wv * level;
-            n.phase += step;
-            if n.phase >= 1.0 {
-                n.phase -= n.phase.floor();
-            }
+            n.phase = next_phase - next_phase.floor();
         }
     }
 
@@ -874,7 +957,84 @@ mod tests {
     #[test]
     fn an_unknown_wave_refuses() {
         let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60,"wave":"warp"}]}"#)).unwrap_err();
-        assert_eq!(e, "unknown wave \"warp\" (sine, square, saw, triangle, noise)");
+        assert_eq!(e, "unknown wave \"warp\" (sine, square, saw, triangle, noise, fm, am, sync, pwm)");
+    }
+
+    /// A4 for 0.4 seconds at 48 kHz is 176 cycles, so every count below is a multiple of that or a
+    /// closed form the mode's own arithmetic predicts - never "it produced something".
+    fn mode_render(body: &str) -> SynthOut {
+        synthesize(&parse(&format!(
+            r#"{{"sampleRate":48000,"adsr":{{"a":0,"d":0,"s":1,"r":0.001}},
+                "notes":[{{"t":0,"dur":0.4,"pitch":69,"vel":1,{}}}]}}"#,
+            body
+        )))
+        .unwrap()
+    }
+
+    fn crossings(samples: &[f64], frames: usize) -> usize {
+        let mut count = 0usize;
+        let mut previous = 0.0f64;
+        for value in samples.iter().take(frames) {
+            if previous <= 0.0 && *value > 0.0 {
+                count += 1;
+            }
+            previous = *value;
+        }
+        count
+    }
+
+    #[test]
+    fn hard_sync_at_an_integer_ratio_multiplies_the_crossings() {
+        let base = mode_render(r#""wave":"sine""#);
+        let one = mode_render(r#""wave":"sync","ratio":1"#);
+        let three = mode_render(r#""wave":"sync","ratio":3"#);
+        let frames = 0.4 * 48000.0;
+        let frames = frames as usize;
+        assert_eq!(crossings(&base.samples, frames), 176);
+        assert_eq!(crossings(&one.samples, frames), 176);
+        assert_eq!(crossings(&three.samples, frames), 528);
+    }
+
+    #[test]
+    fn a_modulation_mode_at_zero_depth_is_the_plain_wave() {
+        let sine = mode_render(r#""wave":"sine""#);
+        let am = mode_render(r#""wave":"am","ratio":2,"depth":0"#);
+        for (a, b) in sine.samples.iter().zip(am.samples.iter()) {
+            assert_eq!(a, b, "amplitude modulation at depth 0 changed the carrier");
+        }
+        let square = mode_render(r#""wave":"square""#);
+        let pwm = mode_render(r#""wave":"pwm","width":0.5,"depth":0"#);
+        for (a, b) in square.samples.iter().zip(pwm.samples.iter()) {
+            assert_eq!(a, b, "pulse-width modulation at depth 0 changed the carrier");
+        }
+    }
+
+    #[test]
+    fn full_depth_amplitude_modulation_at_an_octave_peaks_at_the_closed_form() {
+        // With b = 2a the gain is 1 - (0.5 - 0.5 cos 2a) = cos^2 a, so the output is sin a * cos^2 a,
+        // whose continuous maximum is 2/(3*sqrt(3)) at sin a = 1/sqrt(3).
+        //
+        // The sampled peak sits just under that, because 48 kHz does not happen to place a sample
+        // exactly at that phase: the gap is 6.46e-6 here. So the assertions are three: the peak never
+        // exceeds the continuous maximum, it comes within a hundredth of a percent of it, and the
+        // trough mirrors it. The first one is the hard statement - any implementation breaks it if it
+        // peaks above the arithmetic - and the second one is what says the sampling gap is only a gap.
+        let out = mode_render(r#""wave":"am","ratio":2,"depth":1"#);
+        let closed_form = 2.0 / (3.0 * 3.0f64.sqrt());
+        assert!(out.peak_max <= closed_form, "peak {} exceeds the maximum {}", out.peak_max, closed_form);
+        let gap = closed_form - out.peak_max;
+        assert!(gap < 1e-4, "peak {} is {} below the maximum {}", out.peak_max, gap, closed_form);
+        assert!((out.peak_min + out.peak_max).abs() < 1e-12, "the modulation is not symmetric");
+    }
+
+    #[test]
+    fn phase_modulation_adds_sidebands_instead_of_only_shifting_the_pitch() {
+        let sine = mode_render(r#""wave":"sine""#);
+        let fm = mode_render(r#""wave":"fm","ratio":2,"index":1.5"#);
+        let frames = (0.4 * 48000.0) as usize;
+        assert!(crossings(&fm.samples, frames) > 176 * 4);
+        let rms = |s: &[f64]| (s.iter().take(frames).map(|v| v * v).sum::<f64>() / frames as f64).sqrt();
+        assert!(rms(&fm.samples) < rms(&sine.samples));
     }
 
     #[test]

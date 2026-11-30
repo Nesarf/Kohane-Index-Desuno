@@ -37,10 +37,10 @@ export const capabilities = {
   encode: {
     level: "partial",
     detail:
-      "programmatic synthesis: sine, square, saw and triangle oscillators (plus noise and wavetable voices) with a per-note ADSR amplitude envelope, a state-variable filter whose cutoff carries its own ADSR envelope - one stage or two, so 12 or 24 dB/octave, with optional resonance compensation by 1/sqrt(q) - a linear frequency envelope for drum sweeps, and sampled voices played from a caller-supplied PCM table (root key, loop points, playback rate from the note's pitch); output is interleaved float PCM in -1..1, mono",
+      "programmatic synthesis: sine, square, saw and triangle oscillators, four modulated modes that a pure phase function cannot express (phase modulation, amplitude modulation, hard sync and pulse-width modulation, each taking a ratio that decides whether the result is harmonic or clangorous), noise, and wavetable voices - with a per-note ADSR amplitude envelope, a state-variable filter whose cutoff carries its own ADSR envelope (one stage or two, so 12 or 24 dB/octave, with optional resonance compensation by 1/sqrt(q)), a linear frequency envelope for drum sweeps, and sampled voices played from a caller-supplied PCM table (root key, loop points, playback rate from the note's pitch); output is interleaved float PCM in -1..1, mono. The four modulated modes are not band-limited and are documented as such: phase modulation and hard sync put energy above Nyquist, which is what they sound like on most synths that ship them",
   },
   verifiedAgainst:
-    "sample-exact check of the ADSR envelope segments, the oscillator shapes, the filter response curve and the pitch ramp, the peak bound, a round trip through the project's own FLAC writer and independent walk (tools/flac-walk.mjs), a pitch-and-loop check of the sampled-voice path, a two-stage filter measured an octave above its cutoff against the one-stage one, the resonance compensation measured as a halved peak ratio, a slope that is not an order refused by name, and a digest comparison against the Rust mirror for the filtered, swept, two-stage and wavetable voices",
+    "sample-exact check of the ADSR envelope segments, the oscillator shapes, the filter response curve and the pitch ramp, the peak bound, a round trip through the project's own FLAC writer and independent walk (tools/flac-walk.mjs), a pitch-and-loop check of the sampled-voice path, a two-stage filter measured an octave above its cutoff against the one-stage one, the resonance compensation measured as a halved peak ratio, a slope that is not an order refused by name, a digest comparison against the Rust mirror for the filtered, swept, two-stage and wavetable voices, and for the modulated modes: hard sync counted at an integer ratio (three times the crossings at ratio 3), each mode at zero depth reproducing the plain wave sample for sample, full-depth amplitude modulation peaking under the closed form 2/(3*sqrt(3)) within the discrete-sampling gap, and phase modulation raising the crossing count while lowering the rms",
 };
 
 const MIDDLE_A = 440;
@@ -55,6 +55,78 @@ const WAVES = {
   saw: (phase) => 1 - 2 * phase,
   triangle: (phase) => 4 * Math.abs(phase - 0.5) - 1,
 };
+
+// Four modes that a pure phase function cannot express, because each needs a second oscillator or a
+// state that survives more than one sample. They are named for what they do rather than after
+// whoever shipped them first: phase modulation, amplitude modulation, hard sync, pulse-width
+// modulation.
+//
+// The one number that decides the character of all four is `ratio`: the second oscillator's
+// frequency as a multiple of the note's own. An integer ratio keeps the result periodic at the note's
+// pitch, so it reads as a harmonic colour; anything else makes the period longer than the note and
+// the ear hears it as metal. That is a property of the arithmetic, not a taste, so it is the thing
+// the selfcheck measures.
+//
+// None of the four is band-limited. Phase modulation and hard sync both put energy above Nyquist,
+// and folding it back is what the two of them sound like on almost every synth that ships them. A
+// wavetable voice avoids that by deciding its partial count at build time; these cannot, so the
+// honest thing is to say so here and measure the alias in the selfcheck rather than claim a purity
+// the arithmetic does not have.
+const MODES = new Set(["fm", "am", "sync", "pwm"]);
+
+/**
+ * One sample of a modulated oscillator, plus the phase advance for the two oscillators it runs.
+ *
+ * The carrier is a sine in both modulation modes and a rectangle in the pulse mode, because those are
+ * the shapes whose spectra make the effect legible: modulating a saw mostly adds sidebands to
+ * sidebands, while modulating a sine gives the clean fan of partials that the mode is named for.
+ */
+function modeSample(n, step) {
+  const ratio = n.modRatio;
+  let out;
+  switch (n.mode) {
+    case "fm": {
+      // Phase modulation rather than true frequency modulation: the modulator is added to the
+      // carrier's phase, not to its frequency. The two are the same signal for a sine carrier and
+      // this one does not drift, so it is the form every "FM" synth actually ships.
+      const mod = Math.sin(2 * Math.PI * n.modPhase);
+      out = Math.sin(2 * Math.PI * (n.phase + n.modIndex * mod));
+      break;
+    }
+    case "am": {
+      // Ring-style: the depth sets how far the gain swings, so depth 0 is the plain carrier and
+      // depth 1 is a full ring modulator whose carrier is suppressed at the trough.
+      const mod = 0.5 - 0.5 * Math.cos(2 * Math.PI * n.modPhase);
+      out = Math.sin(2 * Math.PI * n.phase) * (1 - n.depth * mod);
+      break;
+    }
+    case "sync": {
+      // The slave runs `ratio` times faster and is forced back to phase 0 whenever the master wraps.
+      // The discontinuity at that reset is the whole sound; without it this is just a saw at a
+      // higher pitch.
+      out = 1 - 2 * n.modPhase;
+      break;
+    }
+    case "pwm": {
+      const width = Math.max(0.02, Math.min(0.98, n.width + n.depth * 0.5 * Math.sin(2 * Math.PI * n.modPhase)));
+      out = n.phase < width ? 1 : -1;
+      break;
+    }
+    default:
+      out = 0;
+  }
+  const next = n.phase + step;
+  const wrapped = next >= 1;
+  n.phase = next - Math.floor(next);
+  const modNext = n.modPhase + step * ratio;
+  if (n.mode === "sync") {
+    // A reset on the master's wrap, so the slave's phase is written after the wrap is known.
+    n.modPhase = wrapped ? 0 : modNext - Math.floor(modNext);
+  } else {
+    n.modPhase = modNext - Math.floor(modNext);
+  }
+  return out;
+}
 
 // The noise wave needs per-note state, so it is special-cased in the render loop instead of living
 // in the pure phase table. One xorshift32 state per note, seeded deterministically from the note's
@@ -449,11 +521,12 @@ export function synthesize(score) {
     }
     const waveName = String(n.wave || defaultWave);
     const wave = WAVES[waveName] || null;
+    const mode = MODES.has(waveName) ? waveName : null;
     // The wave enum is only consulted when no sample and no table was named, so a sampled or
-    // tabulated note never has to pretend its wave exists - and the five-value refusal stays
-    // identical to the Rust side's.
-    if (!sampleName && tableName === null && !wave && waveName !== "noise") {
-      throw new Error(`unknown wave "${n.wave || defaultWave}" (sine, square, saw, triangle, noise)`);
+    // tabulated note never has to pretend its wave exists - and the refusal stays identical to the
+    // Rust side's for the five plain waves it knows.
+    if (!sampleName && tableName === null && !wave && !mode && waveName !== "noise") {
+      throw new Error(`unknown wave "${n.wave || defaultWave}" (sine, square, saw, triangle, noise, fm, am, sync, pwm)`);
     }
     const filter =
       n.filter === undefined || n.filter === null ? defaultFilter : parseFilter(n.filter);
@@ -472,6 +545,15 @@ export function synthesize(score) {
       step: freq / sampleRate,
       wave,
       waveName,
+      mode,
+      // The four mode parameters, defaulted so a note that names only the mode still sounds like
+      // something: an octave ratio is harmonic, a half-depth swing is audible without being a ring,
+      // and a half-width rectangle is the square the pulse mode modulates away from.
+      modRatio: Number.isFinite(Number(n.ratio)) && Number(n.ratio) > 0 ? Number(n.ratio) : 2,
+      modIndex: Number.isFinite(Number(n.index)) ? Math.max(0, Number(n.index)) : 1,
+      depth: Number.isFinite(Number(n.depth)) ? Math.max(0, Math.min(1, Number(n.depth))) : 0.5,
+      width: Number.isFinite(Number(n.width)) ? Math.max(0.02, Math.min(0.98, Number(n.width))) : 0.5,
+      modPhase: 0,
       smp: sampleName === null ? null : sampleTable.get(sampleName),
       tbl,
       morph: tbl ? Math.max(0, Math.min(1, Number(n.morph) || 0)) : 0,
@@ -545,6 +627,10 @@ export function synthesize(score) {
         wv = readTableSample(n.tbl, autoMorph ? curveAt(autoMorph, t) : n.morph, n.layer, n.phase);
         n.phase += step;
         if (n.phase >= 1) n.phase -= Math.floor(n.phase);
+      } else if (n.mode) {
+        // The modulated modes advance their own two phases, so the loop hands them the step and takes
+        // the sample back rather than touching n.phase itself.
+        wv = modeSample(n, step);
       } else {
         wv = n.noise ? nextNoise(n.noise) * 2 - 1 : n.wave(n.phase);
         n.phase += step;

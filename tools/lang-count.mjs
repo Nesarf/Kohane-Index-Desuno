@@ -7,7 +7,10 @@
 //   - node_modules/ and research/ are out because they are third-party sources kept for study;
 //   - workstation-unity/Library/ is out for the same reason: it is Unity's package cache, and
 //     a single file in it (NiceIO.cs, 1,883 lines) would otherwise weigh more than every .cs
-//     file this repository actually wrote put together.
+//     file this repository actually wrote put together;
+//   - .tmp/ is out because it is this machine's scratch space: probe scripts written to answer
+//     one question and thrown away. They are not checked in and nothing depends on them, so
+//     counting them would make the ratio depend on how many questions the last session asked.
 //
 // Lines are total lines including blanks and comments, because that is what file size tracks
 // and it is the only count that cannot be argued with. The previous round's numbers were
@@ -18,7 +21,7 @@ import path from "node:path";
 
 const ROOT = "D:\\kohane-index-desuno";
 const SKIP_DIRS = new Set([
-  "node_modules", "target", "bin", "obj", "dist", ".vs", ".git", "research",
+  "node_modules", "target", "bin", "obj", "dist", ".vs", ".git", "research", ".tmp",
   "Library", // Unity's package cache: read, not written
 ]);
 const LANG_OF = new Map([[".mjs", "js"], [".js", "js"], [".rs", "rust"], [".cs", "csharp"]]);
@@ -49,8 +52,8 @@ walk(ROOT);
 const total = totals.js.lines + totals.rust.lines + totals.csharp.lines;
 const share = (n) => ((n / total) * 100).toFixed(1) + "%";
 
-console.log(`rule: source this repo writes; build trees, node_modules, research/ and the Unity`);
-console.log(`      Library cache are excluded (they are generated or third-party)`);
+console.log(`rule: source this repo writes; build trees, node_modules, research/, .tmp/ and the Unity`);
+console.log(`      Library cache are excluded (they are generated, third-party, or this machine's scratch)`);
 console.log("");
 console.log(`total code lines: ${total}`);
 for (const lang of ["js", "rust", "csharp"]) {
@@ -80,4 +83,4 @@ if (toolFiles.length) {
 }
 
 fs.writeFileSync(path.join("C:", "Users", "Administrator", "AppData", "Local", "Temp", "kid-langcount.json"),
-  JSON.stringify({ rule: "writes-only; excludes build trees, node_modules, research/, Library/", total, totals, perFile }, null, 2), "utf8");
+  JSON.stringify({ rule: "writes-only; excludes build trees, node_modules, research/, .tmp/, Library/", total, totals, perFile }, null, 2), "utf8");

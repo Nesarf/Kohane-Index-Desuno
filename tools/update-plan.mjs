@@ -12,6 +12,12 @@ import fs from "node:fs";
 const PLAN = "design/PLAN.json";
 const plan = JSON.parse(fs.readFileSync(PLAN, "utf8"));
 
+// A round is applied once. The guard used to read status.asOf, which every round overwrote with its
+// own line, so every marker but the newest read as unseen and every older round replayed - the
+// committed plan carried seven copies of the ROUND12 narrative. The markers now live in their own
+// array, which nothing overwrites, and each round records itself before its body runs.
+const appliedRounds = [...(plan.status.appliedRounds || [])];
+
 const ids = new Set(plan.goals.map((g) => g.id));
 if (!ids.has("flp-notes")) {
   plan.goals.push({
@@ -42,7 +48,8 @@ if (!ids.has("flp-notes")) {
 }
 
 const ROUND2 = "FLP to score";
-if (!String(plan.status.asOf).includes(ROUND2) && !String(plan.status.asOf).includes("FLP write")) {
+if (!appliedRounds.includes(ROUND2) && !appliedRounds.includes("FLP write")) {
+  appliedRounds.push(ROUND2);
   const goal = plan.goals.find((g) => g.id === "flp-notes");
   goal.status = "done";
 
@@ -56,7 +63,8 @@ if (!String(plan.status.asOf).includes(ROUND2) && !String(plan.status.asOf).incl
 }
 
 const ROUND3 = "FLP write";
-if (!String(plan.status.asOf).includes(ROUND3)) {
+if (!appliedRounds.includes(ROUND3)) {
+  appliedRounds.push(ROUND3);
   const goal = plan.goals.find((g) => g.id === "flp-notes");
   goal.title = "FL Studio projects read as music and written back as music: notes decoded, a project rendered as a score, and notes replaced without disturbing the arrangement";
 
@@ -86,7 +94,8 @@ if (!String(plan.status.asOf).includes(ROUND3)) {
 }
 
 const ROUND4 = "CI green";
-if (!String(plan.status.asOf).includes(ROUND4)) {
+if (!appliedRounds.includes(ROUND4)) {
+  appliedRounds.push(ROUND4);
   plan.status.asOf = "2026-11-30 (CI green again, and what its green actually covers)";
   plan.status.judges.ci =
     "green as of 4496347, after six consecutive red pushes. Two causes, both judged on a file or a repository that only the author's machine had: the flp section read a project under research/, which is gitignored, so a clean checkout answered undefined to three summary judges and then died at its fs.statSync; and the himeyuri probe required a passed/failed tally from a second repository that is not on a runner, so it failed on the absence of an input rather than on a result. The flp section now generates its own fixture when the sample is absent (and runs 42 judges against it on CI, including both of the writer's strong properties), and the himeyuri judge says what it did not claim instead of turning an absent input red.";
@@ -98,7 +107,8 @@ if (!String(plan.status.asOf).includes(ROUND4)) {
 }
 
 const ROUND5 = "channel names";
-if (!String(plan.status.asOf).includes(ROUND5)) {
+if (!appliedRounds.includes(ROUND5)) {
+  appliedRounds.push(ROUND5);
   const goal = plan.goals.find((g) => g.id === "flp-notes");
   goal.title = "FL Studio projects read as music: notes decoded, a project rendered as a score, notes replaced without disturbing the arrangement, and every part named for what it is";
 
@@ -125,13 +135,14 @@ if (!String(plan.status.asOf).includes(ROUND5)) {
 }
 
 const ROUND2B = plan.status.nextStep;
-if (String(plan.status.asOf).includes(ROUND3) && !String(ROUND2B).includes("writeFlpNotes")) {
+if (appliedRounds.includes(ROUND3) && !String(ROUND2B).includes("writeFlpNotes")) {
   plan.status.nextStep =
     "The FLP reader now reads, renders and writes: op=notes decodes, op=score hands the notes to the synth, and op=notes-write replaces a pattern's notes while the arrangement comes through untouched. What it still cannot do is say WHEN each pattern plays, because event 233 is undecoded - and the last round established that more offsets will not settle it, only a control sample whose playlist contents are known. The writer is now the tool that could produce one: it can already emit a note block, so what it needs next is to emit a 233 as well, and once it can write a playlist it can write a KNOWN one. The smaller FLP gap is unchanged: a FL 10 project answers null for event 156, so op=score needs bpm passed in. Beyond the FLP reader the queue is unchanged and still longer than one round: the byte-taking forms for sf2, fxp and lm4, the last decoders a page cannot reach; the kpb key arriving as bytes for wasm; and the deployment decision about trusting the bridge, which remains the only path by which JS lines fall.";
 }
 
 const ROUND6 = "plugin host";
-if (!String(plan.status.asOf).includes(ROUND6)) {
+if (!appliedRounds.includes(ROUND6)) {
+  appliedRounds.push(ROUND6);
   const goal = plan.goals.find((g) => g.id === "host");
   goal.title =
     "KID runs as a DAW: one of FL's own plugins now loads into a host KID writes, and compile plus decompile wait behind it";
@@ -163,7 +174,8 @@ if (!String(plan.status.asOf).includes(ROUND6)) {
 }
 
 const ROUND7 = "first audio";
-if (!String(plan.status.asOf).includes(ROUND7)) {
+if (!appliedRounds.includes(ROUND7)) {
+  appliedRounds.push(ROUND7);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -180,7 +192,8 @@ if (!String(plan.status.asOf).includes(ROUND7)) {
 }
 
 const ROUND8 = "parameter moves";
-if (!String(plan.status.asOf).includes(ROUND8)) {
+if (!appliedRounds.includes(ROUND8)) {
+  appliedRounds.push(ROUND8);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -197,7 +210,8 @@ if (!String(plan.status.asOf).includes(ROUND8)) {
 }
 
 const ROUND9 = "generator side";
-if (!String(plan.status.asOf).includes(ROUND9)) {
+if (!appliedRounds.includes(ROUND9)) {
+  appliedRounds.push(ROUND9);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -214,7 +228,8 @@ if (!String(plan.status.asOf).includes(ROUND9)) {
 }
 
 const ROUND10 = "the guard and the pool";
-if (!String(plan.status.asOf).includes(ROUND10)) {
+if (!appliedRounds.includes(ROUND10)) {
+  appliedRounds.push(ROUND10);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -231,7 +246,8 @@ if (!String(plan.status.asOf).includes(ROUND10)) {
 }
 
 const ROUND11 = "a generator that sounds";
-if (!String(plan.status.asOf).includes(ROUND11)) {
+if (!appliedRounds.includes(ROUND11)) {
+  appliedRounds.push(ROUND11);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -248,7 +264,8 @@ if (!String(plan.status.asOf).includes(ROUND11)) {
 }
 
 const ROUND12 = "usable from KID";
-if (!String(plan.status.asOf).includes(ROUND12)) {
+if (!appliedRounds.includes(ROUND12)) {
+  appliedRounds.push(ROUND12);
   const goal = plan.goals.find((g) => g.id === "host");
 
   goal.notes =
@@ -264,6 +281,48 @@ if (!String(plan.status.asOf).includes(ROUND12)) {
     "The goal's own checklist is now answered end to end: the private ABI is decoded, a plugin loads, notes and parameters reach it, audio comes back, the judgement rests on a file the caller measured, and the two plugin families are separated by a rule the class table makes visible. What is left is depth rather than reach. The host supplies seven identical sine tables, so a shape change is only audible through which table is picked - real waveforms per shape would make that control mean what its name says. The teardown after rendering still faults with 0x0xc000041d, which happens after the WAV is closed and does not touch the audio. Effect parameters still read one block per setting, so a ramp can pass for a level; several blocks and the last one would fix it. Soundgoodizer's constructor still dies at [host+0x30]. COMPILE remains unstarted and needs a decision, and the FLP side still waits on a control sample for event 233.";
 }
 
+const ROUND13 = "six shapes";
+if (!appliedRounds.includes(ROUND13)) {
+  appliedRounds.push(ROUND13);
+  const goal = plan.goals.find((g) => g.id === "host");
+
+  goal.notes =
+    goal.notes +
+    " Then the note's first open item was closed: the host's seven wavetables were one sine repeated, so Osc 1 shape only changed which table was picked and nothing audible happened. They are six standard waveforms now, and two independent sources fix their shape. fp_def.h lines 9 to 14 give WaveT_Bits as 14, WaveT_Size as 1 << 14 and WaveT_Shift as 32 minus 14, which is 18 - the same shift the render loop uses as param_4 >> 0x12, so the reading of FUN_006cc4a0 is confirmed from a second direction. ProcessParam's kind-2 branch only takes the host pool while the shape value is below six, so 0 through 5 are built in and above that a custom table is used. The judgement is crest factor, not because it is easy to compute but because at equal peak it is determined by the waveform alone: sine answers 1.4143 against root two, triangle 1.7318 and saw 1.7322 against root three, square exactly 1.0000, a quarter-width pulse also 1.0000 but with a mean of minus 0.353 instead of plus 0.001, and a half-wave 1.9673 against 2.0 with a mean of plus 0.232. Peak stayed at 0.707107 across all six, and the four built-in curves land within 0.02 percent of theory. One number is not enough - triangle and saw share a crest and both average near zero, and pulse and square share a crest - so peak, crest and mean together are what pin six waveforms down. kid-plugin-host reproduces the first three from the WAV it reads itself, with the crossing count pinned at 419 while the crest moves, which shows pitch and waveform are independent axes measurable in the same file.";
+
+  plan.status.asOf = "2026-11-30 (a plugin host: the shape control now changes the waveform, and crest factor shows it)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the wavetable pool stopped being one sine repeated. Six standard waveforms replaced it, and where the previous round could only say the shape value reached the renderer, this one can say what came out changed in a measurable way. Two independent readings agree on the table's geometry: fp_def.h fixes WaveT_Bits at 14 and WaveT_Shift at 32 minus 14, and the render loop shifts positions by 0x12 - the same 18 - so the interpretation of FUN_006cc4a0 is confirmed from a second direction. The shape value's range is read from the code too: ProcessParam only takes the host pool while the value is below six. Then the measurement separates the six by crest factor at equal peak: 1.4143 for sine against root two, 1.7318 and 1.7322 for triangle and saw against root three, exactly 1.0000 for square, 1.0000 with a mean of minus 0.353 for a quarter-width pulse, and 1.9673 against 2.0 for a half-wave. Peak never moved from 0.707107. kid-plugin-host reproduces three of them from the WAV it reads itself, with 419 crossings in every case - pitch and waveform are independent axes visible in the same file.";
+
+  plan.status.nextStep =
+    "The shape control now means what its name says. What is left on this path is breadth and the two old defects. Only oscillator 1 has been driven, so the other two of three are untested even though the record layout suggests they are identical. The post-render teardown still faults with 0xC000041D after the WAV is closed, which is the plugin's own destructor and does not touch audio. Soundgoodizer still dies in its constructor at [host+0x30]. Effect parameters still read one block per setting so a ramp can pass for a level, and the smoothing ramp also explains why the pulse and half-wave means came out short of theory - a steady-state read would tighten them. COMPILE remains unstarted and needs a decision, and the FLP side still waits on a control sample for event 233.";
+
+  const ROUND14 = "a catalogue of 373 waveforms";
+// ---------------------------------------------------------------- ROUND14
+if (!appliedRounds.includes(ROUND14)) {
+  appliedRounds.push(ROUND14);
+  // The wavetable library got a size that is a floor, and the synth got the four modes a phase
+  // function cannot express. Both were measured before they were written, on this machine.
+  plan.status.languages.lines = { js: 27392, rust: 12767, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.6%", rust: "30.6%", csharp: "3.8%" };
+  plan.status.languages.bytes = { js: 1511422, rust: 504933, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 41753;
+  plan.status.languages.movement =
+    "Rust crossed thirty percent without a migration decision, because the two things added this round are things a plugin host and a Rust mirror have to be: rust/fruityhost/src/waves.rs was rewritten to the same nine families as the KID catalogue (it had been carrying the older eight-family draft with a rotate and an invert in its operator list, which are the two that move nothing measurable), and rust/decoders/src/synth.rs gained the four modulated modes so the mirror keeps up with the JS side. The ruler also changed by one line and it is worth saying which way it moved: .tmp/ joined the excluded set. Those are probe scripts written to answer one question and thrown away - they are not checked in, nothing depends on them, and counting them would make the ratio depend on how many questions the last session asked. 42,096 lines when they were counted, 41,753 without.";
+  plan.status.asOf = "2026-12-01 (a catalogue of 373 waveforms with nine scan tables, and four modulated oscillator modes)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the waveform library stopped being nine recipes and became a catalogue with a stated size, and the synth stopped being five waveforms. Two facts from this machine set the shape of the catalogue rather than a preference. Serum's factory tables split 42 / 56 / 35 / 11 across Analog, Digital, Spectral and Vowel - 144 in all, with frame counts from 1 to 256 and medians of 46, 19, 14 and 21 - and Spire keeps no wavetables on disk at all: D:/Spire/RevealSound holds only Banks and a workspace.db, and the seven oscillator modes come out of the 107 MB plugin binary as the single line 'Classic Noise FM AMSync SawPwm HardFM Vowel'. So Serum classifies a table by where it came from and Spire classifies by how it is played, and the catalogue here does a third thing: it classifies by the geometry of the rule that generates the waveform. 48 base shapes across nine families whose variant counts differ (6/5/5/6/5/5/5/5/6) because an axis stops being audible where it stops changing, then 325 derivations through eight operators filled in rounds so every base gets several rather than the budget running out inside the first family. 373 entries with 373 unique ids, of which 316 measure as a shape of their own - 84.7%. The residue is arithmetic and not slack: a full-scale square pushed through a soft clip normalises straight back to a square. The first draft showed the real failure mode earlier: triangle-skew and saw-skew both opened at 0.5 and their next values were mirror images, sine-harmonics, sine-saw-mix and odd-harmonics all opened on a pure sine, and rotate and invert were operators that move nothing measurable, which collapsed 373 entries to 171. Nine families with unequal counts and eight operators that all move crest, mean, crossings or harmonics took it to 316. Above the singles sit nine scan tables, one per family, where the morph position walks that family's own axis rather than jumping between unrelated shapes - the weakest of the nine spans 0.424 of full scale between its first and last frame and the strongest 1.878, and the sampler reads between frames rather than snapping to one. That layer is the answer to the one thing Serum has and this library did not: a frame is one cycle, a table is a sweep, and a sweep is the instrument. additive() also stopped summing sines sample by sample and started filling the spectrum for one inverse transform - the same function for integer harmonics, but 2048 x 512 sine calls per layer against one 2048-point FFT, which is what makes a catalogue of several hundred entries build in a second instead of a minute. Then the synth: four modulated modes joined sine, square, saw, triangle and noise, not as shapes but as modes, because each runs a second oscillator. The judgement is arithmetic in every case. Hard sync at ratio 1 is the plain saw and at ratio 3 it crosses zero exactly three times as often - 176 and 528 against a 176-cycle reference. Amplitude modulation at depth 0 is the sine sample for sample and pulse-width modulation at depth 0 is the square, drift exactly 0, which says the neutral setting is really neutral. Full-depth amplitude modulation at an octave ratio has a closed form - the gain is cos^2 a, so the peak is 2/(3*sqrt(3)) - and the render lands at 0.38489371 against 0.38490018, a gap of 6.46e-6 that is exactly where 48 kHz falls relative to sin a = 1/sqrt(3); the assertion is therefore an upper bound plus a proximity, not an equality that would have to be slackened. Phase modulation raises the crossing count past four times the carrier while lowering the rms. None of the four is band-limited and the module says so, because phase modulation and hard sync put energy above Nyquist and that is what they sound like. The Rust mirror carries all four modes and the same four tests, so the two implementations still refuse the same sentence and still agree on the arithmetic.";
+
+  plan.status.judges.selfcheck = "683 assertions, 0 failing";
+  plan.status.judges.rustUnitTests = "102 in the decoder crate, and 5 in the FL host's wave library";
+  plan.status.nextStep =
+    "The catalogue and the modulated modes are in, and what is left on the wavetable path is breadth rather than structure. The nine scan tables carry 5 or 6 frames each because a family has 5 or 6 variants, so the next step on that axis is a finer axis - 64 frames interpolated along the same values - which the sampler already supports and only the builder lacks. Origin is the other unused field: Serum's four folders are a real distinction (sampled from an analogue instrument, generated digitally, spectral, formant) that a catalogue row could carry, and this one carries none. The FL side of the same library was rewritten to the nine families, so rust/fruityhost/src/waves.rs and deps/decoders/wavetable.mjs now name the same list and a family added to one has to be added to the other. What has not moved at all is the two old defects - the post-render teardown still faults with 0xC000041D after the WAV is closed, and Soundgoodizer still dies in its constructor at [host+0x30] - and only oscillator 1 of three has been driven. COMPILE remains unstarted and the FLP side still waits on a control sample for event 233.";
+}
+
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
@@ -271,6 +330,7 @@ for (const g of plan.goals) {
   }
 }
 
+plan.status.appliedRounds = [...new Set(appliedRounds)];
 fs.writeFileSync(PLAN, JSON.stringify(plan, null, 2) + "\n");
 
 console.log("asOf", plan.status.asOf);

@@ -33,6 +33,8 @@ type VectoredHandler = extern "system" fn(*mut c_void) -> i32;
 type DispatchFn = extern "system" fn(*mut c_void, usize, i32, usize, usize) -> usize;
 type CreateInstanceFn = extern "system" fn(usize, usize) -> *mut c_void;
 
+mod waves;
+
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryW(path: *const u16) -> Hmodule;
@@ -184,17 +186,18 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     trace(&format!("wavetable stood in at 0x{:x}", table.as_ptr() as usize));
 
     let shape_before = *((osc + 4) as *const u32);
-    // ProcessParam's own body is the authority here.  It maps a parameter number through
-    // FUN_005937f0 into (oscillator, kind).  Kind 0 calls FUN_006cbb20 - the rebuild - with no
-    // flag gate at all, and kind 2 (shape) only copies a pointer out of the wavetable pool at
-    // *(self+0xa8)+0x18.  Parameter 0 is Osc 1 panning, kind 0, so writing it is what asks the
-    // plugin to rebuild.  The shape write alone cannot, which is why the pool stayed empty.
+    // Which built-in shape to ask for.  Writing the shape parameter with flag 5 (apply plus the
+    // create bit) is what makes ProcessParam copy the matching table out of the host pool.
+    let wanted_shape: i32 = std::env::var("PROBE_SHAPE")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0);
     let applied = process_param(instance, 0, 0, 1);
-    let applied_shape = process_param(instance, 1, 1, 5);
+    let applied_shape = process_param(instance, 1, wanted_shape, 5);
     let shape_after = *((osc + 4) as *const u32);
     let wavetable = *((osc + 24) as *const usize);
     trace(&format!(
-        "osc1 shape {shape_before:#x} -> {shape_after:#x} (applied {applied}, shape {applied_shape}) wavetable 0x{wavetable:x}"
+        "osc1 shape asked {wanted_shape}: record {shape_before:#x} -> {shape_after:#x} (applied {applied}, shape {applied_shape}) wavetable 0x{wavetable:x}"
     ));
 
     // TVoiceParams is two TLevelParams of {Pan, Vol, Pitch in cents, FCut, FRes}, all float.
@@ -229,6 +232,7 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     let mut collected: Vec<f32> = Vec::with_capacity(FRAMES * 2 * BLOCKS);
     let mut peak = 0.0f32;
     let mut energy = 0.0f64;
+    let mut sum = 0.0f64;
     for block in 0..BLOCKS {
         out.iter_mut().for_each(|value| *value = 0.0);
         let mut length = FRAMES as i32;
@@ -249,6 +253,7 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
             block_peak = block_peak.max(value.abs());
             peak = peak.max(value.abs());
             energy += (*value as f64) * (*value as f64);
+            sum += *value as f64;
         }
         if block == 0 || block == BLOCKS - 1 {
             // FVR_Ok is 0, FVR_NoMoreData is 1.
@@ -257,9 +262,14 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
             ));
         }
     }
+    let rms = (energy / (FRAMES * 2 * BLOCKS) as f64).sqrt();
+    let mean = sum / (FRAMES * 2 * BLOCKS) as f64;
+    // Crest factor is what separates the waveforms at equal peak: a square is 1.000, a sine
+    // 0.707, a saw or triangle 0.577.  The mean separates the asymmetric ones, since a
+    // quarter-width pulse sits well below zero while a square averages out.
     trace(&format!(
-        "voice out: peak {peak:.6} rms {:.6}",
-        (energy / (FRAMES * 2 * BLOCKS) as f64).sqrt()
+        "voice out: peak {peak:.6} rms {rms:.6} crest {:.4} mean {mean:+.6}",
+        peak as f64 / rms
     ));
 
     release(instance, handle);
@@ -424,14 +434,21 @@ fn main() {
         // straight out of *(host + 0x18 + N*8).  So entries 3 through 9 are the seven waveforms
         // themselves, not a pointer to a list of them - the first attempt put a list there and
         // the plugin read the list's address as if it were a table.
-        const WAVE_LEN: usize = 1 << 14;
-        for shape in 0..7usize {
-            let table: &'static mut [f32] = Box::leak(vec![0.0f32; WAVE_LEN].into_boxed_slice());
-            for (index, value) in table.iter_mut().enumerate() {
-                let phase = index as f32 / WAVE_LEN as f32;
-                *value = (phase * 2.0 * std::f32::consts::PI).sin();
-            }
-            host[3 + shape] = table.as_mut_ptr() as usize;
+        //
+        // Seven is all the built-in control can reach, because ProcessParam only reads this pool
+        // while the Shape value is below six.  So the seven slots get one variant from each of
+        // seven families rather than six neighbours of one, and the rest of the library reaches
+        // the plugin through the custom-table pointer at self+0x158, which is the branch that
+        // takes over from value six onwards.
+        let library: &'static mut Vec<waves::Wave> = Box::leak(Box::new(waves::build()));
+        trace(&format!(
+            "wave library: {} entries, {} distinct crest/mean/crossing triples",
+            library.len(),
+            waves::distinct_shapes(library)
+        ));
+        for slot in 0..7usize {
+            let index = (slot * 6).min(library.len() - 1);
+            host[3 + slot] = library[index].samples.as_ptr() as usize;
         }
         trace(&format!(
             "wavetables at entries 3..10: 0x{:x} 0x{:x} 0x{:x}",

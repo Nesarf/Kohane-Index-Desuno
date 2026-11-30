@@ -3712,6 +3712,139 @@ section("wavetable set");
   ok("a morphing table moves between frames and the sampler reads between them",
     spread > 0.5 && mid > Math.min(atStart, atEnd) - 1e-9 && mid < Math.max(atStart, atEnd) + 1e-9 && mid !== atStart && mid !== atEnd,
     JSON.stringify({ frameSpread: Math.round(spread * 1000) / 1000, atStart, mid, atEnd }));
+
+  // The catalogue: two tiers with the sizes the module promises. The floors are exported so the
+  // numbers live in one place and this test does not keep a second copy of them.
+  const catalogue = wt.buildCatalogue();
+  const tier1 = catalogue.filter((e) => e.tier === 1);
+  const tier2 = catalogue.filter((e) => e.tier === 2);
+  ok("the catalogue holds its two tiers at the promised size",
+    tier1.length >= wt.TIER1_MIN && tier2.length >= wt.TIER2_MIN &&
+    catalogue.length === tier1.length + tier2.length,
+    JSON.stringify({ tier1: tier1.length, tier2: tier2.length, total: catalogue.length, floors: [wt.TIER1_MIN, wt.TIER2_MIN] }));
+
+  const ids = new Set(catalogue.map((e) => e.id));
+  ok("every catalogue entry has its own id", ids.size === catalogue.length,
+    JSON.stringify({ ids: ids.size, entries: catalogue.length }));
+
+  // The number that makes the catalogue a catalogue rather than a long list: how many entries actually
+  // measure differently from each other. A derived entry that measures the same as its parent is two
+  // rows pretending to be one, and a full-scale square pushed through a soft clip is exactly that
+  // because tanh of +/-1 normalises straight back to a square. Some collapse is arithmetic, not a bug,
+  // so the bar is a ratio rather than an equality.
+  const distinct = wt.distinctShapes(catalogue);
+  ok("most catalogue entries measure as a shape of their own", distinct >= Math.floor(catalogue.length * 0.8),
+    JSON.stringify({ distinct, entries: catalogue.length, ratio: Number((distinct / catalogue.length).toFixed(3)) }));
+
+  // A scan table is the layer above the catalogue: one family's variants as successive frames, so the
+  // morph position walks that family's own axis. Without it the catalogue is a shelf of single cycles
+  // and a note has nothing to sweep, which is the difference between a frame and a wavetable.
+  let scanBad = 0;
+  const scans = [];
+  for (const family of wt.WAVE_FAMILIES) {
+    const name = `scan-${family.id}`;
+    const table = wt.buildTable(name);
+    if (table.frames.length !== family.values.length) scanBad++;
+    if (table.frames[0].morph !== 0 || table.frames[table.frames.length - 1].morph !== 1) scanBad++;
+    const first = table.frames[0].layers[0];
+    const last = table.frames[table.frames.length - 1].layers[0];
+    let spread = 0;
+    for (let i = 0; i < wt.FRAME_SIZE; i++) spread = Math.max(spread, Math.abs(first[i] - last[i]));
+    if (!(spread > 0.3)) scanBad++;
+    scans.push({ table: name, frames: table.frames.length, spread: Number(spread.toFixed(3)) });
+  }
+  ok("a scan table walks its family's axis from its first frame to its last",
+    scanBad === 0 && scans.length === wt.WAVE_FAMILIES.length,
+    JSON.stringify({ tables: scans.length, weakestSpread: Math.min(...scans.map((s) => s.spread)), scans }));
+
+  // The sampler has to read between two frames rather than snapping to one of them, which is what
+  // makes a scan continuous. Halfway between the first and last frame of a five-frame table is not
+  // either endpoint, and the value there is what `sampleTable` interpolates.
+  const scanSaw = wt.buildTable("scan-saw");
+  const atFirst = wt.sampleTable(scanSaw, 0, 0, 0.25);
+  const atHalf = wt.sampleTable(scanSaw, 0.5, 0, 0.25);
+  const atLast = wt.sampleTable(scanSaw, 1, 0, 0.25);
+  ok("the sampler reads between a scan table's frames instead of snapping",
+    atHalf !== atFirst && atHalf !== atLast &&
+    atHalf > Math.min(atFirst, atLast) - 1e-9 && atHalf < Math.max(atFirst, atLast) + 1e-9,
+    JSON.stringify({ atFirst, atHalf, atLast }));
+}
+
+// ---------------------------------------------------------------- oscillator modes
+section("oscillator modes");
+{
+  const sm = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "synth.mjs")).href);
+  const RATE = 48000;
+  const DUR = 0.4;
+  const FRAMES = Math.round(DUR * RATE);
+  // A4 is 440 Hz, so 0.4 s of it is 176 cycles. Every number below is a multiple of that or a closed
+  // form the mode's own arithmetic predicts; none of them is "it produced something".
+  const one = (note) => sm.synthesize({
+    sampleRate: RATE,
+    adsr: { a: 0, d: 0, s: 1, r: 0.001 },
+    notes: [{ t: 0, dur: DUR, pitch: 69, vel: 1, ...note }],
+  });
+  const xing = (samples) => {
+    let c = 0;
+    let p = 0;
+    for (let i = 0; i < FRAMES; i++) { if (p <= 0 && samples[i] > 0) c++; p = samples[i]; }
+    return c;
+  };
+
+  const base = xing(one({ wave: "sine" }).samples);
+  ok("a plain sine at A4 crosses zero once per cycle", base === 176, `${base} crossings in ${DUR} s`);
+
+  // Hard sync is defined by that multiple: the slave runs `ratio` times faster and is reset by the
+  // master, so at ratio 1 it is the master itself and at 3 it is three times as many cycles, exactly.
+  const sync1 = xing(one({ wave: "sync", ratio: 1 }).samples);
+  const sync3 = xing(one({ wave: "sync", ratio: 3 }).samples);
+  ok("hard sync at an integer ratio multiplies the crossings by that ratio",
+    sync1 === base && sync3 === base * 3,
+    JSON.stringify({ base, sync1, sync3 }));
+
+  // A mode at its neutral setting has to be the plain wave sample for sample. Anything else means the
+  // mode leaves a mark that the setting says it does not.
+  const plainSine = one({ wave: "sine" }).samples;
+  const amZero = one({ wave: "am", ratio: 2, depth: 0 }).samples;
+  let amDrift = 0;
+  for (let i = 0; i < FRAMES; i++) amDrift = Math.max(amDrift, Math.abs(plainSine[i] - amZero[i]));
+  const plainSquare = one({ wave: "square" }).samples;
+  const pwmZero = one({ wave: "pwm", width: 0.5, depth: 0 }).samples;
+  let pwmDrift = 0;
+  for (let i = 0; i < FRAMES; i++) pwmDrift = Math.max(pwmDrift, Math.abs(plainSquare[i] - pwmZero[i]));
+  ok("a modulation mode at zero depth is the plain wave, sample for sample",
+    amDrift === 0 && pwmDrift === 0,
+    JSON.stringify({ amDrift, pwmDrift }));
+
+  // Amplitude modulation at an octave ratio and full depth has a closed form: with b = 2a the gain is
+  // 1 - (0.5 - 0.5 cos 2a) = cos^2 a, so the output is sin a * cos^2 a. Its continuous maximum is
+  // 2/(3*sqrt(3)) at sin a = 1/sqrt(3), which is 0.3849002.
+  //
+  // The sampled peak sits just under that, because 48 kHz does not happen to place a sample exactly at
+  // that phase - the gap measured 6.46e-6. So this is three statements: the peak never exceeds the
+  // continuous maximum, it comes within a hundredth of a percent of it, and the trough mirrors it.
+  const amFull = one({ wave: "am", ratio: 2, depth: 1 });
+  const closedForm = 2 / (3 * Math.sqrt(3));
+  const gap = closedForm - amFull.peaks.max;
+  ok("full-depth amplitude modulation at an octave ratio peaks at the closed form 2/(3*sqrt(3))",
+    amFull.peaks.max <= closedForm && gap < 1e-4 && Math.abs(amFull.peaks.min + amFull.peaks.max) < 1e-12,
+    JSON.stringify({ peak: amFull.peaks.max, closedForm: Number(closedForm.toFixed(7)), gap: Number(gap.toExponential(2)) }));
+
+  // Phase modulation puts its energy into sidebands, so the waveform crosses zero far more often than
+  // the carrier while its rms stays inside the unit bound. That is the difference between a mode that
+  // changes the spectrum and one that merely changes the pitch.
+  const fm = one({ wave: "fm", ratio: 2, index: 1.5 });
+  const plainer = one({ wave: "sine" });
+  const rmsOf = (s) => { let e = 0; for (let i = 0; i < FRAMES; i++) e += s[i] * s[i]; return Math.sqrt(e / FRAMES); };
+  ok("phase modulation adds sidebands instead of only shifting the pitch",
+    xing(fm.samples) > base * 4 && rmsOf(fm.samples) < rmsOf(plainer.samples),
+    JSON.stringify({ base, fm: xing(fm.samples), fmRms: Number(rmsOf(fm.samples).toFixed(5)), sineRms: Number(rmsOf(plainer.samples).toFixed(5)) }));
+
+  // The modes are refused by the same message as the plain waves when a name is unknown, so a typo
+  // names the whole set rather than half of it.
+  let refusedMode = false;
+  try { one({ wave: "hardfm" }); } catch (e) { refusedMode = /unknown wave/.test(String(e && e.message)) && /pwm/.test(String(e && e.message)); }
+  ok("an unknown oscillator name is refused with the whole set listed", refusedMode, "sine, square, saw, triangle, noise, fm, am, sync, pwm");
 }
 
 // ---------------------------------------------------------------- daw project

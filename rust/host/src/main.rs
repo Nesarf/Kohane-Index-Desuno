@@ -112,13 +112,22 @@ fn main() {
         let prog_path = std::env::var("KID_FL_PROGPATH")
             .unwrap_or_else(|_| String::from(r"C:\Program Files\Image-Line"));
         let log_path = std::env::temp_dir().join("kid-fruity-trace.log");
-        let status = std::process::Command::new(&host_exe)
+        let mut command = std::process::Command::new(&host_exe);
+        command
             .arg(&plugin_path)
             .arg(&prog_path)
             .arg(&log_path)
             .env("PROBE_WAV", &out_path)
-            .env("PROBE_PARAMS", "6")
-            .status();
+            .env("PROBE_PARAMS", "6");
+        // The shape and the pitch are the two things a caller might want to vary, so they pass
+        // through instead of being fixed here.
+        if let Ok(shape) = std::env::var("KID_FL_SHAPE") {
+            command.env("PROBE_SHAPE", shape);
+        }
+        if let Ok(pitch) = std::env::var("KID_FL_PITCH") {
+            command.env("PROBE_PITCH", pitch);
+        }
+        let status = command.status();
         match status {
             Ok(code) => println!("host    : {host_exe} exited {code}"),
             Err(error) => {
@@ -129,7 +138,8 @@ fn main() {
         match measure_wav(&out_path) {
             Some((peak, rms, crossings, frames, rate)) => {
                 println!(
-                    "render  : {out_path} ({frames} frames, {rate} Hz, peak {peak:.6}, rms {rms:.6})"
+                    "render  : {out_path} ({frames} frames, {rate} Hz, peak {peak:.6}, rms {rms:.6}, crest {:.4})",
+                    if rms > 0.0 { peak as f64 / rms } else { 0.0 }
                 );
                 // The count is over the whole file, so dividing by its duration in seconds gives
                 // a frequency.  A caller can hold that against the pitch it asked for.
