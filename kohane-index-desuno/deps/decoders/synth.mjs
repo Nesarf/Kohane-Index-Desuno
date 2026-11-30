@@ -497,6 +497,13 @@ export function synthesize(score) {
   }
   const defaultFilter = parseFilter(score.filter);
   const defaultPitchEnv = parsePitchEnv(score.pitchEnv);
+  // The four mode parameters travel the way the wave does: the score's are the voice's defaults and a
+  // note may name its own. Both paths run the same clamp, so a score cannot reach a value a note
+  // cannot - otherwise "depth 1" would mean two different things depending on where it was written.
+  const defaultRatio = Number.isFinite(Number(score.ratio)) && Number(score.ratio) > 0 ? Number(score.ratio) : 2;
+  const defaultIndex = Number.isFinite(Number(score.index)) ? Math.max(0, Number(score.index)) : 1;
+  const defaultDepth = Number.isFinite(Number(score.depth)) ? Math.max(0, Math.min(1, Number(score.depth))) : 0.5;
+  const defaultWidth = Number.isFinite(Number(score.width)) ? Math.max(0.02, Math.min(0.98, Number(score.width))) : 0.5;
   const auto = resolveAutomation(score.automation);
   const autoCutoff = auto && auto.cutoff ? auto.cutoff : null;
   const autoMorph = auto && auto.morph ? auto.morph : null;
@@ -549,10 +556,10 @@ export function synthesize(score) {
       // The four mode parameters, defaulted so a note that names only the mode still sounds like
       // something: an octave ratio is harmonic, a half-depth swing is audible without being a ring,
       // and a half-width rectangle is the square the pulse mode modulates away from.
-      modRatio: Number.isFinite(Number(n.ratio)) && Number(n.ratio) > 0 ? Number(n.ratio) : 2,
-      modIndex: Number.isFinite(Number(n.index)) ? Math.max(0, Number(n.index)) : 1,
-      depth: Number.isFinite(Number(n.depth)) ? Math.max(0, Math.min(1, Number(n.depth))) : 0.5,
-      width: Number.isFinite(Number(n.width)) ? Math.max(0.02, Math.min(0.98, Number(n.width))) : 0.5,
+      modRatio: Number.isFinite(Number(n.ratio)) && Number(n.ratio) > 0 ? Number(n.ratio) : defaultRatio,
+      modIndex: Number.isFinite(Number(n.index)) ? Math.max(0, Number(n.index)) : defaultIndex,
+      depth: Number.isFinite(Number(n.depth)) ? Math.max(0, Math.min(1, Number(n.depth))) : defaultDepth,
+      width: Number.isFinite(Number(n.width)) ? Math.max(0.02, Math.min(0.98, Number(n.width))) : defaultWidth,
       modPhase: 0,
       smp: sampleName === null ? null : sampleTable.get(sampleName),
       tbl,

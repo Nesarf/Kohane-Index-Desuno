@@ -4215,6 +4215,84 @@ section("daw project");
       r1.filter === "lowpass" && r1.cutoff === 300 && r1.pitchEnv === null &&
       r2.table === "pulse" && r2.wave === "saw",
       JSON.stringify({ kick: r0, bass: r1, arp: r2 }));
+
+    // ---- the four modulated modes through the project layer
+    //
+    // The synthesizer has had phase modulation, amplitude modulation, hard sync and pulse-width
+    // modulation since the catalogue round, but a project could not name one: the document's own
+    // oscillator list stopped at the five plain waves, and the four shaping parameters never travelled
+    // from an instrument to the notes. So the capability existed and no project could reach it, which
+    // is the shape of a feature that is missing while looking finished.
+    const modeDeps = { synthesize: synthMod.synthesize, mixStems: mixMod.mixStems, panCoeffs: mixMod.panCoeffs };
+    const modeDoc = (instrument, notes = [{ t: 0, dur: 0.4, pitch: 69 }], clipInstrument) => ({
+      format: "kohane-daw-project", version: 1, tempo: 120,
+      tracks: [{
+        name: "lead",
+        clips: [{ atBar: 0, notes, ...(clipInstrument === undefined ? {} : { instrument: clipInstrument }) }],
+        instrument,
+      }],
+    });
+    const crossingsOf = (stem) => {
+      let c = 0;
+      for (let i = 1; i < stem.l.length; i++) if ((stem.l[i - 1] < 0) !== (stem.l[i] < 0)) c++;
+      return c;
+    };
+    const renderMode = (doc) => daw.renderProject(doc, modeDeps, { sampleRate: 48000 });
+
+    const plainVoice = renderMode(modeDoc({ wave: "square" }));
+    const fmVoice = renderMode(modeDoc({ wave: "fm", ratio: 3, index: 1.5 }));
+    const plainCross = crossingsOf(plainVoice.stems[0]);
+    const fmCross = crossingsOf(fmVoice.stems[0]);
+    const plainRms = rms(plainVoice.stems[0], 0, plainVoice.stems[0].l.length);
+    const fmRms = rms(fmVoice.stems[0], 0, fmVoice.stems[0].l.length);
+    ok("a project names a modulated mode and the render is not the plain wave",
+      fmCross > plainCross * 4 && fmRms < plainRms,
+      JSON.stringify({ plain: plainCross, fm: fmCross, plainRms: Number(plainRms.toFixed(4)), fmRms: Number(fmRms.toFixed(4)) }));
+
+    // The precedence is the one the wave already had: a note beats its clip, a clip beats the track.
+    const clipOver = renderMode(modeDoc({ wave: "sync", ratio: 2 }, undefined, { ratio: 7 }));
+    const noteOver = renderMode(modeDoc({ wave: "sync", ratio: 2 }, [{ t: 0, dur: 0.4, pitch: 69, ratio: 5 }], { ratio: 7 }));
+    ok("a clip sets the mode's own parameters and a note overrides the clip",
+      clipOver.receipt.tracks[0].modeParams.overridden.ratio === 1 &&
+      noteOver.receipt.tracks[0].modeParams.overridden.ratio === 1 &&
+      clipOver.receipt.tracks[0].modeParams.ratio === 2,
+      JSON.stringify({ track: clipOver.receipt.tracks[0].modeParams, note: noteOver.receipt.tracks[0].modeParams }));
+
+    // A parameter that reaches no reader is refused where it was written, in the project's own words.
+    let plainParamMessage = "";
+    try { renderMode(modeDoc({ wave: "saw", depth: 0.4 })); } catch (e) { plainParamMessage = e.message; }
+    ok("a modulated-mode parameter on a plain wave is refused by name",
+      plainParamMessage === `not a kohane project (track "lead" carries the modulated-mode parameter depth and names the plain wave "saw")`,
+      JSON.stringify({ got: plainParamMessage }));
+
+    let rangeMessage = "";
+    try { renderMode(modeDoc({ wave: "am", depth: 1.4 })); } catch (e) { rangeMessage = e.message; }
+    ok("a mode parameter outside its range is refused, not clamped in silence",
+      rangeMessage === `not a kohane project (track "lead" instrument depth 1.4 is out of range)`,
+      JSON.stringify({ got: rangeMessage }));
+
+    // The closed forms have to survive the trip through the document, or "depth" means something else
+    // here than it does one call down.
+    const amZero = renderMode(modeDoc({ wave: "am", ratio: 2, depth: 0 }));
+    const sineVoice = renderMode(modeDoc({ wave: "sine" }));
+    let zeroDrift = 0;
+    for (let i = 0; i < amZero.stems[0].l.length; i++) zeroDrift = Math.max(zeroDrift, Math.abs(amZero.stems[0].l[i] - sineVoice.stems[0].l[i]));
+    ok("zero depth through the project is the plain carrier, sample for sample", zeroDrift === 0,
+      JSON.stringify({ drift: zeroDrift }));
+
+    const syncOne = crossingsOf(renderMode(modeDoc({ wave: "sync", ratio: 1 })).stems[0]);
+    const syncThree = crossingsOf(renderMode(modeDoc({ wave: "sync", ratio: 3 })).stems[0]);
+    ok("an integer sync ratio multiplies the crossings through the project too",
+      syncOne > 0 && Math.abs(syncThree / syncOne - 3) < 0.02,
+      JSON.stringify({ ratio1: syncOne, ratio3: syncThree, factor: Number((syncThree / syncOne).toFixed(3)) }));
+
+    // And the receipt carries the mode, because a caller reading only the receipt should not have to
+    // guess which of the nine oscillators the track ended up on.
+    const modeReceipt = fmVoice.receipt.tracks[0];
+    ok("the receipt reports the mode and the parameters that reached it",
+      modeReceipt.mode === "fm" && modeReceipt.modeParams.ratio === 3 && modeReceipt.modeParams.index === 1.5 &&
+      modeReceipt.modeParams.depth === 0.5 && modeReceipt.modeParams.width === 0.5,
+      JSON.stringify(modeReceipt.modeParams));
   }
 }
 

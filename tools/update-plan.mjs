@@ -323,6 +323,27 @@ if (!appliedRounds.includes(ROUND14)) {
 
 }
 
+const ROUND15 = "the modulated modes reach a project";
+// ---------------------------------------------------------------- ROUND15
+if (!appliedRounds.includes(ROUND15)) {
+  appliedRounds.push(ROUND15);
+  // A capability that exists one layer down and cannot be named one layer up is missing while it
+  // looks finished. This round closed that gap and found the reason it could stay open.
+  plan.status.languages.lines = { js: 27629, rust: 12767, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.8%", rust: "30.4%", csharp: "3.8%" };
+  plan.status.languages.bytes = { js: 1535541, rust: 504942, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 41990;
+  plan.status.languages.movement =
+    "All of the growth is JS, and it is the smallest a round has been in a while: 237 lines net, of which 78 are assertions in tools/selfcheck.mjs and the rest is the project layer learning to name what the synthesizer could already do. Rust did not move at all, which is the point of the mirror having been finished first - a mode that already exists on both sides does not need a second implementation to become reachable through a document.";
+  plan.status.asOf = "2026-12-01 (a project names a modulated mode, and a project built in memory is checked before it renders)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the four modulated modes stopped being something only a direct caller could reach. The synthesizer has taken them since the catalogue round, but the project layer kept its own oscillator list - sine, square, saw, triangle, noise - so a document asking for phase modulation was refused as 'not a kohane oscillator' while the thing it named was right there one call down. The parameters had the same gap: ratio, index, depth and width were read off a note and nowhere else, so an instrument carrying them had no way to pass them on. Both are closed now, and the parameters travel the same three levels the wave already did - the track's instrument is the voice, a clip's instrument is that clip's defaults, the note wins - each sent only when something actually wrote it, because passing undefined is indistinguishable from asking for the synthesizer's default. The reason this could stay broken was more interesting than the bug: the project document's checks lived inside readProject alone, so anything that arrived as bytes was checked and anything a caller built in memory went straight to the renderer. validateDoc is now its own exported function and renderProject calls it too, which is what turned three silent no-ops into three refusals with the field and the value named. Judged by arithmetic through the whole path rather than by a direct synthesizer call: fm at ratio 3 index 1.5 against a square at the same pitch reads 7127 zero crossings to 395 with a lower rms, 0.3516 against 0.4973, which is the same shape the synthesizer section measures one layer down; hard sync at an integer ratio multiplies the crossings by 3.005; amplitude modulation at depth 0 against a plain sine drifts by exactly 0 across every frame of the render, so the neutral setting is still neutral after the document conversion; a clip's ratio reaches the render and a note overrides it, both counted in the receipt; and a mode parameter written on a plain wave, or outside the range its field lives in, is refused where it was written instead of being clamped in silence. The receipt carries the mode and what actually reached it, because a caller reading only the receipt should not have to guess which of the nine oscillators a track ended up on.";
+  plan.status.judges.selfcheck = "690 assertions, 0 failing";
+  plan.status.nextStep =
+    "What is left is breadth on three axes and two old defects that have not moved in months. The first axis is the wavetable: the nine scan tables carry five or six frames because a family has five or six variants, and the sampler already interpolates between frames, so the builder is the only thing standing between here and a 64-frame axis per family. The second is the FL host, where oscillator 1 of three has been driven and the other two sit at instance+0x160 with a 0x24 stride, unverified. The third is the wasm target, which still has no byte-taking form for sf2, fxp or lm4. The two defects are unchanged: the post-render teardown still faults with 0xC000041D after the WAV is closed, and Soundgoodizer still dies in its constructor at [host+0x30]. COMPILE remains unstarted and the FLP side still waits on a control sample for event 233. The project layer itself is now closed to silent no-ops, so the next field to add there has somewhere to be checked.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

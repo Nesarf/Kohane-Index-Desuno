@@ -53,7 +53,24 @@
 // rendering the fallback oscillator instead would be a quiet lie about the track.
 
 const MARKER = "kohane-daw-project";
+// The plain waves are a function of phase alone. The four modes are not, and that is why they are a
+// separate list rather than four more entries: a project may name one in `wave`, but the parameters
+// that shape it - ratio, index, depth, width - have nothing to say to a plain wave, so the two travel
+// differently and are checked differently.
 const WAVES = ["sine", "square", "saw", "triangle", "noise"];
+const MODES = ["fm", "am", "sync", "pwm"];
+// What a `wave` field is allowed to be. A project naming one of these is naming something the
+// synthesizer can render, which is the only question this list answers.
+const OSCILLATORS = [...WAVES, ...MODES];
+// The four mode parameters, with the range each one lives in and whether zero is its own answer.
+// `ratio` is a multiplier of the carrier, so it is positive and unbounded; the other three are
+// positions and closed forms at their ends, which is what makes "depth 0 is the plain wave" true.
+const MODE_FIELDS = {
+  ratio: (v) => Number.isFinite(v) && v > 0,
+  index: (v) => Number.isFinite(v) && v >= 0,
+  depth: (v) => Number.isFinite(v) && v >= 0 && v <= 1,
+  width: (v) => Number.isFinite(v) && v >= 0.02 && v <= 0.98,
+};
 // Two of these the mixer multiplies by, and two of them the synthesizer reads per frame. Keeping
 // them in one list is what lets the document say "a lane" without saying which side acts on it.
 const AUTOMATION_PARAMS = ["gain", "pan", "cutoff", "morph"];
@@ -85,6 +102,18 @@ export function readProject(buf) {
   let doc;
   try { doc = JSON.parse(Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf)); }
   catch { throw new Error("not a kohane project (the bytes are not the container's JSON envelope)"); }
+  return validateDoc(doc);
+}
+
+/**
+ * Everything a project must be before anything reads it.
+ *
+ * This is exported and called from both directions: `readProject` runs it on bytes that arrived from
+ * somewhere, and `renderProject` runs it on a document a caller built in memory. It used to live
+ * inside `readProject` alone, which meant a hand-built project could carry a mode parameter on a plain
+ * wave and have the renderer drop it without a word - the quiet kind of wrong this file keeps naming.
+ */
+export function validateDoc(doc) {
   if (!doc || doc.format !== MARKER) throw new Error(`not a kohane project (missing the ${MARKER} marker)`);
   if (doc.version !== 1) throw new Error(`not a kohane project (unknown version ${JSON.stringify(doc.version)})`);
   if (!Array.isArray(doc.tracks) || !doc.tracks.length) throw new Error("not a kohane project (a project needs at least one track)");
@@ -99,7 +128,17 @@ export function readProject(buf) {
       if (!Array.isArray(c.notes)) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} has no notes list)`);
       for (const n of c.notes) {
         if (!isNum(n.t) || !isNum(n.dur) || !Number.isInteger(n.pitch)) throw new Error(`not a kohane project (a note on ${JSON.stringify(t.name)} is not a {t, dur, pitch} event)`);
-        if (n.wave !== undefined && !WAVES.includes(n.wave)) throw new Error(`not a kohane project (note wave ${JSON.stringify(n.wave)} is not a kohane oscillator)`);
+        if (n.wave !== undefined && !OSCILLATORS.includes(n.wave)) throw new Error(`not a kohane project (note wave ${JSON.stringify(n.wave)} is not a kohane oscillator)`);
+        // A mode parameter on a note that names a plain wave is the same quiet wrong as a lane with
+        // nothing to drive: the number is in the document and nothing reads it.
+        for (const key of ["ratio", "index", "depth", "width"]) {
+          if (n[key] !== undefined && !MODE_FIELDS[key](n[key])) {
+            throw new Error(`not a kohane project (note ${key} ${JSON.stringify(n[key])} is not a value the ${key === "ratio" ? "ratio" : "mode"} reads)`);
+          }
+          if (n[key] !== undefined && n.wave !== undefined && !MODES.includes(n.wave)) {
+            throw new Error(`not a kohane project (note ${key} is a modulated-mode parameter, and the note names the plain wave ${JSON.stringify(n.wave)})`);
+          }
+        }
         if (n.morph !== undefined && !(isNum(n.morph) && n.morph >= 0 && n.morph <= 1)) throw new Error(`not a kohane project (note morph ${JSON.stringify(n.morph)} is not a position in 0..1)`);
         if (n.layer !== undefined && !(Number.isInteger(n.layer) && n.layer >= 0)) throw new Error(`not a kohane project (note layer ${JSON.stringify(n.layer)} is not a harmonic layer index)`);
         if (n.table !== undefined && !isStr(n.table)) throw new Error(`not a kohane project (note table ${JSON.stringify(n.table)} is not a table name)`);
@@ -137,8 +176,16 @@ export function readProject(buf) {
         const inst = c.instrument;
         if (!inst || typeof inst !== "object" || Array.isArray(inst)) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} instrument is not an object)`);
         if (inst.adsr !== undefined) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} carries its own ADSR, and the synth takes one ADSR per score - cutting the stem per clip is the per-clip stems layer)`);
-        if (inst.wave !== undefined && !WAVES.includes(inst.wave)) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} names the oscillator ${JSON.stringify(inst.wave)}, which is not a kohane oscillator)`);
+        if (inst.wave !== undefined && !OSCILLATORS.includes(inst.wave)) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} names the oscillator ${JSON.stringify(inst.wave)}, which is not a kohane oscillator)`);
         if (inst.table !== undefined && !isStr(inst.table)) throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} table ${JSON.stringify(inst.table)} is not a table name)`);
+        for (const key of ["ratio", "index", "depth", "width"]) {
+          if (inst[key] !== undefined && !MODE_FIELDS[key](inst[key])) {
+            throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} instrument ${key} ${JSON.stringify(inst[key])} is out of range)`);
+          }
+          if (inst[key] !== undefined && inst.wave !== undefined && !MODES.includes(inst.wave)) {
+            throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} carries the modulated-mode parameter ${key} and names the plain wave ${JSON.stringify(inst.wave)})`);
+          }
+        }
         for (const key of ["filter", "pitchEnv"]) {
           if (inst[key] !== undefined && (!inst[key] || typeof inst[key] !== "object" || Array.isArray(inst[key]))) {
             throw new Error(`not a kohane project (a clip on ${JSON.stringify(t.name)} instrument ${key} is not an object)`);
@@ -151,8 +198,16 @@ export function readProject(buf) {
       if (!inst || typeof inst !== "object" || Array.isArray(inst)) throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} instrument is not an object)`);
       // The oscillator name is checked here rather than defaulted in the renderer: a project that asks
       // for an oscillator nobody has should hear about it where it was written.
-      if (inst.wave !== undefined && !WAVES.includes(inst.wave)) throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} names the oscillator ${JSON.stringify(inst.wave)}, which is not a kohane oscillator)`);
+      if (inst.wave !== undefined && !OSCILLATORS.includes(inst.wave)) throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} names the oscillator ${JSON.stringify(inst.wave)}, which is not a kohane oscillator)`);
       if (inst.table !== undefined && !isStr(inst.table)) throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} table ${JSON.stringify(inst.table)} is not a table name)`);
+      for (const key of ["ratio", "index", "depth", "width"]) {
+        if (inst[key] !== undefined && !MODE_FIELDS[key](inst[key])) {
+          throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} instrument ${key} ${JSON.stringify(inst[key])} is out of range)`);
+        }
+        if (inst[key] !== undefined && inst.wave !== undefined && !MODES.includes(inst.wave)) {
+          throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} carries the modulated-mode parameter ${key} and names the plain wave ${JSON.stringify(inst.wave)})`);
+        }
+      }
       for (const key of ["filter", "pitchEnv"]) {
         if (inst[key] !== undefined && (!inst[key] || typeof inst[key] !== "object" || Array.isArray(inst[key]))) {
           throw new Error(`not a kohane project (track ${JSON.stringify(t.name)} instrument ${key} is not an object)`);
@@ -208,6 +263,10 @@ export function expandClip(clip, secondsPerBar) {
     pitch: n.pitch,
     vel: n.vel === undefined ? 1 : n.vel,
     ...carry(n, "wave"),
+    ...carry(n, "ratio"),
+    ...carry(n, "index"),
+    ...carry(n, "depth"),
+    ...carry(n, "width"),
     ...carry(n, "table"),
     ...carry(n, "morph"),
     ...carry(n, "layer"),
@@ -340,6 +399,9 @@ export function projectBars(doc) {
  * file.
  */
 export function renderProject(doc, deps, options = {}) {
+  // The same gate the byte path goes through: a project built in memory is not more trusted than one
+  // that arrived as bytes, and the fields that make a render quiet are exactly the ones this catches.
+  validateDoc(doc);
   const { synthesize, mixStems, panCoeffs, readKit, renderKit } = deps;
   // The table set rides in deps rather than in the document: it is megabytes of frames, and the
   // project only records which of them a track asked for.
@@ -385,7 +447,7 @@ export function renderProject(doc, deps, options = {}) {
       stems.push({ l, r, frames, route: isStr(track.route) ? track.route : "master" });
       receipt.tracks.push({ name: track.name, kind: "sampler", notes: notes.length, frames, voices: rendered.receipt && rendered.receipt.voices, gain, pan });
     } else {
-      const wave = WAVES.includes(inst.wave) ? inst.wave : "square";
+      const wave = OSCILLATORS.includes(inst.wave) ? inst.wave : "square";
       const table = isStr(inst.table) ? inst.table : null;
       if (table !== null && !(tableSet && tableSet[table])) {
         throw new Error(`track ${JSON.stringify(track.name)} names the table ${JSON.stringify(table)}, and the renderer was handed ${tableSet ? "a set that does not hold it" : "no table set"}`);
@@ -410,6 +472,14 @@ export function renderProject(doc, deps, options = {}) {
         adsr: inst.adsr,
         filter: inst.filter,
         pitchEnv: inst.pitchEnv,
+        // The instrument's mode parameters are the voice's defaults, and a clip or a note that names
+        // its own wins - the same precedence the wave already had. Only what was written is sent:
+        // passing `undefined` through would be indistinguishable from a caller asking for the
+        // synthesizer's default, which is what leaving it out already means.
+        ...(isNum(inst.ratio) ? { ratio: inst.ratio } : {}),
+        ...(isNum(inst.index) ? { index: inst.index } : {}),
+        ...(isNum(inst.depth) ? { depth: inst.depth } : {}),
+        ...(isNum(inst.width) ? { width: inst.width } : {}),
         ...(table === null ? {} : { table }),
         ...(tableSet === null ? {} : { tables: tableSet }),
         ...(lanes.length === 0 ? {} : { automation: lanes }),
@@ -421,6 +491,27 @@ export function renderProject(doc, deps, options = {}) {
       stems.push({ l, r, frames, route: isStr(track.route) ? track.route : "master" });
       receipt.tracks.push({
         name: track.name, kind: "synth", wave, table, notes: notes.length, frames, gain, pan,
+        // A modulated mode is reported with the parameters that actually reached the synthesizer, and
+        // with how many notes named their own. The receipt is not a copy of the document: it says what
+        // the render did, so a reader can see a depth the instrument set and a clip overrode without
+        // reading both.
+        ...(MODES.includes(wave)
+          ? {
+              mode: wave,
+              modeParams: {
+                ratio: isNum(inst.ratio) ? inst.ratio : 2,
+                index: isNum(inst.index) ? inst.index : 1,
+                depth: isNum(inst.depth) ? inst.depth : 0.5,
+                width: isNum(inst.width) ? inst.width : 0.5,
+                overridden: {
+                  ratio: notes.filter((n) => n.ratio !== undefined).length,
+                  index: notes.filter((n) => n.index !== undefined).length,
+                  depth: notes.filter((n) => n.depth !== undefined).length,
+                  width: notes.filter((n) => n.width !== undefined).length,
+                },
+              },
+            }
+          : {}),
         filter: inst.filter ? (inst.filter.type || "lowpass") : null,
         cutoff: inst.filter && isNum(inst.filter.cutoff) ? inst.filter.cutoff : null,
         pitchEnv: inst.pitchEnv && isNum(inst.pitchEnv.amount) ? inst.pitchEnv.amount : null,
@@ -443,7 +534,7 @@ export const capabilities = {
   kohaneName: "Kohane Bassline Project",
   container: "kbd",
   read: { level: "full", detail: "a project read back with every track, clip, note, automation point and marker checked; a duplicate track name, a clip without a bar, or a note that is not a {t, dur, pitch} event is refused" },
-  decode: { level: "full", detail: "render a project to stems and a mix: time in the document is in bars, converted once at the clip, oscillator and sampler tracks both supported, the oscillator side carrying the synth's filter, pitch ramp and wavetable voice, a clip allowed its own instrument (the shaping fields laid under that clip's notes, the note winning, and a clip ADSR refused because a stem takes one), gain and pan automation sampled per track and cutoff and morph automation handed to the synth as lanes in seconds - those two writable on a clip as well, where the points fold into the track's one curve, the clip winning a shared bar and two clips carrying the same lane refused for overlapping - a track or a clip that names a table the renderer was not handed refused by name, a synthesis lane on a track with nothing to drive refused by name, and a clip-level gain or pan lane refused because the mixer multiplies one of each per stem" },
+  decode: { level: "full", detail: "render a project to stems and a mix: time in the document is in bars, converted once at the clip, oscillator and sampler tracks both supported, the oscillator side carrying the synth's filter, pitch ramp, wavetable voice and the four modulated modes with the ratio, index, depth and width that shape them, those parameters travelling the same three levels the wave does (instrument, then the clip's own instrument, then the note), a clip allowed its own instrument (the shaping fields laid under that clip's notes, the note winning, and a clip ADSR refused because a stem takes one), gain and pan automation sampled per track and cutoff and morph automation handed to the synth as lanes in seconds - those two writable on a clip as well, where the points fold into the track's one curve, the clip winning a shared bar and two clips carrying the same lane refused for overlapping - a track or a clip that names a table the renderer was not handed refused by name, a synthesis lane on a track with nothing to drive refused by name, and a clip-level gain or pan lane refused because the mixer multiplies one of each per stem" },
   encode: { level: "full", detail: "write the project document" },
-  verifiedAgainst: "the selfcheck daw project section: a two-track project round-trips field for field, bar time follows the tempo, a clip's notes land at the bar it says, automation is read between its points, a cutoff lane measured in bars reaches the synth as seconds and changes the render, two clips on one track sweep to different cutoffs and both reach the stem, a clip's point wins the bar it shares with the track's, two clips on one track play two different oscillators and the render hears both, a clip's own filter changes its stem while the track's filter stays the default, a note's own wave overrides the clip's, a clip carrying an ADSR and a clip naming a table the renderer was not handed are refused, a clip-level gain lane and two overlapping clips carrying one lane are refused, a lane with nothing to drive is refused, an unknown automation parameter and a duplicate track name are refused",
+  verifiedAgainst: "the selfcheck daw project section: a two-track project round-trips field for field, bar time follows the tempo, a clip's notes land at the bar it says, automation is read between its points, a cutoff lane measured in bars reaches the synth as seconds and changes the render, two clips on one track sweep to different cutoffs and both reach the stem, a clip's point wins the bar it shares with the track's, two clips on one track play two different oscillators and the render hears both, a clip's own filter changes its stem while the track's filter stays the default, a note's own wave overrides the clip's, a clip carrying an ADSR and a clip naming a table the renderer was not handed are refused, a clip-level gain lane and two overlapping clips carrying one lane are refused, a lane with nothing to drive is refused, an unknown automation parameter and a duplicate track name are refused, and for the modulated modes: a project naming one renders crossings far above the plain wave at the same pitch with a lower rms, a clip's mode parameter reaches the render and a note overrides it with both counted in the receipt, a mode parameter written on a plain wave and one outside its range are both refused by name rather than clamped or dropped, zero depth reproduces the plain carrier sample for sample through the whole project path, an integer sync ratio multiplies the crossings, and the receipt reports the mode and what reached it",
 };
