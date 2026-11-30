@@ -3033,14 +3033,11 @@ section("kbi preset conversion");
     Buffer.from(conv2.params, "base64").equals(Buffer.from([1, 2, 3, 4, 5, 6])),
     JSON.stringify({ name: conv2.name, source: conv2.source }));
 
-  // The op surface: convert one fixture file to disk and read it back.
-  // Pinned to JS on purpose, and pinned HERE rather than inherited from an earlier setting: the kba
-  // section lifts the global pin so the bridge can answer, and the line that used to restore it sat
-  // inside an `if` that only runs when this machine has the real SoundFont corpus. On CI it does not,
-  // so the restore never happened and this judge silently started comparing the Rust answer against
-  // fields only the JS implementation produces. Local green, CI red - the exact shape of a setting
-  // that depends on a file.
-  process.env.KOHANE_RUST_BRIDGE = "0";
+  // The op surface: convert one fixture file to disk and read it back. Both halves are answered by
+  // the rust core now - its convert branch and the read branch added this round - so the bridge stays
+  // on for this whole section. The batch call below still reaches the JS implementation because the
+  // dispatch answers handled:false for a directory, and the loop in the tool falls through on that.
+  delete process.env.KOHANE_RUST_BRIDGE;
   const fxpFile = path.join(TMP, "fixture.fxp");
   fs.writeFileSync(fxpFile, fxpFixture);
   const kbiOut = path.join(TMP, "fixture.kbi");

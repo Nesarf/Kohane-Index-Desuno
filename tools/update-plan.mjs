@@ -569,6 +569,25 @@ if (!appliedRounds.includes(ROUND26)) {
     "Next are kbi and ztdw, both with a precise boundary: their read paths retire and their write paths stay, because dispatch_kbi answers handled:false for the directory batch and dispatch_ztdw answers it for --out. Each deletion brings the same question - which judge was really comparing two implementations - and the answer has to be written down either as a contract that survives or as a loss that is named. mix stays until the export writers move to Rust, and that is a project rather than an op. Separately, the C# workstation's three guards are still unbuilt: a request timeout, a cancellation token on every bridge call, and single-flight on the analyze entry.";
 }
 
+const ROUND27 = "the kbi reader retires behind a dispatch entry that was missing";
+// ---------------------------------------------------------------- ROUND27
+if (!appliedRounds.includes(ROUND27)) {
+  appliedRounds.push(ROUND27);
+  plan.status.languages.lines = { js: 27919, rust: 13336, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.1%", rust: "31.1%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1593102, rust: 539037, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42884;
+  plan.status.languages.movement =
+    "Rust gained forty lines and JS twenty, so the ratio moved the other way for the first time in three rounds. That is the honest shape of this step: the kbi reader could not retire until the dispatch carried a read branch, and writing that branch is Rust work that has to exist before the deletion means anything.";
+  plan.status.asOf = "2026-12-01 (the kbi reader retires, behind a dispatch branch that had to be written first)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the kbi reader retired, and it cost Rust code to make possible. The crate has carried read_kbi since the container was written - the CLI names it - and the dispatch had no branch that reached it, so the JS tool was the only thing that could answer a .kbi read. Adding that branch is the same shape as sf2's move last week: the parser was never the problem, the entry point was. Forty lines of Rust later the read path is dispatchable, the JS body is a named refusal, and the section's judges are green with the bridge on - including the FabFilter conversion, which turns out to report sourceFormat from the Rust side too, so that judge did not need weakening after all. The batch conversion still reaches JS because the dispatch answers handled:false for a directory, and the fall-through in the tool is what makes that work rather than fail. One thing this round establishes for the rest of the map: an op retires when the Rust side answers every branch of it that the JS side answers. kbi now answers read and convert, and hands only the batch back. ztdw already carries a path branch, so its read is retirable next. mix and export never will be until the export writers exist in Rust - dispatch_mix says so in its own answer.";
+  plan.status.judges.selfcheck = "687 assertions, 0 failing";
+  plan.status.nextStep =
+    "ztdw is next and it is the same operation: its dispatch takes path and source already, its out branch hands the WAV staging back to JS, and its JS read body is therefore retirable while the writer stays. After that the read-side map is empty and the remaining JS is the write halves plus everything the dispatch has no branch for. mix and export wait on export writers in Rust, which is a project rather than an op. The FL host's open item is a data structure, the wasm goal is one key away, and the C# guards are in but were never seen by a compiler.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

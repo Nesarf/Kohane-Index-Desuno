@@ -398,11 +398,51 @@ fn dispatch_kbi(params: &Json) -> Json {
                 ("reason", Json::str("the directory batch conversion stays on JS for now")),
             ]);
         }
-        return Json::obj(vec![
-            ("ok", Json::Bool(false)),
-            ("op", Json::str("kbi")),
-            ("note", Json::str("kbi needs --out with --source")),
-        ]);
+        // The read half, which only the JS tool answered until now. read_kbi has been in the crate all
+        // along - the CLI names it - so this is the same shape of change as sf2's: the parser already
+        // took bytes and only the dispatch entry was missing. Adding it is what makes the JS reader
+        // retirable instead of deleted-and-mourned.
+        let path = str_arg(params, "path");
+        if path.is_empty() {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kbi")),
+                ("note", Json::str("kbi needs a .kbi path to read, or --source with --out to convert a preset")),
+            ]);
+        }
+        let buf = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                return Json::obj(vec![
+                    ("ok", Json::Bool(false)),
+                    ("op", Json::str("kbi")),
+                    ("note", Json::str(format!("cannot read {path}: {e}"))),
+                ])
+            }
+        };
+        return match crate::kbi::read_kbi(&buf) {
+            Ok(doc) => {
+                let get = |key: &str| doc.get(key).cloned().unwrap_or(Json::Null);
+                Json::obj(vec![
+                    ("ok", Json::Bool(true)),
+                    ("op", Json::str("kbi")),
+                    ("path", Json::str(&path)),
+                    ("format", get("format")),
+                    ("version", get("version")),
+                    ("name", get("name")),
+                    ("kind", get("kind")),
+                    ("role", get("role")),
+                    ("source", get("source")),
+                    ("params", get("params")),
+                    ("paramBytes", get("paramBytes")),
+                ])
+            }
+            Err(e) => Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kbi")),
+                ("note", Json::str(e)),
+            ]),
+        };
     }
     let bytes = match fs::read(&source) {
         Ok(b) => b,

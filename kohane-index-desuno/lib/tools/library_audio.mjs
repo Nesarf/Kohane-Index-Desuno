@@ -644,11 +644,15 @@ export const library_audio =   {
           }
         }
         if (!args.path) return { ok: false, op, note: "kbi needs a .kbi path to read, or --source with --out to convert one preset" };
-        try {
-          return Object.assign({ ok: true, op, path: args.path }, readKbi(fs.readFileSync(String(args.path))));
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // The reader is retired: the rust core answers it now that its dispatch carries a path branch
+        // of its own, which is what made this deletion possible rather than merely desirable. The
+        // converter above stays, because the dispatch handled that half from the start.
+        return {
+          ok: false,
+          op,
+          note: `kbi read is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "ztdw") {
