@@ -133,17 +133,33 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     let process_param: extern "system" fn(*mut c_void, i32, i32, i32) -> i32 =
         std::mem::transmute(slot(6));
 
-    // The render loop reads `piVar1[1]` - the int at +4 of each 0x24-byte oscillator record -
-    // and only takes the wavetable path when it is non-zero.  The wavetable pointer sits at
-    // +24 of the same record.  Reading both before and after the parameter write says whether
-    // the control is wired to the field the renderer reads, which guessing cannot.
+    // The render loop walks three 0x24-byte records from instance+0x160.  Printing the whole
+    // block says what the constructor actually left there, which is more useful than probing
+    // one field at a time: 27 words, three records.
     let osc = instance as usize + 0x160;
+    let mut words = Vec::new();
+    for index in 0..32usize {
+        let raw = *((osc + index * 4) as *const u32);
+        words.push(format!("[{index}]{raw:#010x}"));
+    }
+    trace(&format!("osc block: {}", words.join(" ")));
+    // The two fields Voice_Render branches on besides the record itself: the active oscillator
+    // index and the flag that chooses the second half-block pass.
+    let active = *((instance as usize + 0x1d4) as *const i32);
+    let pass2 = *((instance as usize + 0x1dd) as *const u8);
+    trace(&format!("active osc {active} pass2 {pass2}"));
     let shape_before = *((osc + 4) as *const u32);
-    let applied = process_param(instance, 1, 0, 1);
+    // ProcessParam's own body is the authority here.  It maps a parameter number through
+    // FUN_005937f0 into (oscillator, kind).  Kind 0 calls FUN_006cbb20 - the rebuild - with no
+    // flag gate at all, and kind 2 (shape) only copies a pointer out of the wavetable pool at
+    // *(self+0xa8)+0x18.  Parameter 0 is Osc 1 panning, kind 0, so writing it is what asks the
+    // plugin to rebuild.  The shape write alone cannot, which is why the pool stayed empty.
+    let applied = process_param(instance, 0, 0, 1);
+    let applied_shape = process_param(instance, 1, 1, 5);
     let shape_after = *((osc + 4) as *const u32);
     let wavetable = *((osc + 24) as *const usize);
     trace(&format!(
-        "osc1 shape {shape_before} -> {shape_after} (applied {applied}) wavetable 0x{wavetable:x}"
+        "osc1 shape {shape_before:#x} -> {shape_after:#x} (applied {applied}, shape {applied_shape}) wavetable 0x{wavetable:x}"
     ));
 
     // TVoiceParams is two TLevelParams of {Pan, Vol, Pitch in cents, FCut, FRes}, all float.
@@ -305,6 +321,22 @@ fn main() {
 
         let host: &'static mut [usize; 8] = Box::leak(Box::new([0usize; 8]));
         host[0] = vtable.as_ptr() as usize;
+        // A guess that the wavetable pool hangs off the host at +0x18.  It does not: filling it
+        // with seven 64 KB sine tables left the plugin's own wavetable pointer at zero, so the
+        // pool is read elsewhere.  Kept because it costs nothing and the offset is now known to
+        // be innocent rather than untested.
+        const WAVE_LEN: usize = 1 << 14;
+        let pool: &'static mut [*mut f32; 8] = Box::leak(Box::new([std::ptr::null_mut(); 8]));
+        for slot in 0..7usize {
+            let table: &'static mut [f32] = Box::leak(vec![0.0f32; WAVE_LEN].into_boxed_slice());
+            for (index, value) in table.iter_mut().enumerate() {
+                let phase = index as f32 / WAVE_LEN as f32;
+                *value = (phase * 2.0 * std::f32::consts::PI).sin();
+            }
+            pool[slot] = table.as_mut_ptr();
+        }
+        host[3] = pool.as_mut_ptr() as usize; // +0x18: the wavetable pool
+        trace(&format!("wavetable pool 0x{:x}", host[3]));
         trace(&format!(
             "host   0x{:x} vtable 0x{:x} dispatch 0x{:x}",
             host.as_ptr() as usize,
