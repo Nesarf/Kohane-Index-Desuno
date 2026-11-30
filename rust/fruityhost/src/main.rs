@@ -1,0 +1,225 @@
+//! A minimal host for FL Studio's own plugins.
+//!
+//! The Fruity plugins FL ships are not VST.  They expose one export, `CreatePlugInstance`, and
+//! everything else travels through a callback the caller hands them.  This program supplies that
+//! callback and nothing else, so that what the plugin asks for can be read off a trace instead of
+//! guessed at.
+//!
+//! Shape, all of it measured from the plugin's own bytes:
+//!
+//!   CreatePlugInstance(rcx: ignored, rdx: host) -> *object
+//!
+//! The 42-byte export reads a class pointer out of its own data, overwrites rcx with it, copies
+//! rdx into both r8 and r9, and calls the constructor.  So the host goes in the second slot and
+//! the first one is dead weight.
+//!
+//! The constructor stores the host at `obj+0xA8` and a tag at `obj+0x08`, then calls
+//!
+//!   host->vtable[0](host, tag, msg, index, value)
+//!
+//! one entry, five arguments.  `msg` is an `FHD_*` id from the published FL plugin SDK; the
+//! replies this program gives are the minimum a constructor needs to finish.
+//!
+//! Nothing here is a wrapper around FL.  A vector handler records the faulting address before the
+//! process dies, because a plugin that rejects the host takes the whole process with it and the
+//! address is the only thing that survives.
+
+use std::ffi::c_void;
+use std::io::Write;
+use std::sync::OnceLock;
+
+type Hmodule = *mut c_void;
+type VectoredHandler = extern "system" fn(*mut c_void) -> i32;
+type DispatchFn = extern "system" fn(*mut c_void, usize, i32, usize, usize) -> usize;
+type CreateInstanceFn = extern "system" fn(usize, usize) -> *mut c_void;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryW(path: *const u16) -> Hmodule;
+    fn GetProcAddress(module: Hmodule, name: *const u8) -> *mut c_void;
+    fn AddVectoredExceptionHandler(first: u32, handler: VectoredHandler) -> *mut c_void;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetDesktopWindow() -> usize;
+}
+
+static TRACE_PATH: OnceLock<String> = OnceLock::new();
+static PROG_PATH_ANSI: OnceLock<Vec<u8>> = OnceLock::new();
+static PROG_PATH_WIDE: OnceLock<Vec<u16>> = OnceLock::new();
+
+/// Append one line to the trace.  A file, not a buffer: the run worth reading is the one that
+/// ends the process, and a buffer dies with it.
+fn trace(line: &str) {
+    if let Some(path) = TRACE_PATH.get() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// The single host entry point.  `msg` is an FHD_* id; everything else is the plugin's argument.
+///
+/// Entry and return are both traced.  A message with an entry line and no return line means the
+/// plugin died inside the answer; a message with both means it died after the call came back,
+/// which is a different bug in a different place.
+extern "system" fn dispatch(
+    host: *mut c_void,
+    _tag: usize,
+    msg: i32,
+    index: usize,
+    value: usize,
+) -> usize {
+    trace(&format!(
+        "-> msg={msg:<3} 0x{msg:02x} host=0x{:x} index=0x{index:x} value=0x{value:x}",
+        host as usize
+    ));
+    let answer = answer(msg, index, value);
+    trace(&format!("<- msg={msg:<3} 0x{msg:02x} answer=0x{answer:x}"));
+    answer
+}
+
+fn answer(msg: i32, index: usize, value: usize) -> usize {
+    let _ = index;
+    let _ = value;
+    match msg {
+        // FHD_WantIdle(13) and its relatives: a plain acknowledgement is enough.
+        4 | 5 | 6 | 13 | 23 | 27 | 30 | 33 | 34 | 35 | 40 | 48 | 55 => 0,
+        // FHD_LocateDataFile(14) / FHD_PackDataFile(28): echo the name that came in.
+        14 | 28 => value,
+        // FHD_GetProgPath(29): the engine directory, as text.  Set PROBE_NO_PROGPATH to answer
+        // null instead, which is how the question "does the constructor survive a missing path"
+        // gets asked without editing anything else.
+        29 => {
+            if std::env::var_os("PROBE_NO_PROGPATH").is_some() {
+                0
+            } else {
+                PROG_PATH_WIDE.get().map(|s| s.as_ptr() as usize).unwrap_or(0)
+            }
+        }
+        // FHD_GetMainFormHandle(46): a real window, so editor work has a parent.
+        46 => unsafe { GetDesktopWindow() },
+        // FHD_GetProjDataPath(47): the 20.7 build asks this; the 20.8 SDK no longer lists it.
+        47 => PROG_PATH_ANSI.get().map(|s| s.as_ptr() as usize).unwrap_or(0),
+        // FHD_GetNumInOut(50) / FHD_GetInName(51) / FHD_GetOutName(52): one in, one out.
+        50 | 51 | 52 => 1,
+        _ => 0,
+    }
+}
+
+/// A host method that needs no answer.  Calls still arrive with their arguments; x64 has a single
+/// calling convention, so an ignored argument list costs nothing and the caller pops its own frame.
+extern "system" fn noop() -> usize {
+    0
+}
+
+/// Records where the process died.  EXCEPTION_POINTERS -> EXCEPTION_RECORD, and the faulting
+/// address sits at +16 of that record (code 4, flags 4, nested record 8, address 8).
+extern "system" fn on_vectored(pointers: *mut c_void) -> i32 {
+    unsafe {
+        let record = *(pointers as *const *const u8);
+        let context = *(pointers as *const *const u8).add(1) as *const u8;
+        if !record.is_null() {
+            let code = *(record as *const u32);
+            let address = *(record.add(16) as *const usize);
+            let mut line = format!("FAULT code=0x{code:08x} address=0x{address:x}");
+            if !context.is_null() {
+                // Win64 CONTEXT: Rax 0x78, Rcx 0x80, Rdx 0x88, Rsp 0x98, Rip 0xF8.
+                let rax = *(context.add(0x78) as *const usize);
+                let rcx = *(context.add(0x80) as *const usize);
+                let rdx = *(context.add(0x88) as *const usize);
+                let rsp = *(context.add(0x98) as *const usize);
+                let rip = *(context.add(0xF8) as *const usize);
+                let ret = *(rsp as *const usize);
+                line.push_str(&format!(
+                    " rax=0x{rax:x} rcx=0x{rcx:x} rdx=0x{rdx:x} rsp=0x{rsp:x} rip=0x{rip:x} caller=0x{ret:x}"
+                ));
+            }
+            trace(&line);
+        }
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 4 {
+        eprintln!("usage: fruityhost <plugin.dll> <prog-path> <trace.log>");
+        std::process::exit(2);
+    }
+    let (plugin, prog, trace_file) = (&args[1], &args[2], &args[3]);
+
+    let _ = std::fs::remove_file(trace_file);
+    let _ = TRACE_PATH.set(trace_file.clone());
+    trace(&format!("plugin {plugin}"));
+    trace(&format!("prog   {prog}"));
+
+    let prog_ansi = {
+        let mut v = prog.as_bytes().to_vec();
+        v.push(0);
+        v
+    };
+    let _ = PROG_PATH_ANSI.set(prog_ansi);
+    let _ = PROG_PATH_WIDE.set(wide(prog));
+
+    unsafe {
+        AddVectoredExceptionHandler(1, on_vectored);
+
+        let path = wide(plugin);
+        let module = LoadLibraryW(path.as_ptr());
+        if module.is_null() {
+            trace("LoadLibrary failed");
+            eprintln!("LoadLibrary failed: {}", std::io::Error::last_os_error());
+            std::process::exit(1);
+        }
+        trace(&format!("loaded 0x{:x}", module as usize));
+
+        let proc = GetProcAddress(module, b"CreatePlugInstance\0".as_ptr());
+        if proc.is_null() {
+            trace("no CreatePlugInstance export");
+            std::process::exit(1);
+        }
+
+        // The host interface is a full Delphi method table, not one entry.  fp_plugclass.h lists
+        // it in order, and the plugin's own calls confirm the numbering: building a wavetable
+        // calls the host at +0x100 and +0x108, which are LockPlugin and UnlockPlugin, entries 32
+        // and 33.  A two-entry table answers Dispatcher and then jumps past its end into nothing,
+        // which is exactly the null call the vector handler caught.
+        const VTABLE_SLOTS: usize = 64;
+        let vtable: &'static mut [usize; VTABLE_SLOTS] = Box::leak(Box::new([0usize; VTABLE_SLOTS]));
+        for slot in vtable.iter_mut() {
+            *slot = noop as *const () as usize;
+        }
+        // Through a pointer, not straight from the function item: the direct cast the compiler
+        // warns about does not promise a callable entry address.
+        vtable[0] = dispatch as *const () as usize;   // 0 = Dispatcher(Sender, ID, Index, Value)
+
+        let host: &'static mut [usize; 8] = Box::leak(Box::new([0usize; 8]));
+        host[0] = vtable.as_ptr() as usize;
+        trace(&format!(
+            "host   0x{:x} vtable 0x{:x} dispatch 0x{:x}",
+            host.as_ptr() as usize,
+            vtable.as_ptr() as usize,
+            vtable[0]
+        ));
+
+        let create: CreateInstanceFn = std::mem::transmute(proc);
+        // Both slots get the host.  The export copies rdx into r8 and r9 and overwrites rcx with
+        // its own class pointer, so slot 1 should not matter - but the probe that worked handed
+        // in the host twice, and matching that removes one difference from the next run.
+        let host_addr = host.as_ptr() as usize;
+        let instance = create(host_addr, host_addr);
+        trace(&format!("instance 0x{:x}", instance as usize));
+
+        if instance.is_null() {
+            println!("RESULT: CreatePlugInstance answered null");
+        } else {
+            println!("RESULT: an instance was constructed at 0x{:x}", instance as usize);
+        }
+    }
+}

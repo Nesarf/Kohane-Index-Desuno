@@ -1,0 +1,11 @@
+[package]
+name = "fruityhost"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "fruityhost"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
