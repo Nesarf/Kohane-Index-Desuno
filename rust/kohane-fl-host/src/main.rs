@@ -162,6 +162,22 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     // block says what the constructor actually left there, which is more useful than probing
     // one field at a time: 27 words, three records.
     let osc = instance as usize + 0x160;
+    // Three 0x24-byte records, not one, and the parameter table says which field is which. Oscillator 1
+    // has no mix level at all while oscillators 2 and 3 each own one - parameters 6 and 13, from the
+    // names the plugin itself answers - so the float at +4 is a mix amount and not a phase word. It
+    // reads 0x3F800000 in record 1 because oscillator 1 is always mixed at 1.0, and a record whose mix
+    // is zero takes the plain phase-advance path instead of the wavetable read at +24. That reading
+    // arrived from the control names rather than from guessing at the field, and it explains the older
+    // observation that writing parameter 1 never moved +4: that control is the shape, which reaches
+    // +24 through the host pool.
+    let osc_record = |index: usize| -> (f32, usize) {
+        let base = osc + index * 0x24;
+        (*((base + 4) as *const f32), *((base + 24) as *const usize))
+    };
+    for index in 0..3usize {
+        let (mix, table) = osc_record(index);
+        trace(&format!("osc{} mix {mix} table 0x{table:x}", index + 1));
+    }
     let mut words = Vec::new();
     for index in 0..32usize {
         let raw = *((osc + index * 4) as *const u32);
@@ -200,6 +216,89 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
         "osc1 shape asked {wanted_shape}: record {shape_before:#x} -> {shape_after:#x} (applied {applied}, shape {applied_shape}) wavetable 0x{wavetable:x}"
     ));
 
+    // Oscillators 2 and 3 now, through the two controls each one owns: a mix level to make it wanted
+    // (6 and 13) and a shape to give it a table (8 and 15). The shape call is the same one oscillator 1
+    // already answers, so the only new fact being tested is the parameter number - and the mix is what
+    // decides whether the renderer visits the record at all, which is why it is written first and with
+    // the plain apply flag rather than the create flag.
+    //
+    // The value scale is the open question and it is measured rather than assumed: a mix of 0 leaves
+    // the record at zero and the render identical to one oscillator, and the level is then walked so
+    // the output can be compared against the sum the mix says it should be.
+    let env_i32 = |name: &str, fallback: i32| -> i32 {
+        std::env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(fallback)
+    };
+    let mix_flag = env_i32("PROBE_MIX_FLAG", 0x11);
+    // What the three records actually are, measured rather than guessed:
+    //
+    //   +0   phase offset in cycles, added to the voice pitch
+    //   +4   mix level, normalised so that the three records sum to one
+    //   +8   left gain, the value ComputeLRVol produces from a pan and a volume
+    //   +12  right gain, the same
+    //   +24  wavetable pointer, filled out of the host pool by the shape control
+    //   +32  byte, non-zero selects a fixed increment instead of the pitch one
+    //
+    // The mix is a complement and not a gain. With oscillator 2 at m2 and oscillator 3 at m3, record 1
+    // gets (1 - m2)(1 - m3), record 2 gets m2(1 - m3) and record 3 gets m3, and the three sum to one.
+    // That is why sweeping oscillator 2's mix changes nothing audible while both records still carry
+    // the same table: the two channels are complementary and their sum is constant, so a correct
+    // render looks exactly like no render at all. Every reading that said "oscillator 2 is not being
+    // rendered" was really saying "oscillator 2 is cancelling oscillator 1".
+    //
+    // The second trap: +8 and +12 are computed when a voice is built, not when a control moves, so
+    // reading them straight after a ProcessParam write returns the previous note's gains. They are
+    // read again after TriggerVoice for exactly that reason.
+    //
+    // The parameter map, from the names the plugin itself answers to GetParamName:
+    //   0 Osc 1 panning        7 Osc 2 panning       14 Osc 3 panning
+    //   1 Osc 1 shape          8 Osc 2 shape         15 Osc 3 shape
+    //   2 Osc 1 coarse pitch   9 Osc 2 coarse pitch  16 Osc 3 coarse pitch
+    //   3 Osc 1 fine pitch    10 Osc 2 fine pitch    17 Osc 3 fine pitch
+    //   4 Osc 1 stereo phase  11 Osc 2 stereo phase  18 Osc 3 stereo phase
+    //   5 Osc 1 detune        12 Osc 2 detune        19 Osc 3 detune
+    //   6 Osc 2 mix level     13 Osc 3 mix level     20 Stereo phase randomness
+    //
+    // Oscillator 1 has no mix level because it is what the other two are mixed against.
+    for (osc_index, mix_param, shape_param, pitch_param, mix_env, shape_env, pitch_env) in [
+        (1usize, 6i32, 8i32, 9i32, "PROBE_OSC2_MIX", "PROBE_OSC2_SHAPE", "PROBE_OSC2_PITCH"),
+        (2, 13, 15, 16, "PROBE_OSC3_MIX", "PROBE_OSC3_SHAPE", "PROBE_OSC3_PITCH"),
+    ] {
+        let wanted_mix = env_i32(mix_env, 0);
+        if wanted_mix == 0 {
+            continue;
+        }
+        let wanted = env_i32(shape_env, 0);
+        let wanted_pitch = env_i32(pitch_env, i32::MIN);
+        let applied_mix = process_param(instance, mix_param, wanted_mix, mix_flag);
+        let applied = process_param(instance, shape_param, wanted, 5);
+        // The coarse pitch is the judge that separates "a second oscillator" from "the same table
+        // mixed at another level": if the record is really its own voice, an octave here has to move
+        // the crossing count and leave the level alone.
+        if wanted_pitch != i32::MIN {
+            let applied_pitch = process_param(instance, pitch_param, wanted_pitch, mix_flag);
+            trace(&format!("osc{} coarse pitch asked {wanted_pitch} (applied {applied_pitch})", osc_index + 1));
+        }
+        let (mix, table) = osc_record(osc_index);
+        trace(&format!(
+            "osc{} asked mix {wanted_mix} (flag {mix_flag:#x}) shape {wanted}: record mix {mix} table 0x{table:x} (applied mix {applied_mix}, shape {applied})",
+            osc_index + 1
+        ));
+        // Voice_Render reads four things per record: the mix at +4 decides whether the record is
+        // rendered at all, the wavetable pointer at +24 is what it renders, and the two floats at +8
+        // and +12 are the per-oscillator output gains - the values ComputeLRVol produces from a pan
+        // and a volume. Record 1 arrives from construction with 0.70710677 in both, and records 2 and
+        // 3 arrive with zero, so writing them by hand is the shortest way to find out whether the
+        // zero is what silences those two. If the output moves, the renderer was always willing and
+        // the missing piece is whoever fills those two words.
+        if env_i32("PROBE_OSC_GAIN", 0) != 0 {
+            let gain = 0.70710677f32;
+            let base = osc + osc_index * 0x24;
+            *((base + 8) as *mut f32) = gain;
+            *((base + 12) as *mut f32) = gain;
+            trace(&format!("osc{} gains written by hand {gain} {gain}", osc_index + 1));
+        }
+    }
+
     // TVoiceParams is two TLevelParams of {Pan, Vol, Pitch in cents, FCut, FRes}, all float.
     // The init and final sets are identical: nothing is being swept, the voice just plays.
     // The pitch is the judge: one octave up should double the zero-crossing rate and leave the
@@ -223,6 +322,17 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
 
     let handle = trigger(instance, params.as_mut_ptr(), 0);
     trace(&format!("trigger_voice -> 0x{handle:x}"));
+    // The per-oscillator gains again, now that a note exists. If a parameter write only stores a
+    // control and the gains are computed when a voice is built, this is where they appear - and if
+    // they do not appear here either, then nothing on this path computes them and the voice that
+    // already sounds is sounding on a value left by the constructor.
+    for index in 0..3usize {
+        let base = osc + index * 0x24;
+        let mix = *((base + 4) as *const f32);
+        let left = *((base + 8) as *const f32);
+        let right = *((base + 12) as *const f32);
+        trace(&format!("after trigger: osc{} mix {mix} L {left} R {right}", index + 1));
+    }
     if handle == 0 {
         trace("trigger_voice answered nothing, this generator wants a different setup");
         return;
