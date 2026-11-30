@@ -220,6 +220,64 @@ fn main() {
             println!("RESULT: CreatePlugInstance answered null");
         } else {
             println!("RESULT: an instance was constructed at 0x{:x}", instance as usize);
+
+            // The object's first word is its class table, and every entry is a method the host
+            // may call.  Which entries exist and which ones land inside this module is the
+            // question the next step needs answered, so it is written down rather than assumed.
+            let base = module as usize;
+            let limit = base + 0xA0_0000; // generous: the largest plugin here is 9.3 MB
+            let vmt = *(instance as *const usize);
+            trace(&format!("vmt 0x{vmt:x}"));
+            let mut eff_render = 0usize;
+            for slot in 0..24usize {
+                let entry = *((vmt + slot * 8) as *const usize);
+                if slot == 7 {
+                    eff_render = entry;
+                }
+                let mark = if entry >= base && entry < limit { "  in-module" } else { "" };
+                trace(&format!("vmt[{slot:>2}] 0x{entry:x}{mark}"));
+            }
+
+            // Slot 7 is Eff_Render(source, dest, length) - the source buffer is handed in
+            // directly rather than fetched from the host, which is why an effect can be driven
+            // without GetInBuffer.  A ramp of silence through it would prove nothing about the
+            // plugin, so the input is a 440 Hz tone and the output is measured against it.
+            const FRAMES: usize = 4800; // 100 ms at 48 kHz
+            let src: &'static mut [f32] = Box::leak(vec![0.0f32; FRAMES * 2].into_boxed_slice());
+            let dst: &'static mut [f32] = Box::leak(vec![0.0f32; FRAMES * 2].into_boxed_slice());
+            for frame in 0..FRAMES {
+                let phase = frame as f32 * 440.0 * 2.0 * std::f32::consts::PI / 48000.0;
+                let value = phase.sin() * 0.5;
+                src[frame * 2] = value;
+                src[frame * 2 + 1] = value;
+            }
+            if eff_render == 0 {
+                trace("eff_render: slot 7 is empty, this plugin does not render");
+            } else {
+                trace(&format!("eff_render 0x{eff_render:x} frames {FRAMES}"));
+                let render: extern "system" fn(*mut c_void, *mut f32, *mut f32, i32) =
+                    std::mem::transmute(eff_render);
+                render(instance as *mut c_void, src.as_mut_ptr(), dst.as_mut_ptr(), FRAMES as i32);
+
+                let mut peak = 0.0f32;
+                let mut energy = 0.0f64;
+                let mut diff = 0.0f64;
+                for i in 0..FRAMES * 2 {
+                    peak = peak.max(dst[i].abs());
+                    energy += (dst[i] as f64) * (dst[i] as f64);
+                    let d = (dst[i] - src[i]) as f64;
+                    diff += d * d;
+                }
+                trace(&format!(
+                    "render out: peak {peak:.6} rms {:.6} rms-vs-input {:.6}",
+                    (energy / (FRAMES * 2) as f64).sqrt(),
+                    (diff / (FRAMES * 2) as f64).sqrt()
+                ));
+                trace(&format!(
+                    "render first frames in/out: {:.5} {:.5} / {:.5} {:.5}",
+                    src[0], src[1], dst[0], dst[1]
+                ));
+            }
         }
     }
 }
