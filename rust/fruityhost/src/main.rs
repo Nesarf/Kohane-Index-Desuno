@@ -110,6 +110,29 @@ fn answer(msg: i32, index: usize, value: usize) -> usize {
 
 /// A host method that needs no answer.  Calls still arrive with their arguments; x64 has a single
 /// calling convention, so an ignored argument list costs nothing and the caller pops its own frame.
+/// The host's ComputeLRVol, entry 31 at +0xf8.  3x Osc calls it once per oscillator per block
+/// to turn a pan and a volume into the two channel gains the renderer multiplies its samples by.
+/// Answering with a no-op leaves both gains at zero - silence that looks like a plugin with
+/// nothing to say.  Equal power across the pan, which is what FL's own host does.
+extern "system" fn compute_lr_vol(
+    _host: *mut c_void,
+    left: *mut f32,
+    right: *mut f32,
+    pan: f32,
+    volume: f32,
+) -> usize {
+    let angle = (pan.clamp(-1.0, 1.0) + 1.0) * 0.25 * std::f32::consts::PI;
+    unsafe {
+        if !left.is_null() {
+            *left = angle.cos() * volume;
+        }
+        if !right.is_null() {
+            *right = angle.sin() * volume;
+        }
+    }
+    0
+}
+
 extern "system" fn noop() -> usize {
     0
 }
@@ -148,6 +171,18 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
     let active = *((instance as usize + 0x1d4) as *const i32);
     let pass2 = *((instance as usize + 0x1dd) as *const u8);
     trace(&format!("active osc {active} pass2 {pass2}"));
+    // The renderer takes the wavetable path whenever the record's phase word is non-zero, and
+    // the pointer it reads was never filled by anything the host has sent so far.  Standing one
+    // in says whether the rest of the path works: if audio comes back, the only remaining
+    // question is who was supposed to write that pointer, not whether the renderer is right.
+    let table: &'static mut [f32] = Box::leak(vec![0.0f32; 1 << 14].into_boxed_slice());
+    for (index, value) in table.iter_mut().enumerate() {
+        let phase = index as f32 / (1 << 14) as f32;
+        *value = (phase * 2.0 * std::f32::consts::PI).sin();
+    }
+    *((osc + 24) as *mut usize) = table.as_mut_ptr() as usize;
+    trace(&format!("wavetable stood in at 0x{:x}", table.as_ptr() as usize));
+
     let shape_before = *((osc + 4) as *const u32);
     // ProcessParam's own body is the authority here.  It maps a parameter number through
     // FUN_005937f0 into (oscillator, kind).  Kind 0 calls FUN_006cbb20 - the rebuild - with no
@@ -164,15 +199,22 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
 
     // TVoiceParams is two TLevelParams of {Pan, Vol, Pitch in cents, FCut, FRes}, all float.
     // The init and final sets are identical: nothing is being swept, the voice just plays.
+    // The pitch is the judge: one octave up should double the zero-crossing rate and leave the
+    // level alone, and a rate that does not move would mean the note never reached the oscillator.
+    let pitch_cents: f32 = std::env::var("PROBE_PITCH")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0.0);
+    trace(&format!("voice pitch {pitch_cents} cents"));
     let mut params = [0.0f32; 10];
     params[0] = 0.0; // init pan, centred
     params[1] = 0.5; // init volume
-    params[2] = 0.0; // init pitch, no offset from the channel's root note
+    params[2] = pitch_cents; // init pitch, in cents off the channel's root note
     params[3] = 1.0; // init filter cutoff, open
     params[4] = 0.0; // init resonance
     params[5] = 0.0; // final pan
     params[6] = 0.5; // final volume
-    params[7] = 0.0; // final pitch
+    params[7] = pitch_cents; // final pitch
     params[8] = 1.0; // final cutoff
     params[9] = 0.0; // final resonance
 
@@ -190,6 +232,16 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
         out.iter_mut().for_each(|value| *value = 0.0);
         let mut length = FRAMES as i32;
         let status = render(instance, handle, out.as_mut_ptr(), &mut length);
+        // Rising zero crossings on the left channel: a frequency, not a level, so it is the one
+        // reading that can tell an octave up from a louder note.  4800 frames at 48 kHz is 100 ms.
+        let mut crossings = 0usize;
+        let mut previous = 0.0f32;
+        for frame in out.chunks_exact(2) {
+            if previous <= 0.0 && frame[0] > 0.0 {
+                crossings += 1;
+            }
+            previous = frame[0];
+        }
         let mut block_peak = 0.0f32;
         for value in out.iter() {
             block_peak = block_peak.max(value.abs());
@@ -199,7 +251,7 @@ unsafe fn run_voice_generator(instance: *mut c_void, vmt: usize) {
         if block == 0 || block == BLOCKS - 1 {
             // FVR_Ok is 0, FVR_NoMoreData is 1.
             trace(&format!(
-                "voice_render block {block}: status {status} length {length} peak {block_peak:.6}"
+                "voice_render block {block}: status {status} length {length} peak {block_peak:.6} crossings {crossings}"
             ));
         }
     }
@@ -318,25 +370,30 @@ fn main() {
         // Through a pointer, not straight from the function item: the direct cast the compiler
         // warns about does not promise a callable entry address.
         vtable[0] = dispatch as *const () as usize;   // 0 = Dispatcher(Sender, ID, Index, Value)
+        // 31 = ComputeLRVol(float &LVol, float &RVol, float Pan, float Volume).  The count is
+        // fixed by the two neighbours already measured on another plugin: LockPlugin and
+        // UnlockPlugin answer at +0x100 and +0x108, entries 32 and 33.
+        vtable[31] = compute_lr_vol as *const () as usize;
 
-        let host: &'static mut [usize; 8] = Box::leak(Box::new([0usize; 8]));
+        let host: &'static mut [usize; 12] = Box::leak(Box::new([0usize; 12]));
         host[0] = vtable.as_ptr() as usize;
-        // A guess that the wavetable pool hangs off the host at +0x18.  It does not: filling it
-        // with seven 64 KB sine tables left the plugin's own wavetable pointer at zero, so the
-        // pool is read elsewhere.  Kept because it costs nothing and the offset is now known to
-        // be innocent rather than untested.
+        // *(self+0xa8) is this host object, and ProcessParam copies the wavetable for shape N
+        // straight out of *(host + 0x18 + N*8).  So entries 3 through 9 are the seven waveforms
+        // themselves, not a pointer to a list of them - the first attempt put a list there and
+        // the plugin read the list's address as if it were a table.
         const WAVE_LEN: usize = 1 << 14;
-        let pool: &'static mut [*mut f32; 8] = Box::leak(Box::new([std::ptr::null_mut(); 8]));
-        for slot in 0..7usize {
+        for shape in 0..7usize {
             let table: &'static mut [f32] = Box::leak(vec![0.0f32; WAVE_LEN].into_boxed_slice());
             for (index, value) in table.iter_mut().enumerate() {
                 let phase = index as f32 / WAVE_LEN as f32;
                 *value = (phase * 2.0 * std::f32::consts::PI).sin();
             }
-            pool[slot] = table.as_mut_ptr();
+            host[3 + shape] = table.as_mut_ptr() as usize;
         }
-        host[3] = pool.as_mut_ptr() as usize; // +0x18: the wavetable pool
-        trace(&format!("wavetable pool 0x{:x}", host[3]));
+        trace(&format!(
+            "wavetables at entries 3..10: 0x{:x} 0x{:x} 0x{:x}",
+            host[3], host[4], host[9]
+        ));
         trace(&format!(
             "host   0x{:x} vtable 0x{:x} dispatch 0x{:x}",
             host.as_ptr() as usize,

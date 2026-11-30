@@ -230,6 +230,23 @@ if (!String(plan.status.asOf).includes(ROUND10)) {
     "The generator side has a precise open question now: what writes the wavetable pool that *(self+0xa8) points into. FUN_006cbb20 is the function to read next, since ProcessParam calls it on every kind-0 parameter and it is the only entry the plugin itself labels as a rebuild. The offset +0xa8 also deserves one look, because Soundgoodizer's constructor faulted reading that same field and the two are probably the same object. Once a wavetable exists the next measurement is whether the pitch from TVoiceParams lands where Voice_Render reads it, which decides whether a note sounds or only ticks. Beyond that the queue is unchanged: a steady-state reading for effect parameters so a ramp cannot pass for a level, Soundgoodizer's [host+0x30] constructor defect, and COMPILE, still unstarted and still needing a decision. The FLP side waits on event 233's control sample.";
 }
 
+const ROUND11 = "a generator that sounds";
+if (!String(plan.status.asOf).includes(ROUND11)) {
+  const goal = plan.goals.find((g) => g.id === "host");
+
+  goal.notes =
+    goal.notes +
+    " Then the generator produced audio, and the two things missing were both on the host side. The first is entry 31 of the host method table at +0xf8, ComputeLRVol(float &LVol, float &RVol, float Pan, float Volume) - the number is fixed by the neighbours already measured on another plugin, since LockPlugin and UnlockPlugin answer at +0x100 and +0x108, entries 32 and 33. 3x Osc calls it once per oscillator per block to turn a pan and a volume into two channel gains, and answering with a no-op leaves both gains at zero: silence that looks like a plugin with nothing to say, which is the hardest kind to notice because nothing crashes. The second is that host+0x18+shape*8 holds the seven wavetable pointers themselves rather than a pointer to a list of them; the first attempt put a list there, the plugin read the list's address as if it were the table, and ProcessParam copied the resulting zero straight back over the standing value. With both fixed the voice renders: peak 0.707107 with rms 0.499952, which is a sine's peak over root two. The judgement is physical rather than the host's opinion - raise TVoiceParams' pitch by 1200 cents and count rising zero crossings in 100 ms: 53 become 105, and the level does not move (0.499952 against 0.499981). Twice the frequency, the same volume, which no always-same-sine implementation could fake. 53 crossings in 100 ms is 530 Hz, which lands on C5.";
+
+  plan.status.asOf = "2026-11-30 (a plugin host: a generator renders a note, and an octave doubles its frequency)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then 3x Osc made a sound, and what had been missing was on the host side twice over. The host method table's entry 31 at +0xf8 is ComputeLRVol, the call that turns a pan and a volume into two channel gains; with a no-op there both gains stayed zero and the plugin rendered silence without crashing, which is the failure mode hardest to see. The other was an off-by-one-level mistake in the wavetable pool: host+0x18+shape*8 holds the seven tables themselves, not a pointer to a list of them, so the plugin had been reading a list address as if it were a table and ProcessParam kept copying zero back over the value. Fixed, the voice renders at peak 0.707107 and rms 0.499952 - a sine's peak over root two. The judgement is physical: 1200 cents of pitch turns 53 rising zero crossings per 100 ms into 105 while the level stays put, so an octave doubles the frequency and nothing else moves. 530 Hz is C5.";
+
+  plan.status.nextStep =
+    "Both conversations now have a working host: an effect moves its audio the way its parameter names promise, and a generator sounds a note whose pitch follows the cents it was given. What is left is breadth and the two defects that were stepped around. The wavetable pool the host supplies is seven identical sine tables, so a shape change is audible only through which table is picked - real waveforms per shape would make that control mean what it says. The post-render teardown still faults at 0x59ea36 with rdx=1 after Voice_Release and Voice_Kill, which is the plugin's own destructor path and separate from the audio. Effect parameters still read one block per setting, so a ramp can pass for a level; several blocks and the last one would fix that. Soundgoodizer's constructor still dies at [host+0x30]. COMPILE remains unstarted and still needs a decision, and the FLP side waits on a control sample for event 233.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
