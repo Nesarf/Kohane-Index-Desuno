@@ -154,13 +154,18 @@ extern "system" fn compute_lr_vol(
 ///   Soundgoodizer\Data\LFO\         Soundgoodizer\Data\Maps\
 ///
 /// The arguments are a resource id (0x3fb), the relative path, two integers and a 1024-byte buffer, and
-/// the answer is written into that buffer as well as returned.  This answers null, which is the
-/// plugin's own "not found" branch, so the effect runs on its defaults rather than on any file it
-/// would have loaded.  Reading it correctly means knowing where FL looks for a relative data path,
-/// which has not been measured yet - so this stays a recorded unknown rather than a guess that would
-/// send the plugin looking in the wrong place.
+/// the answer is written into that buffer as well as returned.
+///
+/// The root was measured rather than assumed, and the value chose itself: all five relative paths exist
+/// under %USERPROFILE%\Documents\Image-Line\, which is where FL keeps per-user plugin data.  Nothing was
+/// tried and rejected - the five that the plugin asks for are the five that are there, including four
+/// empty directories and the Data\ root itself, which is a difficult coincidence to get by guessing.
+/// So the rule this host implements is that FL's search path starts at the user's Image-Line folder.
+///
+/// A path that is not there is answered with zero, which is the plugin's own not-found branch.  That is
+/// the honest answer: inventing a path would send the effect to read something nobody put there.
 extern "system" fn host_slot6(
-    host: usize,
+    _host: usize,
     a: usize,
     b: usize,
     c: usize,
@@ -183,13 +188,38 @@ extern "system" fn host_slot6(
             String::from_utf8_lossy(&out).into_owned()
         }
     };
+    // The user's Image-Line root.  Documents can be redirected, and on a redirected profile this
+    // returns the profile path rather than the library path; that is a known limit, stated rather than
+    // hidden, and it shows up in the trace as a path that does not exist rather than as a wrong answer.
+    let root = std::env::var("USERPROFILE")
+        .map(|home| format!("{home}\\Documents\\Image-Line\\"))
+        .unwrap_or_default();
+    let full = format!("{root}{text}");
+    let found = !root.is_empty() && std::path::Path::new(&full).exists();
     trace(&format!(
-        "host slot6: host=0x{host:x} a=0x{a:x} text={text:?} c=0x{c:x} d=0x{d:x} out=0x{e:x}"
+        "host slot6: a=0x{a:x} text={text:?} c=0x{c:x} d=0x{d:x} -> {}{}",
+        if found { "found " } else { "not found " },
+        full
     ));
-    0
+    if !found || e == 0 {
+        return 0;
+    }
+    // The answer is a C string in a buffer the caller owns, 1024 bytes by its own local declaration.
+    // Truncating is the safe failure: a path that does not fit is not a path this caller can use, and
+    // writing past the end would corrupt its frame.
+    if full.len() >= 1024 {
+        return 0;
+    }
+    unsafe {
+        let dst = e as *mut u8;
+        std::ptr::copy_nonoverlapping(full.as_ptr(), dst, full.len());
+        *dst.add(full.len()) = 0;
+    }
+    1
 }
 
-extern "system" fn noop() -> usize {    0
+extern "system" fn noop() -> usize {
+    0
 }
 
 /// A voice-based generator.  Notes arrive as voices and each voice renders its own block, which

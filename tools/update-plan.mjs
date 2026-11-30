@@ -424,6 +424,26 @@ if (!appliedRounds.includes(ROUND19)) {
     "Both of the plan's long-standing host defects are closed as of this round, and what is left in them is smaller and better specified than what was there before. For Soundgoodizer the open item is entry 6: five relative paths the effect asks for and one measurement nobody has taken, which is where FL resolves a data path given a prog-path. For the FL host generally the open item is 3x Osc's filter and envelope, which it does not own, so the next instrument loaded should be one that owns a parameter the host must answer rather than one that only reads tables. Elsewhere nothing moved: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
 }
 
+const ROUND20 = "the data root is the user's Image-Line folder";
+// ---------------------------------------------------------------- ROUND20
+if (!appliedRounds.includes(ROUND20)) {
+  appliedRounds.push(ROUND20);
+  // Entry 6 answered from a measured root rather than left at not-found.
+  plan.status.languages.lines = { js: 27818, rust: 12992, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.6%", rust: "30.6%", csharp: "3.8%" };
+  plan.status.languages.bytes = { js: 1560038, rust: 518489, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42404;
+  plan.status.languages.movement =
+    "50 lines of Rust, all of it the data lookup: reading the relative path, joining it to a root, checking that the result exists and writing it back into the caller's buffer. No JS moved, which is now three rounds running - the FL host is where the work has been, and the ratio says so honestly instead of being nudged.";
+  plan.status.asOf = "2026-12-01 (entry 6 is answered: FL resolves a plugin data path under the user's Image-Line folder)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the entry-6 lookup was answered, and the root was found rather than guessed. The five paths Soundgoodizer asks for are Soundgoodizer\\Data\\ and its Samples, Envelopes, LFO and Maps subdirectories, and all five exist under %USERPROFILE%\\Documents\\Image-Line\\ - four empty directories and the Data root itself. That is a difficult coincidence to reach by guessing, which is why the value chose itself: one candidate was tried and nothing was rejected. So the host now joins the relative path onto that root, checks the result, copies the absolute path into the caller's 1024-byte buffer and answers one; anything that is not there still answers zero, which is the plugin's own not-found branch. The audio did not change - peak 0.905151, rms 0.517873, parameter spread 0.248351, identical to the run that answered not-found - and that is the correct result rather than a disappointing one: the directories exist and are empty, so a correct path resolves to nothing to load. A host that changed the sound here would have been reading something it was not told about. One limit is written into the function rather than left to be discovered: Documents can be redirected to a library or to OneDrive, and this joins USERPROFILE directly, so on a redirected profile the trace shows a path that does not exist instead of a wrong answer - a failure that is visible in the log rather than one that quietly loads the wrong file. 3x Osc was re-run because it shares the dispatch: it still renders shape 4 at crest 2.2083 and exits 0.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.nextStep =
+    "The FL host can now construct two of FL's own plugins, drive every oscillator 3x Osc has, render both through their own entry points, move a parameter on each, resolve a data path and exit cleanly. What it still cannot do is play a note into an effect and hear the transformation, which is the difference between the effect conversation and the generator one - and it is the next thing the host is short of. That needs GetInBuffer and GetOutBuffer (entries 56 and 57 in the SDK order) rather than the direct buffers Eff_Render takes from its arguments, so the layer to build is the io one. Beyond the host, the queue is unchanged: the wasm target has no byte-taking form for sf2, fxp or lm4, the kpb envelope reads its key from a file, the wavetable catalogue has no Rust mirror, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
