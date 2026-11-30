@@ -551,15 +551,19 @@ export const library_audio =   {
             return { ok: false, op, note: String((e && e.message) || e) };
           }
         }
+        // The read half is retired: the rust core answers it, and the JS body that used to decode the
+        // container here was deleted rather than kept as a second copy. The write half stays, and the
+        // asymmetry is a measurement rather than an oversight - the rust dispatch carries kba read and
+        // nothing else, so deleting the writer would leave no way to make a container at all. A
+        // refusal that names the reason is what a build without the binary gets, instead of a quiet
+        // wrong answer.
         if (!args.path) return { ok: false, op, note: "kba needs a .kba path to read, or --out with --source to write one" };
-        try {
-          const raw = fs.readFileSync(String(args.path));
-          const stats = kbaStats(raw);
-          const decoded = decodeKba(raw);
-          return Object.assign({ ok: true, op, path: args.path }, stats, { decodedFrames: decoded.frames, decodedPeak: Math.max(...decoded.pcm.map((x) => Math.abs(x))), note: "read: the tier was declared in the header, never guessed" });
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        return {
+          ok: false,
+          op,
+          note: `kba read is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "kbb") {
@@ -584,12 +588,14 @@ export const library_audio =   {
           }
         }
         if (!args.path) return { ok: false, op, note: "kbb needs a .kbb path to read, or --out with --source to convert a SoundFont" };
-        try {
-          const doc = readKbb(fs.readFileSync(String(args.path)));
-          return Object.assign({ ok: true, op, path: args.path, name: doc.name, tier: doc.tier }, kbbSummary(doc));
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // Same shape as kba: the reader is in the rust core and the JS body that decoded the bank
+        // here was retired, while the converter stays because the rust dispatch does not carry one.
+        return {
+          ok: false,
+          op,
+          note: `kbb read is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "kbi") {
