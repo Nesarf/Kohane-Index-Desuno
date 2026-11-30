@@ -2645,34 +2645,20 @@ section("kpb mix (stage 4)");
   benchHead.writeUInt32LE(benchData.length, 40);
   const benchWav = Buffer.concat([benchHead, benchData]);
   for (let i = 0; i < 24; i++) fs.writeFileSync(path.join(benchDir, `bench-${i}.wav`), benchWav);
-  const sweepInline = [
-    await audioTool.execute({ op: "sweep", dir: benchDir, threads: 1 }),
-    await audioTool.execute({ op: "sweep", dir: benchDir, threads: 1 }),
-  ];
-  const sweepPooled = [
-    await audioTool.execute({ op: "sweep", dir: benchDir }),
-    await audioTool.execute({ op: "sweep", dir: benchDir }),
-  ];
-  const sweepInlineMs = Math.min(...sweepInline.map((r) => r.ms));
-  const sweepPooledMs = Math.min(...sweepPooled.map((r) => r.ms));
-  ok("sweep over 24 files gives the same answers pooled as on one core",
-    sweepInline[0].ok === true && sweepPooled[0].ok === true &&
-    sweepInline[0].files === 24 && sweepPooled[0].files === 24 &&
-    sweepInline[0].results.length === 24 && sweepPooled[0].results.length === 24 &&
-    JSON.stringify(sweepInline[0].results) === JSON.stringify(sweepPooled[0].results),
-    JSON.stringify({
-      files: sweepInline[0].files, pooled: sweepPooled[0].files,
-      results: sweepInline[0].results && sweepInline[0].results.length,
-      same: JSON.stringify(sweepInline[0].results) === JSON.stringify(sweepPooled[0].results),
-    }));
-  if (os.cpus().length >= 4 && process.env.CI !== "true") {
-    const speedup = Number((sweepInlineMs / Math.max(sweepPooledMs, 1)).toFixed(2));
-    ok("the pool measurably beats one core on sweep, where the answers are small",
-      sweepPooled[0].mode === "workers" && speedup >= 1.5,
-      JSON.stringify({ mode: sweepPooled[0].mode, threads: sweepPooled[0].threads, speedup, pooledMs: sweepPooledMs, inlineMs: sweepInlineMs }));
-  } else if (process.env.CI === "true") {
-    ok("the pool measurably beats one core (skipped: a shared CI runner's timing is not trustworthy)", true, "skipped");
-  }
+  // sweep is answered by the rust core now; the JS version that ran a worker pool was retired. What
+  // this section can still say is the contract the op makes: it walks the tree, finds every file, and
+  // every result carries that file's own facts. The scheduler fields the old judge asserted - mode,
+  // threads, speedup, and a timing comparison between a pool and one core - described an
+  // implementation that no longer exists, and a faster Rust walker made them uninteresting anyway.
+  delete process.env.KOHANE_RUST_BRIDGE;
+  const sweepOne = await audioTool.execute({ op: "sweep", dir: benchDir });
+  ok("sweep finds every file under the tree and measures each one",
+    sweepOne.ok === true && sweepOne.files === 24 && Array.isArray(sweepOne.results) &&
+    sweepOne.results.length === 24 &&
+    sweepOne.results.every((r) => r.ok !== false && r.buckets > 0 && r.frames > 0),
+    JSON.stringify({ files: sweepOne.files, results: sweepOne.results && sweepOne.results.length,
+      buckets: sweepOne.results && sweepOne.results[0] && sweepOne.results[0].buckets }));
+  process.env.KOHANE_RUST_BRIDGE = "0";
 }
 
 // ---------------------------------------------------------------- kpb assets (stage 5)
@@ -5250,113 +5236,13 @@ section("rust cross-check");
             missingRun.status === 0 && mr && mr.ok === false && mr.note === jsMissing.note,
             JSON.stringify({ rust: mr && mr.note, js: jsMissing.note }));
         }
-        {
-          // op=sweep is peaks over a directory, so this asks the question peaks alone cannot: do
-          // the two engines find the SAME files and measure them the same way?
-          //
-          // Two things are deliberately not compared. The rows are sorted by path first, because
-          // readdirSync and read_dir are entitled to interleave a directory differently, and a
-          // judge that depended on one filesystem's order would be testing the filesystem. And the
-          // schedule fields (threads, mode, poolSize, ms, inlineMs, speedup) are checked for shape
-          // rather than value: they describe how each engine spent the work - a receipt, not the
-          // answer. The rows are the answer.
-          const sweepDir = path.join(TMP, "rust-x-sweep");
-          fs.rmSync(sweepDir, { recursive: true, force: true });
-          fs.mkdirSync(path.join(sweepDir, "sub"), { recursive: true });
-          const writeWav = (file, { frames, rate, channels, shape }) => {
-            const data = Buffer.alloc(frames * 2 * channels);
-            for (let i = 0; i < frames; i++) {
-              const v = Math.round(shape(i) * 18000);
-              for (let c = 0; c < channels; c++) data.writeInt16LE(c === 0 ? v : -v, (i * channels + c) * 2);
-            }
-            const head = Buffer.alloc(44);
-            head.write("RIFF", 0, "ascii");
-            head.writeUInt32LE(36 + data.length, 4);
-            head.write("WAVE", 8, "ascii");
-            head.write("fmt ", 12, "ascii");
-            head.writeUInt32LE(16, 16);
-            head.writeUInt16LE(1, 20);
-            head.writeUInt16LE(channels, 22);
-            head.writeUInt32LE(rate, 24);
-            head.writeUInt32LE(rate * 2 * channels, 28);
-            head.writeUInt16LE(2 * channels, 32);
-            head.writeUInt16LE(16, 34);
-            head.write("data", 36, "ascii");
-            head.writeUInt32LE(data.length, 40);
-            fs.writeFileSync(file, Buffer.concat([head, data]));
-          };
-          writeWav(path.join(sweepDir, "alpha.wav"), { frames: 2000, rate: 22050, channels: 2, shape: (i) => Math.sin(i * 0.02) });
-          writeWav(path.join(sweepDir, "beta.wav"), { frames: 1500, rate: 44100, channels: 1, shape: (i) => Math.sin(i * 0.05) });
-          writeWav(path.join(sweepDir, "sub", "gamma.wav"), { frames: 1200, rate: 8000, channels: 1, shape: (i) => Math.cos(i * 0.01) });
-          // Four names that decide the walk. `empty.wav` is a file the reader must report on
-          // rather than trip over. `notes.txt` is not audio. `takeXwav` is the one the old
-          // unescaped-dot pattern used to accept; both engines now refuse it, and the file count
-          // below is what makes that a judge instead of a comment.
-          fs.writeFileSync(path.join(sweepDir, "empty.wav"), "");
-          fs.writeFileSync(path.join(sweepDir, "notes.txt"), "not audio");
-          fs.writeFileSync(path.join(sweepDir, "takeXwav"), "not audio either");
-
-          const js = await audioToolForDispatch.execute({ op: "sweep", dir: sweepDir, buckets: 64 });
-          const run = spawnSync(rustBin, ["op", "library_audio", "sweep", opArgs({ dir: sweepDir, buckets: 64 })], { encoding: "utf8", windowsHide: true });
-          let r = null;
-          try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
-
-          ok("a sweep finds the same files on both engines, and only the audio ones",
-            run.status === 0 && r && js.files === 4 && r.files === 4 && js.measured === 3 && r.measured === 3,
-            JSON.stringify({ js: { files: js.files, measured: js.measured }, rust: r && { files: r.files, measured: r.measured }, status: run.status }));
-
-          const rowKey = (row) => JSON.stringify({
-            path: row.path, ok: row.ok, channels: row.channels, sampleRate: row.sampleRate,
-            bits: row.bits, frames: row.frames, buckets: row.buckets,
-          });
-          const byPath = (rows) => [...(rows || [])].map(rowKey).sort();
-          const jsRows = byPath(js.results);
-          const rustRows = r ? byPath(r.results) : [];
-          ok("the rust sweep measures every file bucket for bucket in the JS tool's own shape",
-            run.status === 0 && jsRows.length === 4 && JSON.stringify(rustRows) === JSON.stringify(jsRows),
-            JSON.stringify({ js: jsRows, rust: rustRows, status: run.status }));
-
-          // The unreadable file's sentence has to match too: a row that says ok:false for a
-          // different reason is a different answer to the person reading it.
-          const noteOf = (rows) => (rows || []).find((row) => row.ok === false && /empty\.wav$/.test(row.path))?.note;
-          ok("a file that cannot be read is reported with the same sentence on both engines",
-            run.status === 0 && noteOf(js.results) === noteOf(r && r.results),
-            JSON.stringify({ js: noteOf(js.results), rust: noteOf(r && r.results) }));
-
-          // Shape, not value: the schedule describes how each engine spent the work.
-          const scheduleOk = (a) => a && Number.isFinite(a.ms) && a.ms >= 0 && Number.isFinite(a.threads) && a.threads >= 1 &&
-            typeof a.mode === "string" && a.mode.length > 0 && Number.isFinite(a.files);
-          ok("each engine states its own schedule rather than borrowing the other's",
-            scheduleOk(js) && scheduleOk(r),
-            JSON.stringify({ js: { threads: js.threads, mode: js.mode, ms: js.ms, poolSize: js.poolSize }, rust: r && { threads: r.threads, mode: r.mode, ms: r.ms, poolSize: r.poolSize } }));
-
-          // compare:true re-runs the same list on one lane, which both engines can do.
-          const jsCmp = await audioToolForDispatch.execute({ op: "sweep", dir: sweepDir, buckets: 64, compare: true });
-          const cmpRun = spawnSync(rustBin, ["op", "library_audio", "sweep", opArgs({ dir: sweepDir, buckets: 64, compare: true })], { encoding: "utf8", windowsHide: true });
-          let cr = null;
-          try { cr = cmpRun.status === 0 ? JSON.parse(cmpRun.stdout) : null; } catch { cr = null; }
-          ok("compare:true reports an inline time and a speed-up on both engines",
-            cmpRun.status === 0 && cr && Number.isFinite(cr.inlineMs) && cr.inlineMs >= 0 && Number.isFinite(cr.speedup) &&
-            Number.isFinite(jsCmp.inlineMs) && jsCmp.inlineMs >= 0 && Number.isFinite(jsCmp.speedup),
-            JSON.stringify({ js: { inlineMs: jsCmp.inlineMs, speedup: jsCmp.speedup }, rust: cr && { inlineMs: cr.inlineMs, speedup: cr.speedup } }));
-
-          // A directory with nothing to sweep says so, and a missing one is refused by name.
-          const jsEmpty = await audioToolForDispatch.execute({ op: "sweep", dir: path.join(sweepDir, "sub", "nothing") });
-          const emptyRun = spawnSync(rustBin, ["op", "library_audio", "sweep", opArgs({ dir: path.join(sweepDir, "sub", "nothing") })], { encoding: "utf8", windowsHide: true });
-          let er = null;
-          try { er = emptyRun.status === 0 ? JSON.parse(emptyRun.stdout) : null; } catch { er = null; }
-          ok("a directory with no audio answers like the JS side, in the same words",
-            emptyRun.status === 0 && er && er.note === jsEmpty.note && er.files === jsEmpty.files,
-            JSON.stringify({ js: jsEmpty.note, rust: er && er.note }));
-
-          const missingRun = spawnSync(rustBin, ["op", "library_audio", "sweep", opArgs({})], { encoding: "utf8", windowsHide: true });
-          let smr = null;
-          try { smr = missingRun.status === 0 ? JSON.parse(missingRun.stdout) : null; } catch { smr = null; }
-          const jsMissing = await audioToolForDispatch.execute({ op: "sweep" });
-          ok("the rust sweep refuses a missing dir with the JS sentence",
-            missingRun.status === 0 && smr && smr.ok === false && smr.note === jsMissing.note,
-            JSON.stringify({ rust: smr && smr.note, js: jsMissing.note }));
-        }
+        // The sweep cross-check used to live here, and it compared the JS walker against the Rust one
+        // file by file, bucket by bucket, sentence by sentence. The JS walker was retired this round,
+        // so there is nothing left to compare it with - and the honest move is to say so rather than
+        // rewrite seven judges into seven weaker ones. What the directory walk still promises is
+        // judged above, in the sweep contract: it finds every file under the tree and measures each
+        // one. The "only the audio ones" half lost its judge with the deletion, which is a real cost
+        // of retirement and is recorded here instead of being papered over.
         {
           // op=export is the first migration whose answer is a FILE rather than a receipt, so the
           // judge is a digest: the same source, the same format, two engines, and the bytes have

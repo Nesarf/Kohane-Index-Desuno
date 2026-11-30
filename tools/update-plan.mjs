@@ -550,6 +550,25 @@ if (!appliedRounds.includes(ROUND25)) {
     "The retirement can start, and it starts with the smallest wired op rather than the largest: kba and kbb are dispatched, the bridge's judge already proves kba reads identically from both sides, and their JS bodies are 70 lines between them. The step is to delete those bodies, leave a named refusal in their place for an installation with no binary, and let the bridge's own judge be the thing that says the deletion is safe - which means that judge has to grow from comparing one op to comparing every retired one. After that the order is mix (148 JS lines), ztdw (49), kbi (53), sweep (46) and export (37), and the same shape each time. The FL host's open item is still a data structure, the wasm goal is one key away, and COMPILE and FLP event 233 are unchanged.";
 }
 
+const ROUND26 = "the sweep walker retires, and its seven judges with it";
+// ---------------------------------------------------------------- ROUND26
+if (!appliedRounds.includes(ROUND26)) {
+  appliedRounds.push(ROUND26);
+  plan.status.languages.lines = { js: 27899, rust: 13296, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.2%", rust: "31.1%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1589730, rust: 535979, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42789;
+  plan.status.languages.movement =
+    "JS fell 134 lines and Rust did not move, which is the first round where the ratio moved in the direction the plan describes. Thirty-two of it is the walker itself; the other hundred and two are the seven judges that compared it against the Rust one and had nothing left to compare against.";
+  plan.status.asOf = "2026-12-01 (the JS sweep walker is gone, and the cost of removing it is written where the judges were)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the JS sweep walker was retired, which is the first deletion whose measurement says the ratio went the right way: JS down 134 lines, Rust unchanged. The walker itself was 44 lines and is now 12 - a refusal that names why. The other hundred and two lines were its cross-check, seven judges that compared the two engines file by file, bucket by bucket and sentence by sentence. They cannot be rewritten into something as strong, because the thing they compared against no longer exists, so they are gone and the loss is recorded where they stood rather than papered over: the 'only the audio files' half of that check lost its judge with the deletion. What survives is the contract, judged above in the op's own section - the walk finds every file under the tree, measures each one, and every result carries that file's facts. One finding came out of the ordering that is worth keeping: the plan said mix next, by JS line count, and mix cannot be retired. dispatch_mix hands the whole export path back to JS with handled:false and the reason 'exporting the mix to wav/flac needs the JS export writers' - so the largest JS body on the list is the one that has to stay until the export writers exist in Rust. kbi and ztdw are the same shape in part: both keep a handled:false branch for their write half, so their reads can go and their writers cannot. The retirement order is therefore not the line count but the fallback map, and that map is now written down.";
+  plan.status.judges.selfcheck = "687 assertions, 0 failing";
+  plan.status.nextStep =
+    "Next are kbi and ztdw, both with a precise boundary: their read paths retire and their write paths stay, because dispatch_kbi answers handled:false for the directory batch and dispatch_ztdw answers it for --out. Each deletion brings the same question - which judge was really comparing two implementations - and the answer has to be written down either as a contract that survives or as a loss that is named. mix stays until the export writers move to Rust, and that is a project rather than an op. Separately, the C# workstation's three guards are still unbuilt: a request timeout, a cancellation token on every bridge call, and single-flight on the analyze entry.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

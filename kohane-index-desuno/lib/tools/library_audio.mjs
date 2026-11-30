@@ -834,46 +834,16 @@ export const library_audio =   {
       }
 
       if (op === "sweep") {
-        const dir = args.dir;
-        if (!dir) return { ok: false, op, note: "missing dir" };
-        const max = Math.min(Math.max(Number(args.maxFiles) || 500, 1), 5000);
-        const files = [];
-        const walk = (d) => {
-          if (files.length >= max) return;
-          let entries;
-          try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
-          for (const e of entries) {
-            if (files.length >= max) return;
-            const p = path.join(d, e.name);
-            if (e.isDirectory()) { walk(p); continue; }
-            // The dot is escaped on purpose: without it, a file called `take1Xwav` reads as audio
-            // because `.` matches any character. The rust walker has its own extension test and
-            // the sweep cross-check compares the two file counts, so this line and that one have
-            // to agree on what an extension is.
-            if (e.isFile() && /\.(wav|aif|aiff)$/i.test(e.name)) files.push(p);
-          }
-        };
-        walk(dir);
-        if (!files.length) return { ok: true, op, dir, files: 0, note: "no PCM audio found under that directory" };
-
-        const threads = Math.min(Math.max(Number(args.threads) || availableCores(), 1), 64);
-        const pooled = await poolMap(files.map((p) => ({ path: p, buckets })), "peaks", { threads, label: "audio-peaks" });
-        let inlineMs = null;
-        let speedup = null;
-        if (args.compare === true) {
-          const started = Date.now();
-          for (const f of files) readAudioPeaks(f, buckets);
-          inlineMs = Date.now() - started;
-          speedup = Number((inlineMs / Math.max(pooled.ms, 1)).toFixed(2));
-        }
-        const results = pooled.results.map((r) => ({
-          path: r.path, ok: r.ok !== false, channels: r.channelCount ?? null, sampleRate: r.sampleRate ?? null,
-          bits: r.bits ?? null, frames: r.frames ?? null, buckets: r.peaks ? r.peaks.length : 0,
-          note: r.ok === false ? r.note : undefined,
-        }));
+        // Retired. The rust core walks the tree and measures every file in it, and it does so on real
+        // threads rather than through a JS worker pool - so the two implementations were not only
+        // duplicates, the JS one was the slower of the two and its `mode`/`speedup` fields described a
+        // scheduler that no longer exists here. The fields this op still promises are the ones about
+        // the files: how many were found, how many measured, and each one's own facts.
         return {
-          ok: true, op, dir, files: files.length, threads: pooled.threads, mode: pooled.mode, poolSize: pooled.poolSize ?? null,
-          ms: pooled.ms, inlineMs, speedup, measured: results.filter((r) => r.ok).length, results,
+          ok: false,
+          op,
+          note: `sweep is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
         };
       }
 
