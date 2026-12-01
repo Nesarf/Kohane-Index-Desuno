@@ -836,6 +836,37 @@ if (!appliedRounds.includes(ROUND41)) {
     " kbw was next on the list, and it turned out to be a different shape of retirement from kbm. kbm's writer and reader took a document and gave it back; kbw's write branch has to measure a source file first, so the dispatch needed peaks::read_audio_peaks - the same call op=peaks answers with - rather than a second bucket loop. That is the argument for the move stated plainly: the envelope a waterfall draws and the numbers op=peaks reports now cannot come to different conclusions about what a bucket is, because there is one function and two callers. Four of the five fields write_kbw reads come from the measurement, so the dispatch assembles that document from the measurement plus the caller's overrides, which is the one place this differs from kbm's pass-the-parameters-through. The judges are where this round actually learned something. The judge that pointed at audioTool.execute was asking the wrong side a question: selfcheck pins KOHANE_RUST_BRIDGE=0 at the top, so every op reached through the tool is answered by the JS side by design, and for a retired op that answer is a refusal. A judge written that way does not test the Rust implementation at all - it tests that the bridge is off. It now says so: two judges assert the refusal names the rust core and writes nothing, and the measurement judge spawns the binary the way the kbm and peaks judges already did. One of those spawn judges had to build its own WAV fixture instead of borrowing a variable from an earlier block, because a judge that reads across blocks breaks when a block moves. The op now reports 12 answered on both sides, 68 only in JS, 0 only in the rust core."
 }
 
+const ROUND42 = "the C# guards were never blocked, the wrong MSBuild was asked";
+// ---------------------------------------------------------------- ROUND42
+if (!appliedRounds.includes(ROUND42)) {
+  appliedRounds.push(ROUND42);
+  // The plan carried this sentence for three rounds: the three C# guards in MainWindow.xaml.cs are
+  // unverified by any compiler, and what would verify them is a machine where XamlCompiler.exe
+  // completes. The user said the machine has Visual Studio. It does, and so the sentence was wrong
+  // in a way that is worth naming precisely, because it had two mistakes folded into one.
+  //
+  // First, the wrong entry point: `dotnet build` and `dotnet msbuild` do not carry Visual Studio's
+  // WindowsAppSDK targets, so MarkupCompilePass1 fell into a path where XamlCompiler.exe exits 1 and
+  // leaves zero-byte .g.cs files. Second, the wrong search: Visual Studio is not under
+  // C:\Program Files\Microsoft Visual Studio - it is under E:\VSPnEBs. library_detect's builtin list
+  // only knows the default paths and reports both editions as "exists: false" on this machine,
+  // which is a report about its candidate list rather than about the disk.
+  //
+  // The build, run 2026-12-01 with VS 2022's own MSBuild, exits 0 in about 40 seconds including
+  // restore and writes non-empty XAML output where the old note had zero bytes: App.g.cs 670,
+  // KohaneStation.g.cs 295, MainWindow.g.cs 10849, XamlTypeInfo.g.cs 42571. obj/ and bin/ are
+  // gitignored, so the working tree stays clean.
+  //
+  // This is the seventh status line in this plan found describing something other than what is
+  // there, and the first that was a conclusion about a capability rather than a number. It has the
+  // same shape as the Rust rounds where the implementation existed and only the dispatch arm was
+  // missing: the capability was here, the entry point was not.
+  plan.status.asOf = "2026-12-01 (the C# workstation builds here with VS 2022's MSBuild; nothing is blocked on tooling)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then a question about tooling turned one of this plan's own conclusions over. The sentence that had stood for three rounds - the C# guards are unverified by any compiler, and verifying them needs a machine where XamlCompiler.exe completes - was wrong twice. The machine has Visual Studio: Community 2022 17.14.37628.2 and Community 2026 18.11.12315.225, both under E:\\VSPnEBs rather than the default C:\\Program Files, with Workload.Universal, Workload.ManagedDesktop, Workload.NativeDesktop and ComponentGroup.WindowsAppSDK.Cs installed. And the zero-byte .g.cs files were never the machine's verdict: they are what `dotnet build` produces, because the .NET SDK does not carry Visual Studio's WindowsAppSDK targets. VS 2022's own MSBuild builds the project in about forty seconds including restore, and leaves App.g.cs at 670 bytes, MainWindow.g.cs at 10,849 and XamlTypeInfo.g.cs at 42,571 - so MarkupCompilePass1 and XamlCompiler.exe do complete, and the three guards now have a compiler that looks at them. Two habits are worth carrying from this. A capability is not absent because its tool was not found at the default install path: Visual Studio announces itself through vswhere, and library_detect's builtin candidate list knows only the default locations, so its 'exists: false' is a statement about the list. And a tool's exit code means what its entry point did, not what the machine can do - the same lesson these Rust rounds keep teaching, where the implementation was in the crate and only the dispatch arm was missing. The blocker is struck. What replaces it is ordinary work: run the build, and read what the compiler says about the guards."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
