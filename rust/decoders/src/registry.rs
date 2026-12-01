@@ -26,9 +26,18 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface { name: "library_vcs", rust_ops: &[], dispatched: &[] },
         ToolSurface {
             name: "library_audio",
-            rust_ops: &["kbs", "kbw", "kbv", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
+            rust_ops: &["kbs", "kbw", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
             dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "peaks", "sweep", "export"],
         },
+        // kbv used to sit in library_audio's list above and was never an op of this tool, which is
+        // the same mistake sf2/fxp/lm4 made for library_format one entry down. Nothing in lib/tools
+        // answers op=="kbv": a .kbv view layout is written beside a .kbs (op=kbs takes a `layout`
+        // parameter and writes the companion file), it is a media kind kpb-build seals and
+        // kpb-verify proves, and the writer and reader in parsers/kbmedia.rs are reachable through
+        // those two ops and through `kohane-decoder kb read|write kbv`. That makes the container
+        // real and leaves the tool without an op for it - the file is the capability, not the op.
+        // A judge now asserts the absence so that giving it a branch is a decision rather than a
+        // quiet re-listing.
         // The three parsers sf2, fxp and lm4 used to be listed here, and they were never ops of
         // this tool: nothing in lib/tools answers op=="sf2", op=="fxp" or op=="lm4", so the entry
         // described an absorbed capability in a field that names absorbed operations. The parsers
@@ -87,9 +96,11 @@ mod tests {
         assert!(all.iter().any(|t| t.name == "library_format"));
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        assert_eq!(audio.rust_ops.len(), 14);
-        // Nine since kbm was wired: the document's writer and reader were already here, and the
-        // count is the only thing that changed when the branch that reaches them was added.
+        // Thirteen: the fourteen it carried minus kbv, which was never an op of this tool. The
+        // count is the weakest thing this judge can say, so the names carry the rest below.
+        assert_eq!(audio.rust_ops.len(), 13);
+        // Ten since kbw was wired, nine before it. The count moves when a branch is added, not when
+        // a body is deleted - and the branch is what makes it the only answer.
         assert_eq!(audio.dispatched.len(), 10);
         let fmt = all.iter().find(|t| t.name == "library_format").unwrap();
         // This used to read `fmt.rust_ops.len() == 5`, and it passed for three rounds while three
@@ -97,6 +108,18 @@ mod tests {
         // nothing about what the names mean; the assertion is about the names now.
         assert_eq!(fmt.rust_ops, &["kpb-build", "kpb-verify"]);
         assert_eq!(fmt.dispatched, &["kpb-build", "kpb-verify"]);
+    }
+
+    #[test]
+    fn the_view_layout_is_not_an_op_of_library_audio() {
+        // A .kbv is a companion file and a media kind, not a tool op, and this asserts the absence
+        // on purpose. If a later round gives it a branch, this judge fails together with the
+        // registry - which is the moment to decide whether the tool wants an op=kbv rather than to
+        // widen the list quietly.
+        let all = tools();
+        let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
+        assert!(!audio.rust_ops.contains(&"kbv"));
+        assert!(!audio.dispatched.contains(&"kbv"));
     }
 
     #[test]

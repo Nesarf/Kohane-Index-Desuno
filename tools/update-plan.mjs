@@ -888,6 +888,34 @@ if (!appliedRounds.includes(ROUND43)) {
     " The C# line was then carried one step further, and the step found a boundary rather than a bug. If the workstation builds with Visual Studio's MSBuild, the natural next move is to let CI hold that line: a build nobody re-runs is a fact about one afternoon. So the workflow gained a step that asks vswhere for an instance carrying ComponentGroup.WindowsAppSDK.Cs and builds with that instance's MSBuild. The push was the experiment and the run answered it: 46689186421 failed by name, with vswhere present and the -requires query returning nothing, so windows-latest has a Visual Studio Installer and does not have that component group. That is the runner's construction, not a defect here. What the step does now is state which case it is in. A runner that has the workload builds the project and a failure there is a failure; a runner that does not prints a warning ending in the sentence 'this step proves nothing today' and exits 0. The distinction matters more than the mechanism: skipped is not verified, and a green line nobody re-reads is the failure shape this plan has recorded seven times. The honest summary of the C# side is therefore two sentences, and both are now written where the next round will read them - the guards are verified by a local build (App.g.cs at 670 bytes, MainWindow.g.cs at 10849, XamlTypeInfo.g.cs at 42571), and the pipeline cannot re-verify them."
 }
 
+const ROUND44 = "the view layout was never an op, and the registry said it was";
+// ---------------------------------------------------------------- ROUND44
+if (!appliedRounds.includes(ROUND44)) {
+  appliedRounds.push(ROUND44);
+  // library_audio listed kbv among its absorbed ops while nothing in lib/tools answers op === 'kbv'.
+  // The evidence for what a .kbv actually is took three greps: TODO.md says the tool carries op=kbs
+  // and op=kbw, tool-schemas.mjs makes .kbv a `layout` parameter of kbs rather than an op of its own,
+  // and library_format's MEDIA_KINDS lists it as a media kind that kpb-build seals and kpb-verify
+  // proves. The writer and reader in parsers/kbmedia.rs are real and reachable - through those two
+  // ops, and through `kohane-decoder kb read|write kbv`. So the container is a capability and the
+  // file is where it lives, not an operation of this tool.
+  //
+  // This is the same mistake library_format made with sf2/fxp/lm4, in the same field, committed by
+  // the same habit: a field named 'ops the Rust core has absorbed' collecting things that are
+  // absorbed but are not ops. Fixing one instance did not fix the habit, so this round leaves a
+  // judge that asserts the absence - `the_view_layout_is_not_an_op_of_library_audio` - and a later
+  // round that wants an op=kbv has to delete that judge and say why, which is the decision it should
+  // be making out loud. rust_ops goes from fourteen names to thirteen; dispatched is unchanged.
+  //
+  // One stale line went with it: the count's comment said 'Nine since kbm was wired' above a value
+  // of ten. Nobody reads a comment that disagrees with the number beside it, and that is how the
+  // number drifts next.
+  plan.status.asOf = "2026-12-01 (the registry's ops fields are checked against the tools; kbw is wired, kbv was never an op)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the last cheap-looking name on library_audio's list turned out to be another entry that named something the tool does not have. kbv sat among the fourteen absorbed ops, and nothing in lib/tools answers op === 'kbv' - the grep that settles it returns three places in library_audio.mjs and every one of them is inside the kbs branch, which writes a companion view beside a score and reads one back. The rest of the evidence agrees: TODO.md describes the tool as carrying op=kbs and op=kbw, tool-schemas.mjs turns .kbv into a `layout` parameter of kbs rather than an operation, and library_format's MEDIA_KINDS lists it as a media kind that kpb-build seals and kpb-verify proves. So the container is real, the writer and reader in parsers/kbmedia.rs are real, and the tool has no op for it - which means the entry was describing a capability in a field that names operations, the same shape library_format had with sf2/fxp/lm4 one entry down and several rounds ago. Fixing that instance did not fix the habit, so this one leaves a judge behind: `the_view_layout_is_not_an_op_of_library_audio` asserts that kbv is in neither list, and the next round that wants an op=kbv has to delete that judge and write down why. An absence that nobody can see is indistinguishable from an oversight; an absence with a judge on it is a decision. Thirteen names remain in rust_ops and ten in dispatched, and the difference between those two numbers is the real backlog rather than the four names a reader used to see."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
