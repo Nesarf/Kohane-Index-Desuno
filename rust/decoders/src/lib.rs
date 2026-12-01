@@ -11,6 +11,7 @@ pub mod json;
 pub mod kba;
 pub mod kbb;
 pub mod kbi;
+pub mod kbs;
 pub mod kpb;
 pub mod md5;
 pub mod mix;

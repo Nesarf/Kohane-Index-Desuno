@@ -942,6 +942,35 @@ if (!appliedRounds.includes(ROUND45)) {
     " Then the two remaining names on that list turned out to be worse than the ones before them. adpcm-encode and flac-encode had been sitting in library_audio's rust_ops since the map was drawn, and a grep for both literals across the whole engine returns five matches, every one of which is the flac-encoder.mjs filename or an import of it. Neither name is an op: library_audio's own refusal sentence lists every op it accepts and neither appears, the crate's encoder is adpcm_encode and is reached through op=kba's tier, and encodeFlac is reached through op=export's format. So this was not the kbv shape, where a real container was recorded in a field that names operations. It was a name that nothing in either language answers to, listed twice, in a field whose whole job is to tell a later round how much is left. rust_ops goes from thirteen to eleven, and the gap between it and dispatched is now exactly one name: kbs, which is a project rather than a branch because it carries the arrangement render and the companion-view write. The judge written last round for kbv was widened rather than duplicated - it now holds all three names out - and the reason it exists is the same one: an absence with a judge on it is a decision, and an absence without one is indistinguishable from an oversight."
 }
 
+const ROUND46 = "the kbs renderer exists now, and it was the only piece missing";
+// ---------------------------------------------------------------- ROUND46
+if (!appliedRounds.includes(ROUND46)) {
+  appliedRounds.push(ROUND46);
+  // kbs is the last name in library_audio's rust_ops that dispatched does not carry, so it is the
+  // last item the objective has. Unlike kbm and kbw it is not one branch: op=kbs answers four
+  // things, and the retire rule is that the Rust side has to answer all four before the JS body can
+  // go. An inventory of them against the crate:
+  //   write            - kbmedia::write_kbs is there;
+  //   write + companion- kbmedia::write_kbv is there;
+  //   read + replay     - kbmedia::read_kbs and synth::synthesize are there, and kpb.rs already runs
+  //                       the same part-selection rule in replay_frames;
+  //   read + arrangement- nothing. renderKbs walks the lanes with each part's own instrument and
+  //                       sums them at their gain and pan, and no function in the crate did that.
+  // So this round writes the one piece that was missing rather than the whole dispatch branch. The
+  // renderer is src/kbs.rs: render_kbs(score) reads what read_kbs already validated, renders one
+  // lane at a time through synth::synthesize, and places each with mix::pan_coeffs times its gain.
+  // Five contract judges come with it and none of them compares against the JS answer, because the
+  // JS answer is about to stop existing: two lanes at opposite pan extremes land on opposite
+  // channels (pan -1 is (1,0), pan +1 is (0,1), so the sum's peak is one lane's peak); a sampled
+  // lane is reported unrendered rather than played as a pitch; a declared part with no notes is a
+  // silent lane that still appears; a note that names no part belongs to the first lane; and a part
+  // the header does not declare gets a lane after the declared ones.
+  plan.status.asOf = "2026-12-01 (render_kbs lands; the dispatch branch and the JS retirement are the next round)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then kbs, which is the last name in library_audio's ops lists that dispatched does not carry and therefore the last item this objective has. It is not the shape the previous rounds had. op=kbs answers four things - write, write-with-companion-view, read-and-replay, read-and-render-the-arrangement - and the retire rule this project settled on is that the Rust side has to answer every branch before the JS body may go. Inventorying those four against the crate took three greps and found that three of them were already there: write_kbs and write_kbv for the first two, and read_kbs plus synth::synthesize for the replay, with kpb.rs already running the same part-selection rule inside replay_frames. The fourth had nothing behind it. renderKbs walks every lane with its own instrument entry, renders each one separately because the synth takes a single envelope per score, and sums them at their gain and pan through pan_coeffs - and no function in the crate did that. So this round writes the one piece that was missing instead of writing the dispatch branch, which is the opposite order from previous rounds and the right one here: a branch that reaches nothing would have been a branch that returns a refusal. src/kbs.rs is 340 lines with five contract judges. None of them compares against the JS answer, because that answer is what is about to stop existing - they assert what the fixture makes true. Two lanes at opposite pan extremes land on opposite channels, which is checkable without knowing the waveform because pan -1 is (cos 0, sin 0) = (1,0) and pan +1 is (cos pi/2, sin pi/2) = (0,1). A lane whose instrument names a sampler is reported unrendered rather than played through the oscillator as a pitched noise burst. A declared part with no notes is a silent lane that still appears, so the shape of parts matches the shape of the score. A note that names no part belongs to the first lane. And a part the header does not declare gets a lane after the declared ones - a path read_kbs closes by completing the part list, but still the behaviour a hand-assembled score sees. What is left is the dispatch branch, the JS body becoming a refusal, and the two judges that have to move with them."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
