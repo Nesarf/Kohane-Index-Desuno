@@ -29,7 +29,13 @@ pub fn tools() -> Vec<ToolSurface> {
             rust_ops: &["kbs", "kbw", "kbv", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
             dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "peaks", "sweep", "export"],
         },
-        ToolSurface { name: "library_format", rust_ops: &["sf2", "fxp", "lm4", "kpb-build", "kpb-verify"], dispatched: &["kpb-build", "kpb-verify"] },
+        // The three parsers sf2, fxp and lm4 used to be listed here, and they were never ops of
+        // this tool: nothing in lib/tools answers op=="sf2", op=="fxp" or op=="lm4", so the entry
+        // described an absorbed capability in a field that names absorbed operations. The parsers
+        // are real and the wasm surface exports three of them, but rust-core and wasm are the goals
+        // that record that, not this map. A registry that lists an op the tool does not have is
+        // worse than a short one: it is what a later round reads before deciding nothing is left.
+        ToolSurface { name: "library_format", rust_ops: &["kpb-build", "kpb-verify"], dispatched: &["kpb-build", "kpb-verify"] },
         ToolSurface { name: "library_plugin", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_sessions", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_decrypt", rust_ops: &[], dispatched: &[] },
@@ -84,8 +90,11 @@ mod tests {
         assert_eq!(audio.rust_ops.len(), 14);
         assert_eq!(audio.dispatched.len(), 8);
         let fmt = all.iter().find(|t| t.name == "library_format").unwrap();
-        assert_eq!(fmt.rust_ops.len(), 5);
-        assert_eq!(fmt.dispatched.len(), 2);
+        // This used to read `fmt.rust_ops.len() == 5`, and it passed for three rounds while three
+        // of those five names were parsers that no op of this tool could reach. A count says
+        // nothing about what the names mean; the assertion is about the names now.
+        assert_eq!(fmt.rust_ops, &["kpb-build", "kpb-verify"]);
+        assert_eq!(fmt.dispatched, &["kpb-build", "kpb-verify"]);
     }
 
     #[test]
