@@ -704,6 +704,28 @@ if (!appliedRounds.includes(ROUND33)) {
 }
 
 
+const ROUND34 = "the status line that stopped measuring";
+// ---------------------------------------------------------------- ROUND34
+if (!appliedRounds.includes(ROUND34)) {
+  appliedRounds.push(ROUND34);
+  // status.totalCodeLines was a second copy of status.languages.totalCodeLines. ROUND30 set both
+  // in one breath; ROUND31 through ROUND33 set only the nested one, so the flat field has been
+  // answering 43037 while the tree grew to 43209 - and it did so through three rounds whose whole
+  // subject was measuring things honestly. Nothing reads it: grepping the repository finds the
+  // round that wrote it and the rounds that did not. So it is removed rather than kept in step. A
+  // field nobody reads that has stopped being true is worse than no field at all, because it is
+  // exactly what a later round quotes by accident. This is the third time this repository has
+  // caught a status line describing something other than what is there - the guard that never
+  // guarded and the note that described an intention as a measurement were the first two - and
+  // the remedy is the same each time: check who reads the number, then make it measure or remove
+  // it.
+  delete plan.status.totalCodeLines;
+  plan.status.asOf = "2026-12-01 (the rust mix hands a sampler document back by name; one duplicated status field removed rather than kept in step)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the plan was read back after the round that updated it, and one field had stopped measuring three rounds earlier. status.totalCodeLines and status.languages.totalCodeLines were both set by ROUND30; ROUND31, ROUND32 and ROUND33 set only the nested one, so the flat copy has been answering 43037 while the tree grew to 43209. The grep that settles it takes one call: no code reads status.totalCodeLines, only the round that wrote it. So the field is deleted rather than synced, and the reason is worth more than the two numbers - a stale field nobody reads is invisible until a later round quotes it, and then it is indistinguishable from a measurement. The nested field is the one that keeps moving, so it is the one that stays.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
