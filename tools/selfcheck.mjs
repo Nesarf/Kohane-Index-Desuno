@@ -2317,7 +2317,8 @@ section("kpb media (stage 3)");
   // op does, so they call the binary directly, the way the kbm and kbw judges do. opArgs is declared
   // in a later block and a const does not hoist, so this block spells out what it does instead of
   // reaching forward for it.
-  const kbsRust = "D:/kohane-index-desuno/rust/decoders/target/release/kohane-decoder.exe";
+  const kbsRust = process.env.KOHANE_RUST_BIN ||
+    path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
   const kbsOp = (params) => {
     const argsFile = path.join(TMP, `kbs-args-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
     fs.writeFileSync(argsFile, JSON.stringify(params));
