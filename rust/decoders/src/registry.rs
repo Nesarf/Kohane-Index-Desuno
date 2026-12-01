@@ -26,18 +26,26 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface { name: "library_vcs", rust_ops: &[], dispatched: &[] },
         ToolSurface {
             name: "library_audio",
-            rust_ops: &["kbs", "kbw", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
+            rust_ops: &["kbs", "kbw", "kbm", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
             dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "peaks", "sweep", "export"],
         },
-        // kbv used to sit in library_audio's list above and was never an op of this tool, which is
-        // the same mistake sf2/fxp/lm4 made for library_format one entry down. Nothing in lib/tools
-        // answers op=="kbv": a .kbv view layout is written beside a .kbs (op=kbs takes a `layout`
-        // parameter and writes the companion file), it is a media kind kpb-build seals and
-        // kpb-verify proves, and the writer and reader in parsers/kbmedia.rs are reachable through
-        // those two ops and through `kohane-decoder kb read|write kbv`. That makes the container
-        // real and leaves the tool without an op for it - the file is the capability, not the op.
-        // A judge now asserts the absence so that giving it a branch is a decision rather than a
-        // quiet re-listing.
+        // Three names used to sit in library_audio's list above and none of them was an op of this
+        // tool - the same mistake sf2/fxp/lm4 made for library_format one entry down.
+        //
+        // kbv: nothing in lib/tools answers op == 'kbv'. A .kbv view layout is written beside a .kbs
+        // (op=kbs takes a `layout` parameter and writes the companion file), it is a media kind that
+        // kpb-build seals and kpb-verify proves, and the writer and reader in parsers/kbmedia.rs are
+        // reachable through those two ops and through `kohane-decoder kb read|write kbv`. The
+        // container is real; the file is where it lives.
+        //
+        // adpcm-encode and flac-encode match nothing at all. The crate's encoder is adpcm_encode and
+        // it is reached through op=kba's tier; the JS module calls itself flac-encoder and its
+        // encoder is reached through op=export's format. library_audio's own refusal lists every op
+        // it accepts, and neither name is in it. These were the least honest kind of entry: not a
+        // capability recorded in the wrong field, but a name nothing in either language answers to.
+        //
+        // A judge asserts all three absences on purpose, so that giving one of them a real branch is
+        // a decision someone has to make out loud rather than a quiet re-listing.
         // The three parsers sf2, fxp and lm4 used to be listed here, and they were never ops of
         // this tool: nothing in lib/tools answers op=="sf2", op=="fxp" or op=="lm4", so the entry
         // described an absorbed capability in a field that names absorbed operations. The parsers
@@ -96,9 +104,10 @@ mod tests {
         assert!(all.iter().any(|t| t.name == "library_format"));
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        // Thirteen: the fourteen it carried minus kbv, which was never an op of this tool. The
-        // count is the weakest thing this judge can say, so the names carry the rest below.
-        assert_eq!(audio.rust_ops.len(), 13);
+        // Eleven: the fourteen it carried minus three names that were never ops of this tool (kbv,
+        // adpcm-encode, flac-encode - see the comment above library_audio's entry). The count is the
+        // weakest thing this judge can say, so the names carry the rest.
+        assert_eq!(audio.rust_ops.len(), 11);
         // Ten since kbw was wired, nine before it. The count moves when a branch is added, not when
         // a body is deleted - and the branch is what makes it the only answer.
         assert_eq!(audio.dispatched.len(), 10);
@@ -111,15 +120,21 @@ mod tests {
     }
 
     #[test]
-    fn the_view_layout_is_not_an_op_of_library_audio() {
-        // A .kbv is a companion file and a media kind, not a tool op, and this asserts the absence
-        // on purpose. If a later round gives it a branch, this judge fails together with the
-        // registry - which is the moment to decide whether the tool wants an op=kbv rather than to
-        // widen the list quietly.
+    fn names_that_are_not_ops_stay_out_of_the_op_lists() {
+        // See the comment above library_audio's entry: kbv is a container whose file is the
+        // capability, while adpcm-encode and flac-encode are names nothing in either language
+        // answers to - adpcm_encode is reached through op=kba's tier, encode_flac through op=export's
+        // format. All three used to sit in rust_ops.
+        //
+        // This asserts the absence on purpose, so a later round that wants one of them as a real op
+        // has to delete this judge and write down why. That is the moment the decision should
+        // happen, rather than a quiet re-listing that the next reader cannot tell from an oversight.
         let all = tools();
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        assert!(!audio.rust_ops.contains(&"kbv"));
-        assert!(!audio.dispatched.contains(&"kbv"));
+        for name in ["kbv", "adpcm-encode", "flac-encode"] {
+            assert!(!audio.rust_ops.contains(&name), "{name} is not an op of library_audio");
+            assert!(!audio.dispatched.contains(&name), "{name} is not an op of library_audio");
+        }
     }
 
     #[test]

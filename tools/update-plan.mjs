@@ -916,6 +916,32 @@ if (!appliedRounds.includes(ROUND44)) {
     " Then the last cheap-looking name on library_audio's list turned out to be another entry that named something the tool does not have. kbv sat among the fourteen absorbed ops, and nothing in lib/tools answers op === 'kbv' - the grep that settles it returns three places in library_audio.mjs and every one of them is inside the kbs branch, which writes a companion view beside a score and reads one back. The rest of the evidence agrees: TODO.md describes the tool as carrying op=kbs and op=kbw, tool-schemas.mjs turns .kbv into a `layout` parameter of kbs rather than an operation, and library_format's MEDIA_KINDS lists it as a media kind that kpb-build seals and kpb-verify proves. So the container is real, the writer and reader in parsers/kbmedia.rs are real, and the tool has no op for it - which means the entry was describing a capability in a field that names operations, the same shape library_format had with sf2/fxp/lm4 one entry down and several rounds ago. Fixing that instance did not fix the habit, so this one leaves a judge behind: `the_view_layout_is_not_an_op_of_library_audio` asserts that kbv is in neither list, and the next round that wants an op=kbv has to delete that judge and write down why. An absence that nobody can see is indistinguishable from an oversight; an absence with a judge on it is a decision. Thirteen names remain in rust_ops and ten in dispatched, and the difference between those two numbers is the real backlog rather than the four names a reader used to see."
 }
 
+const ROUND45 = "two encoder names that answer to nothing";
+// ---------------------------------------------------------------- ROUND45
+if (!appliedRounds.includes(ROUND45)) {
+  appliedRounds.push(ROUND45);
+  // With kbv gone, library_audio's rust_ops still carried adpcm-encode and flac-encode. Neither is
+  // an op of any tool, and this time the names do not even correspond to a container:
+  //   - library_audio's own refusal sentence lists every op it accepts, and neither name is in it;
+  //   - the crate's encoder is adpcm_encode, reached through op=kba's tier, not through an op of
+  //     its own;
+  //   - the JS module calls itself flac-encoder, and encodeFlac is reached through op=export's
+  //     format.
+  // A grep for the two literals across kohane-index-desuno returns five matches and every one of
+  // them is the flac-encoder.mjs filename or its import. That makes them the least honest kind of
+  // registry entry: not a capability recorded in the wrong field, as kbv and sf2/fxp/lm4 were, but
+  // names nothing in either language answers to.
+  //
+  // rust_ops goes 13 -> 11. The gap between rust_ops and dispatched is now one name, kbs, which is
+  // the real remaining backlog and is a project rather than a branch: it carries the arrangement
+  // branch and the companion-view write. The judge that asserted kbv's absence was widened rather
+  // than duplicated, so all three names are held out on purpose.
+  plan.status.asOf = "2026-12-01 (library_audio's ops lists agree with the tool; kbs is the one op absorbed but not wired)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the two remaining names on that list turned out to be worse than the ones before them. adpcm-encode and flac-encode had been sitting in library_audio's rust_ops since the map was drawn, and a grep for both literals across the whole engine returns five matches, every one of which is the flac-encoder.mjs filename or an import of it. Neither name is an op: library_audio's own refusal sentence lists every op it accepts and neither appears, the crate's encoder is adpcm_encode and is reached through op=kba's tier, and encodeFlac is reached through op=export's format. So this was not the kbv shape, where a real container was recorded in a field that names operations. It was a name that nothing in either language answers to, listed twice, in a field whose whole job is to tell a later round how much is left. rust_ops goes from thirteen to eleven, and the gap between it and dispatched is now exactly one name: kbs, which is a project rather than a branch because it carries the arrangement render and the companion-view write. The judge written last round for kbv was widened rather than duplicated - it now holds all three names out - and the reason it exists is the same one: an absence with a judge on it is a decision, and an absence without one is indistinguishable from an oversight."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
