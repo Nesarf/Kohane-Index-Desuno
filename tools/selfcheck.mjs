@@ -5341,69 +5341,79 @@ section("rust cross-check");
           }
 
           const outs = {
-            jsWav: path.join(TMP, "rust-x-export-js.wav"),
-            jsFlac: path.join(TMP, "rust-x-export-js.flac"),
             rustWav: path.join(TMP, "rust-x-export-rust.wav"),
             rustFlac: path.join(TMP, "rust-x-export-rust.flac"),
           };
           for (const f of Object.values(outs)) fs.rmSync(f, { force: true });
 
-          const jsWav = await audioToolForDispatch.execute({ op: "export", path: srcWav, out: outs.jsWav });
+          // These three judges used to compare the JS export against the rust one: the same file on
+          // both engines, the same receipt field for field. The JS side is retired, so one half of
+          // every comparison is gone - and what replaces it is the file's own arithmetic, which is
+          // a stronger claim anyway. The source is 800 frames of sin(0.03)*30000 and cos(0.011)*12000
+          // interleaved at 22050 Hz, so sample 1 (offset 46) is 12000 and the data chunk has to be
+          // 800*2*2 bytes. A digest could only ever say "these two agree"; this says what the file is.
+          const readWavFile = (file) => {
+            const b = fs.readFileSync(file);
+            const ascii = (o) => b.toString("ascii", o, o + 4);
+            return {
+              riff: ascii(0), wave: ascii(8), fmt: ascii(12), channels: b.readUInt16LE(22),
+              rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), data: ascii(36),
+              dataLen: b.readUInt32LE(40), bytes: b.length, second: b.readInt16LE(46),
+            };
+          };
           const wavRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcWav, out: outs.rustWav })], { encoding: "utf8", windowsHide: true });
           let rw = null;
           try { rw = wavRun.status === 0 ? JSON.parse(wavRun.stdout) : null; } catch { rw = null; }
-          ok("a wav export is the same file on both engines",
-            wavRun.status === 0 && jsWav.ok && rw && rw.ok && digestOf(outs.jsWav) === digestOf(outs.rustWav),
-            JSON.stringify({ js: fs.existsSync(outs.jsWav) ? digestOf(outs.jsWav) : "missing", rust: fs.existsSync(outs.rustWav) ? digestOf(outs.rustWav) : "missing" }));
+          const wavFile = fs.existsSync(outs.rustWav) ? readWavFile(outs.rustWav) : null;
+          ok("a wav export writes the source's own format and samples",
+            wavRun.status === 0 && rw && rw.ok && wavFile &&
+              wavFile.riff === "RIFF" && wavFile.wave === "WAVE" && wavFile.fmt === "fmt " && wavFile.data === "data" &&
+              wavFile.channels === 2 && wavFile.rate === 22050 && wavFile.bits === 16 &&
+              wavFile.dataLen === 800 * 2 * 2 && wavFile.bytes === 44 + wavFile.dataLen &&
+              Math.abs(wavFile.second - 12000) <= 1,
+            JSON.stringify({ file: wavFile }));
 
-          const jsFlac = await audioToolForDispatch.execute({ op: "export", path: srcWav, out: outs.jsFlac });
           const flacRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcWav, out: outs.rustFlac })], { encoding: "utf8", windowsHide: true });
           let rf = null;
           try { rf = flacRun.status === 0 ? JSON.parse(flacRun.stdout) : null; } catch { rf = null; }
-          ok("a flac export is the same file on both engines",
-            flacRun.status === 0 && jsFlac.ok && rf && rf.ok && digestOf(outs.jsFlac) === digestOf(outs.rustFlac),
-            JSON.stringify({ js: fs.existsSync(outs.jsFlac) ? digestOf(outs.jsFlac) : "missing", rust: fs.existsSync(outs.rustFlac) ? digestOf(outs.rustFlac) : "missing" }));
+          const flacBytes = fs.existsSync(outs.rustFlac) ? fs.readFileSync(outs.rustFlac) : null;
+          ok("a flac export is a flac stream whose size the receipt states",
+            flacRun.status === 0 && rf && rf.ok && flacBytes &&
+              flacBytes.toString("ascii", 0, 4) === "fLaC" && rf.bytes === flacBytes.length &&
+              rf.exported === "flac" && wavFile && flacBytes.length < wavFile.bytes,
+            JSON.stringify({ magic: flacBytes && flacBytes.toString("ascii", 0, 4), bytes: flacBytes && flacBytes.length, receipt: rf && rf.bytes }));
 
-          // The receipt around those bytes: same numbers, with the destination left out because
-          // the two engines were told to write to different places.
-          const receipt = (x) => JSON.stringify({
-            ok: x.ok, op: x.op, exported: x.exported, sourceFormat: x.sourceFormat, sampleRate: x.sampleRate,
-            channels: x.channels, frames: x.frames, durationSec: x.durationSec, bytes: x.bytes, kind: x.kind,
-            note: x.note, written: x.written,
-          });
-          ok("the export receipt agrees field for field",
-            JSON.stringify(receipt(rw)) === JSON.stringify(receipt(jsWav)),
-            JSON.stringify({ js: receipt(jsWav), rust: rw && receipt(rw) }));
+          ok("the export receipt states the source's own facts",
+            rw && rw.ok === true && rw.op === "export" && rw.exported === "wav" &&
+              rw.sourceFormat === "wav" && rw.sampleRate === 22050 && rw.channels === 2 &&
+              rw.frames === 800 && wavFile && rw.bytes === wavFile.bytes &&
+              rw.kind === "export" && rw.written === true,
+            JSON.stringify({ receipt: rw && { exported: rw.exported, sourceFormat: rw.sourceFormat, rate: rw.sampleRate, channels: rw.channels, frames: rw.frames, bytes: rw.bytes, written: rw.written } }));
 
           // dryRun encodes and measures without writing: the byte count has to be the real one.
           const dryOut = path.join(TMP, "rust-x-export-dry.wav");
           fs.rmSync(dryOut, { force: true });
-          const jsDry = await audioToolForDispatch.execute({ op: "export", path: srcWav, out: dryOut, dryRun: true });
           const dryRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcWav, out: dryOut, dryRun: true })], { encoding: "utf8", windowsHide: true });
           let rd = null;
           try { rd = dryRun.status === 0 ? JSON.parse(dryRun.stdout) : null; } catch { rd = null; }
-          ok("dryRun reports the real byte count and writes nothing, on both engines",
-            dryRun.status === 0 && rd && rd.written === false && jsDry.written === false && rd.bytes === jsDry.bytes && rd.bytes > 44 && !fs.existsSync(dryOut),
-            JSON.stringify({ js: { bytes: jsDry.bytes, written: jsDry.written }, rust: rd && { bytes: rd.bytes, written: rd.written }, fileThere: fs.existsSync(dryOut) }));
+          ok("dryRun reports the real byte count and writes nothing",
+            dryRun.status === 0 && rd && rd.written === false && wavFile && rd.bytes === wavFile.bytes && !fs.existsSync(dryOut),
+            JSON.stringify({ rust: rd && { bytes: rd.bytes, written: rd.written }, fileThere: fs.existsSync(dryOut) }));
 
-          // A 24-bit source is where the two readers could quietly disagree. This one is checked
-          // against arithmetic rather than against the other engine: 0x00ff00 is 65280, so the
+          // A 24-bit source is where a reader could quietly disagree with itself. This one is checked
+          // against arithmetic rather than against another implementation: 0x00ff00 is 65280, so the
           // export must carry round(65280 / 8388608 * 32767) = 255, and a decode that dropped the
           // low byte would carry 1 instead.
           const src24 = path.join(TMP, "rust-x-export-src24.wav");
           fs.writeFileSync(src24, wavFrom(src24, { frames: 3, rate: 8000, channels: 1, bits: 24, values: [0x00ff00, 0x7fffff, 0x800000] }));
-          const out24js = path.join(TMP, "rust-x-export-24-js.wav");
           const out24rust = path.join(TMP, "rust-x-export-24-rust.wav");
-          const js24 = await audioToolForDispatch.execute({ op: "export", path: src24, out: out24js });
           const run24 = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: src24, out: out24rust })], { encoding: "utf8", windowsHide: true });
           let r24 = null;
           try { r24 = run24.status === 0 ? JSON.parse(run24.stdout) : null; } catch { r24 = null; }
           const firstSample = (file) => (fs.existsSync(file) ? fs.readFileSync(file).readInt16LE(44) : null);
-          ok("a 24-bit source exports its own samples, and both engines agree on the file",
-            run24.status === 0 && js24.ok && r24 && r24.ok &&
-            firstSample(out24js) === 255 && firstSample(out24rust) === 255 &&
-            digestOf(out24js) === digestOf(out24rust),
-            JSON.stringify({ expected: 255, js: firstSample(out24js), rust: firstSample(out24rust), sourceFormat: r24 && r24.sourceFormat }));
+          ok("a 24-bit source exports its own samples: 0x00ff00 lands at 255, not at 1",
+            run24.status === 0 && r24 && r24.ok && firstSample(out24rust) === 255,
+            JSON.stringify({ expected: 255, rust: firstSample(out24rust), sourceFormat: r24 && r24.sourceFormat }));
 
           // An AIFF source: the rate lives in an 80-bit extended float, so this also says the two
           // sides read 8000 out of those ten bytes the same way.
@@ -5434,33 +5444,32 @@ section("rust cross-check");
             head.writeUInt32BE(body.length, 4);
             fs.writeFileSync(srcAiff, Buffer.concat([head, body]));
           }
-          const outAiffJs = path.join(TMP, "rust-x-export-aiff-js.wav");
           const outAiffRust = path.join(TMP, "rust-x-export-aiff-rust.wav");
-          const jsAiff = await audioToolForDispatch.execute({ op: "export", path: srcAiff, out: outAiffJs });
           const aiffRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcAiff, out: outAiffRust })], { encoding: "utf8", windowsHide: true });
           let ra = null;
           try { ra = aiffRun.status === 0 ? JSON.parse(aiffRun.stdout) : null; } catch { ra = null; }
-          ok("an aiff source exports identically, sample rate read from the extended float",
-            aiffRun.status === 0 && jsAiff.ok && ra && ra.ok && ra.sourceFormat === "aiff" && ra.sampleRate === 8000 &&
-            digestOf(outAiffJs) === digestOf(outAiffRust),
-            JSON.stringify({ js: { format: jsAiff.sourceFormat, rate: jsAiff.sampleRate }, rust: ra && { format: ra.sourceFormat, rate: ra.sampleRate } }));
+          ok("an aiff source exports a wav whose rate came out of the extended float",
+            aiffRun.status === 0 && ra && ra.ok && ra.sourceFormat === "aiff" && ra.sampleRate === 8000 &&
+              fs.existsSync(outAiffRust) && fs.readFileSync(outAiffRust).toString("ascii", 8, 12) === "WAVE" &&
+              fs.readFileSync(outAiffRust).readUInt32LE(24) === 8000,
+            JSON.stringify({ rust: ra && { format: ra.sourceFormat, rate: ra.sampleRate } }));
 
-          // Refusals, in the same words.
-          const jsNoPath = await audioToolForDispatch.execute({ op: "export" });
+          // Refusals, in the words this side promises. They used to be compared against the JS
+          // side's sentences; with that side gone the sentences themselves are the contract.
           const noPathRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({})], { encoding: "utf8", windowsHide: true });
           let np = null;
           try { np = noPathRun.status === 0 ? JSON.parse(noPathRun.stdout) : null; } catch { np = null; }
-          const jsNoOut = await audioToolForDispatch.execute({ op: "export", path: srcWav });
           const noOutRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcWav })], { encoding: "utf8", windowsHide: true });
           let no = null;
           try { no = noOutRun.status === 0 ? JSON.parse(noOutRun.stdout) : null; } catch { no = null; }
-          const jsBadFmt = await audioToolForDispatch.execute({ op: "export", path: srcWav, out: path.join(TMP, "x.mp3") });
           const badFmtRun = spawnSync(rustBin, ["op", "library_audio", "export", opArgs({ path: srcWav, out: path.join(TMP, "x.mp3") })], { encoding: "utf8", windowsHide: true });
           let bf = null;
           try { bf = badFmtRun.status === 0 ? JSON.parse(badFmtRun.stdout) : null; } catch { bf = null; }
-          ok("export refuses a missing path, a missing out and an unknown format in the JS sentences",
-            np && no && bf && np.note === jsNoPath.note && no.note === jsNoOut.note && bf.note === jsBadFmt.note,
-            JSON.stringify({ js: [jsNoPath.note, jsNoOut.note, jsBadFmt.note], rust: [np && np.note, no && no.note, bf && bf.note] }));
+          ok("export refuses a missing path, a missing out and an unknown format by name",
+            np && no && bf && np.ok === false && np.note === "missing path" &&
+              no.ok === false && no.note === "missing out: an export writes where you say, so the destination is required" &&
+              bf.ok === false && bf.note === "unknown export format \"mp3\", allowed: wav, flac",
+            JSON.stringify({ rust: [np && np.note, no && no.note, bf && bf.note] }));
         }
         {
           // The kpb envelope is sealed with AES-256-GCM, and node writes it today. The Rust core

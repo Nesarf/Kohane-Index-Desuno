@@ -111,40 +111,18 @@ export const library_audio =   {
       }
 
       if (op === "export") {
-        // An export is an export: the file this writes is a third-party container made for other
-        // tools to read. Nothing kohane keeps for itself is stored this way - its own containers are
-        // the .kb family - and the destination is always named by the caller, because the engine
-        // does not assume any machine's directory layout.
-        if (!args.path) return { ok: false, op, note: "missing path" };
-        if (!args.out) return { ok: false, op, note: "missing out: an export writes where you say, so the destination is required" };
-        const asked = String(args.format || "").toLowerCase();
-        const out = String(args.out);
-        const fromExtension = path.extname(out).replace(/^\./, "").toLowerCase();
-        const format = asked || fromExtension;
-        if (!["wav", "flac"].includes(format)) {
-          return { ok: false, op, note: `unknown export format "${asked || fromExtension || "(none)"}", allowed: wav, flac` };
-        }
-        try {
-          const decoded = kohaneDecodeAudio(args.path);
-          const channels = Math.min(2, Math.max(1, decoded.channels));
-          const options = { sampleRate: decoded.sampleRate, channels };
-          const buf = format === "flac"
-            ? encodeFlac(decoded.samples, Object.assign({ bitsPerSample: 16 }, options))
-            : encodeWav16(decoded.samples, options);
-          const receipt = {
-            ok: true, op, exported: format, source: args.path, out,
-            sourceFormat: decoded.format, sampleRate: decoded.sampleRate, channels,
-            frames: decoded.frames, durationSec: decoded.sampleRate ? Math.round((decoded.frames / decoded.sampleRate) * 1000) / 1000 : null,
-            bytes: buf.length,
-            kind: "export",
-            note: "this file is an export for other tools; kohane's own storage stays in its own containers",
-          };
-          if (args.dryRun) return Object.assign(receipt, { written: false });
-          fs.writeFileSync(out, buf);
-          return Object.assign(receipt, { written: true });
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // Answered by the rust core: read the source, decode it to samples, encode WAV or FLAC.
+        // The JS body that used to do this is deleted rather than kept beside it - the same
+        // judgement as peaks and kba, and for the same reason: a fallback that only runs when the
+        // binary is missing is a second implementation nobody exercises. The judges that compared
+        // the two engines were rewritten into contracts in the same round, because a comparison
+        // cannot survive the deletion of one of its sides.
+        return {
+          ok: false,
+          op,
+          note: `export is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "synth") {
