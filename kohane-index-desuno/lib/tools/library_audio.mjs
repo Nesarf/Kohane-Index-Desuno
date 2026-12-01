@@ -97,9 +97,17 @@ export const library_audio =   {
       }
 
       if (op === "peaks") {
-        if (!args.path) return { ok: false, op, note: "missing path" };
-        const measured = readAudioPeaks(args.path, buckets);
-        return Object.assign({ op, buckets }, measured);
+        // Answered by the rust core: the RIFF/AIFF walk and the bucket envelope both moved there,
+        // and the JS reader is gone rather than kept beside it. A fallback that only runs when the
+        // binary is missing is a second implementation nobody exercises - kba, kbb and sweep were
+        // retired the same way, and the cost each time is the comparison judge that has to become a
+        // contract judge in the same round.
+        return {
+          ok: false,
+          op,
+          note: `peaks is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "export") {

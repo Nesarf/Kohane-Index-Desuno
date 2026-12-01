@@ -1980,8 +1980,12 @@ section("wasm module");
       const data = Buffer.alloc(frames * 4);
       for (let i = 0; i < frames; i++) {
         const v = Math.round(Math.sin(i * 0.05) * 20000);
+        // Both channels carry v. Written as v and -v this fixture measured nothing: the envelope
+        // averages the channels, so a mirrored pair cancels to zero at every frame - and the judge
+        // that compared the module against the tool agreed, because both were measuring the same
+        // absence. A fixture is part of the contract, not scaffolding around it.
         data.writeInt16LE(v, i * 4);
-        data.writeInt16LE(-v, i * 4 + 2);
+        data.writeInt16LE(v, i * 4 + 2);
       }
       const head = Buffer.alloc(44);
       head.write("RIFF", 0, "ascii");
@@ -1999,17 +2003,23 @@ section("wasm module");
       head.writeUInt32LE(data.length, 40);
       fs.writeFileSync(wasmWav, Buffer.concat([head, data]));
     }
-    const jsPeaks = await tool("library_audio").execute({ op: "peaks", path: wasmWav, buckets: 64 });
     const wasmPeaks = callJson("kid_peaks", fs.readFileSync(wasmWav), 64);
     let parsedPeaks = null;
     try { parsedPeaks = wasmPeaks.text ? JSON.parse(wasmPeaks.text) : null; } catch { parsedPeaks = null; }
-    ok("the module measures a waveform from bytes the way the tool measures it from a path",
-      !!parsedPeaks && parsedPeaks.ok === true &&
-      parsedPeaks.frames === jsPeaks.frames && parsedPeaks.sampleRate === jsPeaks.sampleRate &&
-      parsedPeaks.channelCount === jsPeaks.channelCount && parsedPeaks.bits === jsPeaks.bits &&
-      JSON.stringify(parsedPeaks.peaks) === JSON.stringify(jsPeaks.peaks),
-      JSON.stringify({ frames: parsedPeaks && parsedPeaks.frames, jsFrames: jsPeaks.frames,
-        samePeaks: !!parsedPeaks && JSON.stringify(parsedPeaks.peaks) === JSON.stringify(jsPeaks.peaks) }));
+    // This used to compare the module's envelope against the tool's peaks answer, field for field.
+    // The tool's reader is retired - the rust core answers peaks now - so the comparison had no
+    // second side left. What it asserts now is the contract the fixture itself makes true: the
+    // header's own facts, 64 buckets, and a peak at the amplitude the writer used.
+    const wasmFlat = parsedPeaks && Array.isArray(parsedPeaks.peaks)
+      ? parsedPeaks.peaks.flatMap((p) => (Array.isArray(p) ? p : []))
+      : [];
+    const wasmObserved = wasmFlat.length ? wasmFlat.reduce((a, b) => Math.max(a, Math.abs(b)), 0) : 0;
+    ok("the module measures a waveform from bytes: 64 buckets, the header's facts, the fixture's amplitude",
+      !!parsedPeaks && parsedPeaks.ok === true && parsedPeaks.frames === 512 &&
+      parsedPeaks.sampleRate === 22050 && parsedPeaks.channelCount === 2 && parsedPeaks.bits === 16 &&
+      Array.isArray(parsedPeaks.peaks) && parsedPeaks.peaks.length === 64 &&
+      Math.abs(wasmObserved - 20000 / 32768) < 1e-3,
+      JSON.stringify({ frames: parsedPeaks && parsedPeaks.frames, buckets: parsedPeaks && parsedPeaks.peaks ? parsedPeaks.peaks.length : null, observed: wasmObserved }));
 
     const kbMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kb-media.mjs")).href);
     const scoreBytes = kbMod.writeKbs({
@@ -5233,8 +5243,13 @@ section("rust cross-check");
           const peakData = Buffer.alloc(peakFrames * 4);
           for (let i = 0; i < peakFrames; i++) {
             const v = Math.round(Math.sin(i * 0.02) * 20000);
+            // The same value on both channels, on purpose. This fixture used to write v and -v, and
+            // the envelope averages the channels - so the average was zero at every frame and every
+            // bucket came back 0..0. The judge that compared the two engines passed for several
+            // rounds because both of them measured the same nothing. A fixture written as a
+            // mirrored pair tests the silence, not the waveform.
             peakData.writeInt16LE(v, i * 4);
-            peakData.writeInt16LE(-v, i * 4 + 2);
+            peakData.writeInt16LE(v, i * 4 + 2);
           }
           const peakHead = Buffer.alloc(44);
           peakHead.write("RIFF", 0, "ascii");
@@ -5251,20 +5266,29 @@ section("rust cross-check");
           peakHead.write("data", 36, "ascii");
           peakHead.writeUInt32LE(peakData.length, 40);
           fs.writeFileSync(peakFile, Buffer.concat([peakHead, peakData]));
-          const js = await audioToolForDispatch.execute({ op: "peaks", path: peakFile, buckets: 64 });
           const run = spawnSync(rustBin, ["op", "library_audio", "peaks", opArgs({ path: peakFile, buckets: 64 })], { encoding: "utf8", windowsHide: true });
           let r = null;
           try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
-          ok("the rust op dispatch answers peaks bucket for bucket in the JS tool's own shape",
-            run.status === 0 && r && JSON.stringify(r) === JSON.stringify(js),
-            JSON.stringify({ status: run.status, js: js && js.peaks ? js.peaks.length : null, rust: r && r.peaks ? r.peaks.length : null }));
+          // This used to compare the JS reader against the rust one, field for field. The JS reader
+          // is deleted now, so there is no second answer to compare - what is left is the contract
+          // the fixture itself makes true: 3000 frames of a sine written at amplitude 20000 on two
+          // channels, so the peak has to land at 20000/32768 and every bucket has to be a low-high
+          // pair that does not cross.
+          const peaks = r && Array.isArray(r.peaks) ? r.peaks : [];
+          const flat = peaks.flatMap((p) => (Array.isArray(p) ? p : []));
+          const observed = flat.length ? flat.reduce((a, b) => Math.max(a, Math.abs(b)), 0) : 0;
+          ok("peaks measures the file it is given: 64 buckets over the frames its header declares",
+            run.status === 0 && r && r.ok === true && r.buckets === 64 && peaks.length === 64 &&
+              r.frames === 3000 && r.sampleRate === 22050 && r.channelCount === 2 &&
+              peaks.every((p) => Array.isArray(p) && p.length === 2 && p[0] <= p[1]) &&
+              Math.abs(observed - 20000 / 32768) < 1e-3,
+            JSON.stringify({ status: run.status, frames: r && r.frames, buckets: peaks.length, observed }));
           const missingRun = spawnSync(rustBin, ["op", "library_audio", "peaks", opArgs({})], { encoding: "utf8", windowsHide: true });
           let mr = null;
           try { mr = missingRun.status === 0 ? JSON.parse(missingRun.stdout) : null; } catch { mr = null; }
-          const jsMissing = await audioToolForDispatch.execute({ op: "peaks" });
-          ok("the rust peaks answer refuses a missing path with the JS sentence",
-            missingRun.status === 0 && mr && mr.ok === false && mr.note === jsMissing.note,
-            JSON.stringify({ rust: mr && mr.note, js: jsMissing.note }));
+          ok("peaks refuses a missing path instead of measuring nothing",
+            missingRun.status === 0 && mr && mr.ok === false && mr.note === "missing path",
+            JSON.stringify({ rust: mr && mr.note }));
         }
         // The sweep cross-check used to live here, and it compared the JS walker against the Rust one
         // file by file, bucket by bucket, sentence by sentence. The JS walker was retired this round,
