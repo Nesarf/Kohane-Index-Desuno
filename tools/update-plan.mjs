@@ -867,6 +867,27 @@ if (!appliedRounds.includes(ROUND42)) {
     " Then a question about tooling turned one of this plan's own conclusions over. The sentence that had stood for three rounds - the C# guards are unverified by any compiler, and verifying them needs a machine where XamlCompiler.exe completes - was wrong twice. The machine has Visual Studio: Community 2022 17.14.37628.2 and Community 2026 18.11.12315.225, both under E:\\VSPnEBs rather than the default C:\\Program Files, with Workload.Universal, Workload.ManagedDesktop, Workload.NativeDesktop and ComponentGroup.WindowsAppSDK.Cs installed. And the zero-byte .g.cs files were never the machine's verdict: they are what `dotnet build` produces, because the .NET SDK does not carry Visual Studio's WindowsAppSDK targets. VS 2022's own MSBuild builds the project in about forty seconds including restore, and leaves App.g.cs at 670 bytes, MainWindow.g.cs at 10,849 and XamlTypeInfo.g.cs at 42,571 - so MarkupCompilePass1 and XamlCompiler.exe do complete, and the three guards now have a compiler that looks at them. Two habits are worth carrying from this. A capability is not absent because its tool was not found at the default install path: Visual Studio announces itself through vswhere, and library_detect's builtin candidate list knows only the default locations, so its 'exists: false' is a statement about the list. And a tool's exit code means what its entry point did, not what the machine can do - the same lesson these Rust rounds keep teaching, where the implementation was in the crate and only the dispatch arm was missing. The blocker is struck. What replaces it is ordinary work: run the build, and read what the compiler says about the guards."
 }
 
+const ROUND43 = "CI cannot carry the WinUI XAML pass, and says so instead of passing";
+// ---------------------------------------------------------------- ROUND43
+if (!appliedRounds.includes(ROUND43)) {
+  appliedRounds.push(ROUND43);
+  // ROUND42 established that the C# workstation builds with Visual Studio's own MSBuild. The next
+  // question was whether the pipeline can hold that line, so the step was written and pushed to
+  // find out rather than reasoned about. Run 46689186421 failed by name at
+  //   'no Visual Studio here carries Microsoft.VisualStudio.ComponentGroup.WindowsAppSDK.Cs'
+  // vswhere was present, so the runner has an installer; what it does not have is that component
+  // group. That is how windows-latest is built, not something this repository can change.
+  //
+  // The step now separates the two answers instead of blurring them. A runner with the workload
+  // builds the project and a failure is a failure; a runner without it prints a warning ending in
+  // 'this step proves nothing today' and exits 0. A warning is not a pass, and the wording is there
+  // so a later reader cannot mistake one for the other.
+  plan.status.asOf = "2026-12-01 (the C# workstation builds locally, not on CI, and the pipeline says which)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " The C# line was then carried one step further, and the step found a boundary rather than a bug. If the workstation builds with Visual Studio's MSBuild, the natural next move is to let CI hold that line: a build nobody re-runs is a fact about one afternoon. So the workflow gained a step that asks vswhere for an instance carrying ComponentGroup.WindowsAppSDK.Cs and builds with that instance's MSBuild. The push was the experiment and the run answered it: 46689186421 failed by name, with vswhere present and the -requires query returning nothing, so windows-latest has a Visual Studio Installer and does not have that component group. That is the runner's construction, not a defect here. What the step does now is state which case it is in. A runner that has the workload builds the project and a failure there is a failure; a runner that does not prints a warning ending in the sentence 'this step proves nothing today' and exits 0. The distinction matters more than the mechanism: skipped is not verified, and a green line nobody re-reads is the failure shape this plan has recorded seven times. The honest summary of the C# side is therefore two sentences, and both are now written where the next round will read them - the guards are verified by a local build (App.g.cs at 670 bytes, MainWindow.g.cs at 10849, XamlTypeInfo.g.cs at 42571), and the pipeline cannot re-verify them."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
