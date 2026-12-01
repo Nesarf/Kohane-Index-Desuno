@@ -22,6 +22,26 @@ const CORE = path.join(ROOT, "kohane-index-desuno", "lib", "core.mjs");
 const TMP = process.env.KOHANE_HARNESS_TMP
   ? path.join(process.env.KOHANE_HARNESS_TMP, "kohane-selfcheck")
   : path.join("E:", "DaShaoHuo", "cache", "tmp", "kohane-selfcheck");
+// Run one kohane-decoder op with its parameters in a file and parse the answer. The bridge is
+// pinned off above, so an op reached through a tool is answered by the JS side - and for a retired
+// op that answer is a refusal. A judge about what the op does therefore calls the binary directly.
+//
+// This is a function at the top rather than a const inside the first block that needed one: a const
+// does not hoist and the second block cannot see the first block's locals, which is how this helper
+// came to be written twice before it was written once. The binary path comes from ROOT so it works
+// in a CI checkout, with KOHANE_RUST_BIN still able to override it.
+function rustOp(tool, op, params) {
+  const bin = process.env.KOHANE_RUST_BIN ||
+    path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
+  const argsFile = path.join(TMP, `rust-op-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+  fs.writeFileSync(argsFile, JSON.stringify(params));
+  const run = spawnSync(bin, ["op", tool, op, argsFile], { encoding: "utf8", windowsHide: true });
+  fs.rmSync(argsFile, { force: true });
+  let out = null;
+  try { out = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { out = null; }
+  return { run, out };
+}
+
 const PNG = path.join(ROOT, "kohane!!!", "122062154_p0.png");
 // The judges in this file were written against the JS implementation and mostly assert facts only
 // that implementation produces: a writer's `written` flag, a `sourceFormat` name, a sampler's
@@ -2312,24 +2332,11 @@ section("kpb media (stage 3)");
   const viewFile = path.join(TMP, "stage3.kbv");
   fs.writeFileSync(viewFile, kbvBuf);
 
-  // selfcheck pins KOHANE_RUST_BRIDGE=0 at the top, so a retired op reached through the tool answers
-  // with a refusal - which is correct and is judged elsewhere. These four judges are about what the
-  // op does, so they call the binary directly, the way the kbm and kbw judges do. opArgs is declared
-  // in a later block and a const does not hoist, so this block spells out what it does instead of
-  // reaching forward for it.
-  const kbsRust = process.env.KOHANE_RUST_BIN ||
-    path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
-  const kbsOp = (params) => {
-    const argsFile = path.join(TMP, `kbs-args-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    fs.writeFileSync(argsFile, JSON.stringify(params));
-    const run = spawnSync(kbsRust, ["op", "library_audio", "kbs", argsFile], { encoding: "utf8", windowsHide: true });
-    fs.rmSync(argsFile, { force: true });
-    let out = null;
-    try { out = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { out = null; }
-    return { run, out };
-  };
+  // These four judges are about what op=kbs does, so they call the binary through the rustOp helper
+  // at the top of this file. A retired op reached through the tool answers with a refusal, and that
+  // refusal has its own judge elsewhere.
 
-  const kbsReadRun = kbsOp({ path: scoreFile });
+  const kbsReadRun = rustOp("library_audio", "kbs", { path: scoreFile });
   const kbsRead = kbsReadRun.out;
   ok("op=kbs reads the score, replays it and picks up the companion view",
     kbsReadRun.run.status === 0 && !!kbsRead && kbsRead.ok === true && kbsRead.notes === 4 &&
@@ -2339,7 +2346,7 @@ section("kpb media (stage 3)");
   const kbsOut = path.join(TMP, "written.kbs");
   fs.rmSync(kbsOut, { force: true });
   fs.rmSync(path.join(TMP, "written.kbv"), { force: true });
-  const kbsWriteRun = kbsOp({ out: kbsOut, title: "written", bpm: 120, key: "C", notes: notes4, layout: { lanes: 88, octaveLines: [12], palette: ["paper-white"] } });
+  const kbsWriteRun = rustOp("library_audio", "kbs", { out: kbsOut, title: "written", bpm: 120, key: "C", notes: notes4, layout: { lanes: 88, octaveLines: [12], palette: ["paper-white"] } });
   const kbsWrite = kbsWriteRun.out;
   const writtenBack = fs.existsSync(kbsOut) ? media.readKbs(fs.readFileSync(kbsOut)) : null;
   ok("op=kbs writes a score and its companion view",
@@ -2350,7 +2357,7 @@ section("kpb media (stage 3)");
 
   // The tool surface has to be able to ask what the arrangement sounds like, not only what it
   // holds: arrangement=true renders every lane with its own sound and reports each lane's peak.
-  const arrangementRun = kbsOp({ path: scoreFile, arrangement: true });
+  const arrangementRun = rustOp("library_audio", "kbs", { path: scoreFile, arrangement: true });
   const arrangement = arrangementRun.out;
   ok("op=kbs renders the whole arrangement part by part when asked",
     arrangementRun.run.status === 0 && !!arrangement && arrangement.ok === true && !!arrangement.mix &&
@@ -2360,7 +2367,7 @@ section("kpb media (stage 3)");
     JSON.stringify({ ok: arrangement && arrangement.ok, parts: arrangement && arrangement.mix && arrangement.mix.parts.map((p) => [p.name, p.notes, p.frames]) }));
 
   const kbsOut2 = path.join(TMP, "written-instruments.kbs");
-  const wrote2Run = kbsOp({ out: kbsOut2, title: "with sound", bpm: 100,
+  const wrote2Run = rustOp("library_audio", "kbs", { out: kbsOut2, title: "with sound", bpm: 100,
     notes: [{ t: 0, dur: 0.2, pitch: 60, vel: 0.5, part: "bass" }],
     instruments: { bass: { wave: "sine", adsr: { a: 0.01, d: 0.05, s: 0.6, r: 0.1 }, gain: 0.4, pan: -0.3 } } });
   const wrote2 = wrote2Run.out;
@@ -6253,8 +6260,8 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
     // JSON. The frames live inside replayed rather than at the top level, and asking for the
     // arrangement puts a per-part mix beside it - both are read here so a change to either shape
     // fails loudly instead of silently reading undefined.
-    const replayed = await audioTool.execute({ op: "kbs", path: scorePath });
-    const asArrangement = await audioTool.execute({ op: "kbs", path: scorePath, arrangement: true });
+    const replayed = rustOp("library_audio", "kbs", { path: scorePath }).out || {};
+    const asArrangement = rustOp("library_audio", "kbs", { path: scorePath, arrangement: true }).out || {};
     const replayedFrames = replayed.replayed && replayed.replayed.frames;
     const mixFrames = asArrangement.mix && asArrangement.mix.frames;
     ok("the score a project produces is one the synth replays",
