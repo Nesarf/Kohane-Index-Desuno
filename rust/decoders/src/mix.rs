@@ -454,7 +454,7 @@ fn num_of(j: &Json, key: &str) -> Option<f64> {
 /// Mix rendered stems into one interleaved stereo buffer. stems: [{frames, l, r, route}];
 /// mix: {buses: [{name, gain, effects}], master: {gain, effects}}. The receipt carries the sample
 /// digest instead of the sample array, like the kba receipt.
-pub fn mix_stems(stems: &Json, mix: &Json, sample_rate: u32) -> Result<Json, String> {
+fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, usize, u32), String> {
     let stems = match stems {
         Json::Arr(items) => items,
         _ => return Err("stems must be a list".into()),
@@ -572,18 +572,31 @@ pub fn mix_stems(stems: &Json, mix: &Json, sample_rate: u32) -> Result<Json, Str
         samples.push((fin_l[i] as f64 * master_gain) as f32);
         samples.push((fin_r[i] as f64 * master_gain) as f32);
     }
+    Ok((samples, fin_frames, sample_rate))
+}
+
+/// The mix as a receipt: frames, rate, channels and a digest of the samples.
+pub fn mix_stems(stems: &Json, mix: &Json, sample_rate: u32) -> Result<Json, String> {
+    let (samples, frames, rate) = render_mix(stems, mix, sample_rate)?;
     let mut bytes = Vec::with_capacity(samples.len() * 4);
     for s in &samples {
         bytes.extend_from_slice(&s.to_le_bytes());
     }
     let digest = md5::Md5::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
     Ok(Json::obj(vec![
-        ("frames", Json::int(fin_frames as i64)),
-        ("sampleRate", Json::int(sample_rate as i64)),
+        ("frames", Json::int(frames as i64)),
+        ("sampleRate", Json::int(rate as i64)),
         ("channels", Json::int(2)),
         ("samplesMd5", Json::str(&digest)),
         ("samplesCount", Json::int(samples.len() as i64)),
     ]))
+}
+
+/// The mix itself, interleaved stereo at the given rate. A caller that is about to write a file needs
+/// this and not the receipt - and until this round it could not have it, which is why the mix export
+/// stayed on the JS side with a reason that had stopped being true.
+pub fn mix_stems_pcm(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, usize, u32), String> {
+    render_mix(stems, mix, sample_rate)
 }
 
 #[cfg(test)]

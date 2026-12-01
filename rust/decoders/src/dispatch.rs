@@ -1193,13 +1193,6 @@ fn dispatch_mix(params: &Json) -> Json {
     if mix_path.is_empty() {
         return fail("mix needs --mix (a .kbm file)");
     }
-    if !str_arg(params, "out").is_empty() {
-        return Json::obj(vec![
-            ("handled", Json::Bool(false)),
-            ("engine", Json::str("js")),
-            ("reason", Json::str("exporting the mix to wav/flac needs the JS export writers")),
-        ]);
-    }
     let score_bytes = match fs::read(&score_path) {
         Ok(b) => b,
         Err(e) => return fail(&format!("cannot read {score_path}: {e}")),
@@ -1333,17 +1326,33 @@ fn dispatch_mix(params: &Json) -> Json {
             ("route", Json::str(&route)),
         ]));
     }
-    let mixed = match mix::mix_stems(&Json::arr(stems), &mix_doc, sample_rate) {
-        Ok(r) => r,
-        Err(e) => return fail(&e),
-    };
-    let frames = match mixed.get("frames") {
-        Some(Json::Num(n)) => *n as i64,
-        _ => 0,
+    // The mix renders once, and what it renders into depends on whether a file was asked for. The
+    // receipt path keeps the digest; the file path keeps the samples and hands them to an encoder that
+    // has been in export.rs and flac.rs all along. Rendering twice to get both would double the work
+    // for a caller who only wanted one, which is why this is a branch and not two calls.
+    let wanted_out = str_arg(params, "out");
+    let mut rendered_pcm: Option<(Vec<f32>, u32)> = None;
+    let frames: i64 = if wanted_out.is_empty() {
+        let mixed = match mix::mix_stems(&Json::arr(stems), &mix_doc, sample_rate) {
+            Ok(r) => r,
+            Err(e) => return fail(&e),
+        };
+        match mixed.get("frames") {
+            Some(Json::Num(n)) => *n as i64,
+            _ => 0,
+        }
+    } else {
+        match mix::mix_stems_pcm(&Json::arr(stems), &mix_doc, sample_rate) {
+            Ok((samples, frames, rate)) => {
+                rendered_pcm = Some((samples, rate));
+                frames as i64
+            }
+            Err(e) => return fail(&e),
+        }
     };
     let ms = started.elapsed().as_millis() as i64;
     let duration_sec = ((frames as f64 / sample_rate as f64 * 1000.0) + 0.5).floor() / 1000.0;
-    Json::obj(vec![
+    let mut receipt = Json::obj(vec![
         ("ok", Json::Bool(true)),
         ("op", Json::str("mix")),
         ("score", Json::str(&score_path)),
@@ -1358,8 +1367,50 @@ fn dispatch_mix(params: &Json) -> Json {
         ("ms", Json::int(ms)),
         ("poolMs", Json::int(0)),
         ("note", Json::str("each stem was rendered on its own core and summed through the mix's gain/pan/bus routing, then the bus and master effect chains; an effect extends the output past the longest stem by its declared tail, so frames and durationSec report the tail as well, and anything the mixer cannot execute is refused")),
-    ])
-}
+    ]);
+        // The file, when one was asked for. Two encoders were already here - encode_wav16 in export.rs
+        // and encode_flac in flac.rs - so what this branch adds is the decision, not the format work.
+        if wanted_out.is_empty() {
+            return receipt;
+        }
+        let Some((samples, rate)) = rendered_pcm else {
+            return fail("the mix rendered no samples");
+        };
+        let format = {
+            let asked = str_arg(params, "format").to_lowercase();
+            if asked.is_empty() {
+                export::extension_of(&wanted_out)
+            } else {
+                asked
+            }
+        };
+        let buffer = match format.as_str() {
+            "wav" => crate::export::encode_wav16(&samples, rate, 2),
+            "flac" => {
+                let pcm: Vec<i16> = samples
+                    .iter()
+                    .map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                    .collect();
+                crate::flac::encode_flac(&pcm, rate, 2, "kohane-index-desuno")
+            }
+            other => return fail(&format!("unknown export format \"{other}\", allowed: wav, flac")),
+        };
+        let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+        if !dry {
+            if let Err(e) = fs::write(&wanted_out, &buffer) {
+                return fail(&format!("cannot write {wanted_out}: {e}"));
+            }
+        }
+        if let Json::Obj(mut fields) = receipt {
+            fields.push(("out".into(), Json::str(&wanted_out)));
+            fields.push(("exported".into(), Json::str(&format)));
+            fields.push(("bytes".into(), Json::int(buffer.len() as i64)));
+            fields.push(("written".into(), Json::Bool(!dry)));
+            fields.push(("kind".into(), Json::str("export")));
+            return Json::Obj(fields);
+        }
+        receipt
+    }
 
 #[cfg(test)]
 mod tests {

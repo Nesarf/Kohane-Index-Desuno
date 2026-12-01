@@ -665,6 +665,25 @@ if (!appliedRounds.includes(ROUND31)) {
     "The retirement side is as far as it goes without new Rust. What is left: mix and export (both need an export writer in Rust), the C# guards (written, never compiled), and everything in the plan that was never about languages - the FL host's data structure, the wasm key, COMPILE, FLP event 233. Of these the export writer is the one that would unlock the largest block of JS, and the C# build is the one that would turn an unverified change into a verified one. Both are worth a round each.";
 }
 
+const ROUND32 = "the mix writes its own file";
+// ---------------------------------------------------------------- ROUND32
+if (!appliedRounds.includes(ROUND32)) {
+  appliedRounds.push(ROUND32);
+  plan.status.languages.lines = { js: 27938, rust: 13592, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "64.7%", rust: "31.5%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1603128, rust: 550772, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 43124;
+  plan.status.languages.movement =
+    "Rust up 64, JS up 19 (two judges gained a contract branch). The export writer this plan had been calling a project turned out to be two functions that were already in the crate, so the round that was supposed to be the expensive one was the cheapest.";
+  plan.status.asOf = "2026-12-01 (the mix exports its own WAV or FLAC; the JS mix body is still there and now has a reason to leave)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the export writer turned out not to be a project. dispatch_mix had deferred every --out with the reason 'exporting the mix to wav/flac needs the JS export writers', and both writers were already in the crate: encode_wav16 in export.rs and encode_flac in flac.rs. What was missing was the same thing as always, a branch - plus one thing that was not: mix_stems returned a receipt with a digest and threw the samples away, exactly as read_ztdw_sample had. So the render was split the same way: render_mix returns the samples, mix_stems wraps it into the receipt, and mix_stems_pcm hands the samples to whoever is about to write a file. The dispatch then renders once and picks which of the two it wants, because rendering twice to get both would double the work for a caller who wants one. The judge that matters is the one that was already there and did not need writing: 'op=mix exports a stereo WAV whose header declares two channels' reads the file back, checks the channel count in the header and compares a frame against the analytic value - and it now passes through the Rust path, which is how this round knows the branch works rather than merely compiles. The JS mix body is still there. It has not been deleted because Rust does not yet report what that body reports: samplerTracks and the per-sampler voices count come from the JS mixer, and one judge asserts them. That is the next question, and it is a question rather than a task: either the Rust mixer learns to report the sampler facts, or the judge learns to ask for something both sides promise.";
+  plan.status.judges.selfcheck = "688 assertions, 0 failing";
+  plan.status.nextStep =
+    "The last JS body with a Rust twin is the mix. It can retire when either dispatch_mix reports samplerTracks and voices the way the JS mixer does, or the judge that asks for them is rewritten to a contract both sides satisfy - and the first is better, because a caller who cannot see the sampler count has lost something real. After that the JS in library_audio is done and the same question applies to library_format. The C# guards are still unverified by any compiler, and the plan's non-language items are unchanged: the FL host's data structure, the wasm key, COMPILE, FLP event 233.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
