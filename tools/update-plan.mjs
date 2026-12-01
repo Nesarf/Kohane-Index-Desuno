@@ -607,6 +607,25 @@ if (!appliedRounds.includes(ROUND28)) {
     "The next real move is not another retirement: the map says the remaining JS is write halves plus ops the dispatch has no branch for, and both need Rust to grow rather than JS to shrink. The largest single step available is a Rust writer for the mix export, because that is what holds mix and export on the JS side - dispatch_mix names it as the reason. The smaller one is a Rust WAV staging writer, which would release the ztdw extraction and the kba write. Everything else on the goal is done: the three C# guards are in, though no compiler has seen them. What would make the retirement story finish properly is a decision about whether the JS write halves are meant to stay as the reference implementation or are meant to follow the reads out.";
 }
 
+const ROUND29 = "the kba writer moves, and an op goes quiet in both directions";
+// ---------------------------------------------------------------- ROUND29
+if (!appliedRounds.includes(ROUND29)) {
+  appliedRounds.push(ROUND29);
+  plan.status.languages.lines = { js: 27936, rust: 13429, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "65.0%", rust: "31.2%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1592123, rust: 543163, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 42994;
+  plan.status.languages.movement =
+    "Rust up 93, JS down 12. That trade is the whole shape of this series when a write half moves: the writer costs more Rust than the JS it replaces, and the ratio only improves later, when the next op retires against machinery that already exists.";
+  plan.status.asOf = "2026-12-01 (kba is answered by the rust core in both directions, and its writer is the first one moved rather than deleted)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the kba writer moved to Rust, which makes kba the first op answered entirely on this side. The write branch had said handled:false with the reason 'writing a kba container from a WAV/AIFF source still needs the JS decoder', and that reason had stopped being true without anyone noticing: decode::decode_audio reads a WAV or AIFF into float samples and kba::encode_kba writes any of the three tiers, both of them present for several rounds. So the branch is the work, which is now the fourth time in this series that a deletion turned out to be an entry point. Two smaller things came with it. kba::tier_name is new, because the writer reports its tier as a word and the constant holding those words was private - reporting a number would have leaked an encoding detail into an answer a caller decides by. And a Rust test had to be rewritten rather than deleted: kba_write_path_stays_on_js asserted exactly the no-longer-true thing, and it now asserts that a write with no source is refused here instead of deferred, which is the property that replaced it. The extraction that ztdw still stages through JS is the same shape of work and is now the largest remaining one on the write side.";
+  plan.status.judges.selfcheck = "687 assertions, 0 failing";
+  plan.status.nextStep =
+    "ztdw's extraction is the next write half and it is cheaper than kba's was, because encode_wav16 already exists and only the dispatch branch is missing. After that the write side is empty and what remains in JS is mix and export, both held by the same missing piece: a Rust export writer. The FL host's open item is a data structure, the wasm goal is one key away, and the C# guards are in but no compiler has seen them.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

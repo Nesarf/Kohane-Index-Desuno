@@ -14,6 +14,13 @@ use crate::zlib;
 
 const TIER_NAMES: [&str; 3] = ["raw", "lossless", "adpcm"];
 
+/// The name of a tier, read out of the same constant the parser uses in the other direction. The
+/// writer reports its tier as a word rather than a number because the number is an encoding detail and
+/// the word is what a caller decides by.
+pub fn tier_name(tier: u8) -> &'static str {
+    TIER_NAMES.get(tier as usize).copied().unwrap_or("unknown")
+}
+
 fn hex16(d: [u8; 16]) -> String {
     let mut s = String::with_capacity(32);
     for b in d {

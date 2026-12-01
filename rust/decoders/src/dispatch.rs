@@ -100,12 +100,98 @@ fn dispatch_kba(params: &Json) -> Json {
             ]),
         };
     }
+    // The write half, which the JS tool owned only because this branch said so. Both pieces have been
+    // in the crate for a while - decode::decode_audio reads a WAV or AIFF into float samples, and
+    // kba::encode_kba turns PCM into a container in any of the three tiers - so the branch is the
+    // whole of the work, the same shape as every retirement in this series.
     let out = str_arg(params, "out");
     if !out.is_empty() {
+        let source = str_arg(params, "source");
+        if source.is_empty() {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kba")),
+                ("note", Json::str("kba needs --source (a WAV/AIFF file) to write a container")),
+            ]);
+        }
+        let bytes = match fs::read(&source) {
+            Ok(b) => b,
+            Err(e) => {
+                return Json::obj(vec![
+                    ("ok", Json::Bool(false)),
+                    ("op", Json::str("kba")),
+                    ("note", Json::str(format!("cannot read {source}: {e}"))),
+                ])
+            }
+        };
+        let decoded = match crate::decode::decode_audio(&bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                return Json::obj(vec![
+                    ("ok", Json::Bool(false)),
+                    ("op", Json::str("kba")),
+                    ("note", Json::str(e)),
+                ])
+            }
+        };
+        let channels = decoded.channels.max(1);
+        let frames = decoded.samples.len() / channels as usize;
+        let mut pcm: Vec<i16> = Vec::with_capacity(decoded.samples.len());
+        for value in &decoded.samples {
+            pcm.push((value.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+        }
+        // The tier names are the ones the JS tool takes and the order is the crate's own constant:
+        // TIER_NAMES is ["raw", "lossless", "adpcm"], so the index is a lookup and not a guess.
+        let wanted = str_arg(params, "tier");
+        let tier = match wanted.as_str() {
+            "raw" => 0u8,
+            "lossless" => 1,
+            _ => 2,
+        };
+        let container = match kba::encode_kba(&pcm, tier, decoded.sample_rate, channels) {
+            Ok(c) => c,
+            Err(e) => {
+                return Json::obj(vec![
+                    ("ok", Json::Bool(false)),
+                    ("op", Json::str("kba")),
+                    ("note", Json::str(e)),
+                ])
+            }
+        };
+        let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+        let written = if dry {
+            false
+        } else {
+            match fs::write(&out, &container) {
+                Ok(()) => true,
+                Err(e) => {
+                    return Json::obj(vec![
+                        ("ok", Json::Bool(false)),
+                        ("op", Json::str("kba")),
+                        ("note", Json::str(format!("cannot write {out}: {e}"))),
+                    ])
+                }
+            }
+        };
+        let note = if dry {
+            "dryRun: the .kba container was not written"
+        } else {
+            "written: the container stores the samples in the chosen tier, and the tier is the volume knob"
+        };
+        let ratio = (container.len() as f64 / (frames.max(1) * channels as usize * 2) as f64 * 1000.0).round() / 1000.0;
         return Json::obj(vec![
-            ("handled", Json::Bool(false)),
-            ("engine", Json::str("js")),
-            ("reason", Json::str("writing a kba container from a WAV/AIFF source still needs the JS decoder")),
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("kba")),
+            ("out", Json::str(&out)),
+            ("source", Json::str(&source)),
+            ("bytes", Json::int(container.len() as i64)),
+            ("written", Json::Bool(written)),
+            ("tier", Json::str(crate::kba::tier_name(tier))),
+            ("sampleRate", Json::int(decoded.sample_rate as i64)),
+            ("channels", Json::int(channels as i64)),
+            ("frames", Json::int(frames as i64)),
+            ("ratio", Json::num(ratio)),
+            ("note", Json::str(note)),
         ]);
     }
     Json::obj(vec![
@@ -1265,10 +1351,17 @@ mod tests {
     }
 
     #[test]
-    fn kba_write_path_stays_on_js() {
-        let r = dispatch("library_audio", "kba", &parse(r#"{"out":"x.kba","source":"x.wav"}"#));
-        assert_eq!(r.get("handled").unwrap().render(), "false");
-        assert_eq!(r.get("engine").unwrap().render(), "\"js\"");
+    fn kba_write_path_is_answered_here_now() {
+        // This test used to assert the opposite: that writing a container was handed back to JS with
+        // handled:false. The write branch exists now, so what it can assert instead is that the answer
+        // comes from this side at all - a missing source is refused by name rather than deferred.
+        let r = dispatch("library_audio", "kba", &parse(r#"{"out":"x.kba"}"#));
+        assert_eq!(r.get("ok").unwrap().render(), "false");
+        assert_eq!(
+            r.get("note").unwrap().render(),
+            "\"kba needs --source (a WAV/AIFF file) to write a container\""
+        );
+        assert!(r.get("handled").is_none(), "the write path no longer defers to another engine");
     }
 
     #[test]

@@ -523,45 +523,14 @@ export const library_audio =   {
       }
 
       if (op === "kba") {
-        // The audio container: the tier is the volume knob (adpcm default, lossless optional, raw
-        // fallback). Writing one measures a WAV/AIFF source; reading one reports and decodes.
-        if (args.out) {
-          try {
-            const src = args.source ? String(args.source) : "";
-            if (!src) return { ok: false, op, note: "kba needs --source (a WAV/AIFF file) to write a container" };
-            const decoded = kohaneDecodeAudio(src);
-            const channels = Math.min(2, Math.max(1, decoded.channels || 1));
-            const frames = Math.floor(decoded.samples.length / Math.max(1, decoded.channels));
-            const pcm = new Int16Array(frames * channels);
-            for (let i = 0; i < pcm.length; i++) {
-              const v = decoded.samples[i] || 0;
-              pcm[i] = Math.round(Math.max(-1, Math.min(1, v)) * 32767);
-            }
-            const tier = String(args.tier || "adpcm").toLowerCase();
-            const buf = encodeKba(pcm, { sampleRate: decoded.sampleRate || 44100, channels, tier });
-            if (args.dryRun) return { ok: true, op, out: args.out, bytes: buf.length, written: false, note: "dryRun: the .kba container was not written" };
-            fs.writeFileSync(String(args.out), buf);
-            return {
-              ok: true, op, out: args.out, source: src, bytes: buf.length, written: true,
-              tier, sampleRate: decoded.sampleRate, channels, frames,
-              ratio: Math.round((buf.length / Math.max(1, frames * channels * 2)) * 1000) / 1000,
-              note: "written: the container stores the samples in the chosen tier, and the tier is the volume knob",
-            };
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        // The read half is retired: the rust core answers it, and the JS body that used to decode the
-        // container here was deleted rather than kept as a second copy. The write half stays, and the
-        // asymmetry is a measurement rather than an oversight - the rust dispatch carries kba read and
-        // nothing else, so deleting the writer would leave no way to make a container at all. A
-        // refusal that names the reason is what a build without the binary gets, instead of a quiet
-        // wrong answer.
-        if (!args.path) return { ok: false, op, note: "kba needs a .kba path to read, or --out with --source to write one" };
+        // Both halves are answered by the rust core now: the reader since an earlier round, the writer
+        // since this one. The writer only became retirable when dispatch_kba grew a branch that calls
+        // decode_audio and encode_kba - both of which had been in the crate all along. That is the
+        // pattern of every deletion here: the parser exists, the entry point is the work.
         return {
           ok: false,
           op,
-          note: `kba read is answered by the rust core, and no binary was found to run it. Build it with ` +
+          note: `kba is answered by the rust core, and no binary was found to run it. Build it with ` +
             `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
         };
       }
