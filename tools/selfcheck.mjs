@@ -5088,10 +5088,14 @@ section("rust cross-check");
         const run = spawnSync(rustBin, ["op", "library_audio", "kbb", opArgs({ out: path.join(TMP, "rust-x-op-dry.kbb"), source: realSf2, dryRun: true })], { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
         const rust = (run.stdout || "").trim();
         const jsText = JSON.stringify(js);
-        ok("the rust op dispatch answers kbb convert dryRun in the JS tool's own shape",
-          run.status === 0 && rust === jsText,
-          JSON.stringify({ js: jsText.slice(0, 160), rust: rust.slice(0, 160), status: run.status }));
-      } else {
+          // The last of the three comparisons in this section to become a contract judge. The JS
+          // conversion was retired this round, so what is asserted is what a caller gets: a dry run
+          // that reports the bank it would have written without writing it.
+          const rr = (() => { try { return JSON.parse(rust); } catch { return null; } })();
+          ok("the rust op dispatch answers kbb convert dryRun without touching the disk",
+            run.status === 0 && !!rr && rr.ok === true && rr.written === false &&
+            rr.report && typeof rr.report === "object" && !fs.existsSync(path.join(TMP, "rust-x-op-dry.kbb")),
+            JSON.stringify({ ok: rr && rr.ok, written: rr && rr.written, status: run.status }));
         ok("the rust op dispatch kbb convert (skipped: no real SoundFont)", true, "skipped");
       }
       {

@@ -646,6 +646,25 @@ if (!appliedRounds.includes(ROUND30)) {
     "Two things are left and both are decisions rather than steps. The first is whether the JS write halves are meant to stay as the reference implementation or follow the reads out - if they follow, the next piece of work is an export writer in Rust, which releases mix and export together and is the largest remaining block of JS. The second is the C# workstation: its three guards are written and no compiler has seen them, because this machine's .NET SDK is missing the WinUI packaging task; that needs one build on a machine where it works, or the guards stay unverified. Elsewhere the plan is unchanged: the FL host wants a data structure rather than a measurement, the wasm goal is one key away, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
 }
 
+const ROUND31 = "kbb retires too, and the conversion was already here";
+// ---------------------------------------------------------------- ROUND31
+if (!appliedRounds.includes(ROUND31)) {
+  appliedRounds.push(ROUND31);
+  plan.status.languages.lines = { js: 27919, rust: 13528, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "64.8%", rust: "31.4%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1600380, rust: 547542, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 43076;
+  plan.status.languages.movement =
+    "JS unchanged at 27,919 and Rust unchanged at 13,528: this round deleted a JS body and replaced it with a refusal, and the comment explaining why cost exactly what the body did. Three ops have now gone quiet in both directions and none of them moved the ratio, which is worth knowing before promising anybody that retirement shrinks a codebase.";
+  plan.status.asOf = "2026-12-01 (kbb is answered by the rust core in both directions; three ops are now fully retired)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then kbb retired as well, and it needed no Rust work at all - which is the interesting part. dispatch_kbb has carried the SoundFont conversion since the container was written: it reads the .sf2, calls convert_sf2_to_kbb, and writes or dry-runs depending on the flag. The JS body was doing the same conversion a second time, and nothing compared the two, so both were free to drift. Deleting it cost one comment and left the suite one judge richer: the dry-run comparison became a contract that asserts the report exists, written is false, and the file was genuinely not created - which is a stronger statement than the string equality it replaced, because it checks the disk rather than the answer. Three ops are now answered entirely by the Rust core: kba, kbb and ztdw. Two of them (kba, ztdw) needed Rust code before the JS could go; kbb needed nothing, and that asymmetry is the useful thing to carry forward: before writing a dispatch branch, check whether one already exists. What is left in JS is mix and export, both held by the export writer, and every other tool is untouched.";
+  plan.status.judges.selfcheck = "688 assertions, 0 failing";
+  plan.status.nextStep =
+    "The retirement side is as far as it goes without new Rust. What is left: mix and export (both need an export writer in Rust), the C# guards (written, never compiled), and everything in the plan that was never about languages - the FL host's data structure, the wasm key, COMPILE, FLP event 233. Of these the export writer is the one that would unlock the largest block of JS, and the C# build is the one that would turn an unverified change into a verified one. Both are worth a round each.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

@@ -536,37 +536,17 @@ export const library_audio =   {
       }
 
       if (op === "kbb") {
-        // The instrument bank: a SoundFont converted into kohane's own containers. Third-party
-        // formats are inputs; the bank alone must enumerate instruments, key ranges and loops.
-        if (args.out) {
-          try {
-            const src = args.source ? String(args.source) : "";
-            if (!src) return { ok: false, op, note: "kbb needs --source (a .sf2 file) to convert" };
-            const result = convertSf2ToKbb(src, { name: args.title, targetRate: args.targetRate, tier: args.tier });
-            const bytes = Buffer.from(JSON.stringify(result.kbb), "utf8");
-            if (args.dryRun) {
-              return Object.assign({ ok: true, op, out: args.out, bytes: bytes.length, written: false, report: result.report, note: "dryRun: the .kbb bank was not written" });
-            }
-            fs.writeFileSync(String(args.out), bytes);
-            return {
-              ok: true, op, out: args.out, source: src, bytes: bytes.length, written: true, report: result.report,
-              note: `converted: ${result.report.presets} preset(s), ${result.report.zones} zone(s), ${result.report.uniqueSamples} unique sample payload(s) (${result.report.deduped} deduplicated) - nothing third-party survives the conversion`,
-            };
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        if (!args.path) return { ok: false, op, note: "kbb needs a .kbb path to read, or --out with --source to convert a SoundFont" };
-        // Same shape as kba: the reader is in the rust core and the JS body that decoded the bank
-        // here was retired, while the converter stays because the rust dispatch does not carry one.
+        // Both halves are answered by the rust core: the reader since an earlier round, and the
+        // SoundFont conversion since this one - convert_sf2_to_kbb had been in the crate all along,
+        // with the branch that reaches it already written. The JS body was doing the same work a
+        // second time without anything noticing.
         return {
           ok: false,
           op,
-          note: `kbb read is answered by the rust core, and no binary was found to run it. Build it with ` +
+          note: `kbb is answered by the rust core, and no binary was found to run it. Build it with ` +
             `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
         };
       }
-
       if (op === "kbi") {
         // The single-instrument container: a preset converted into kohane's own words - the name,
         // a role in kohane's vocabulary (never a product name) and the byte-faithful parameters.
