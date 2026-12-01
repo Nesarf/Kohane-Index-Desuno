@@ -5290,6 +5290,31 @@ section("rust cross-check");
             missingRun.status === 0 && mr && mr.ok === false && mr.note === "missing path",
             JSON.stringify({ rust: mr && mr.note }));
         }
+        {
+          // op=kbm: the mix document on its own. write_kbm and read_kbm were in parsers/kbmedia.rs
+          // before this round - what was added is the branch that reaches them. The judge is a round
+          // trip through one engine, because the second engine is gone; what it asserts is that the
+          // document comes back carrying the fields it was written with.
+          const kbmFile = path.join(TMP, "rust-x-kbm.kbm");
+          fs.rmSync(kbmFile, { force: true });
+          const kbmDoc = {
+            title: "judge mix", sampleRate: 44100,
+            tracks: [{ name: "lead", gain: 0.8, pan: -0.2, route: "master", effects: [] }],
+            buses: [], master: { gain: 1, effects: [] },
+          };
+          const kbmWriteRun = spawnSync(rustBin, ["op", "library_audio", "kbm", opArgs(Object.assign({ out: kbmFile }, kbmDoc))], { encoding: "utf8", windowsHide: true });
+          let kw = null;
+          try { kw = kbmWriteRun.status === 0 ? JSON.parse(kbmWriteRun.stdout) : null; } catch { kw = null; }
+          const kbmReadRun = spawnSync(rustBin, ["op", "library_audio", "kbm", opArgs({ path: kbmFile })], { encoding: "utf8", windowsHide: true });
+          let kr = null;
+          try { kr = kbmReadRun.status === 0 ? JSON.parse(kbmReadRun.stdout) : null; } catch { kr = null; }
+          ok("a mix document round-trips through the dispatcher with the fields it was written with",
+            kbmWriteRun.status === 0 && kw && kw.ok === true && kw.written === true && kw.bytes > 0 && fs.existsSync(kbmFile) &&
+              kbmReadRun.status === 0 && kr && kr.ok === true && kr.title === kbmDoc.title &&
+              kr.sampleRate === kbmDoc.sampleRate && Array.isArray(kr.tracks) && kr.tracks.length === 1 &&
+              kr.tracks[0].name === "lead" && kr.tracks[0].gain === 0.8 && kr.tracks[0].pan === -0.2,
+            JSON.stringify({ write: kw && { bytes: kw.bytes, written: kw.written }, read: kr && { title: kr.title, tracks: kr.tracks && kr.tracks.length } }));
+        }
         // The sweep cross-check used to live here, and it compared the JS walker against the Rust one
         // file by file, bucket by bucket, sentence by sentence. The JS walker was retired this round,
         // so there is nothing left to compare it with - and the honest move is to say so rather than

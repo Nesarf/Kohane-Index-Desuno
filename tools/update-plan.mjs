@@ -784,6 +784,34 @@ if (!appliedRounds.includes(ROUND38)) {
     " Then export retired, which closes the list the map opened last round. The JS body was 36 lines that decoded the source, encoded WAV or FLAC and returned a receipt; it is now a refusal that names the rust core, the same shape kba, kbb, peaks and sweep have. What made this round heavier than peaks was the judges: seven of them compared the two engines, and every one of them lost its second side. They were rewritten into contracts in the same round, which is the rule this plan has been paying for since sweep: - the WAV export is judged by reading the file back and checking the header the source implies (RIFF/WAVE/fmt/data, 2 channels, 22050 Hz, 16 bits, a data chunk of 800*2*2 bytes and a second sample at 12000 where the fixture's own arithmetic puts it); - the FLAC export by its magic, its length, and the receipt's byte count matching the file on disk; - the receipt by the source's own facts rather than by the other engine's; - dryRun by the byte count equalling the real one and the file not existing; - the 24-bit case by arithmetic (0x00ff00 is 65280, so the sample must be 255 and not 1), which is a stronger claim than the digest it replaced; - the AIFF case by the rate read out of an 80-bit extended float landing in the WAV header; - the refusals by the sentences themselves. Three of those are stronger than what they replaced and four are weaker, and the weaker four are the price of the deletion stated where they stand. The map now reads: 10 ops answered on both sides, 70 only in JS, none only in the rust core - and all 10 of the shared ones are refusals or a bridge-first fallback. That is what 'the retirement map is empty' means as a measurement rather than as a claim."
 }
 
+const ROUND39 = "kbm moves in, and the writer and reader were already there";
+// ---------------------------------------------------------------- ROUND39
+if (!appliedRounds.includes(ROUND39)) {
+  appliedRounds.push(ROUND39);
+  plan.status.languages.lines = { js: 28091, rust: 13725, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "64.7%", rust: "31.6%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1640400, rust: 560710, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 43410;
+  plan.status.languages.movement =
+    "Rust up 66, JS up 16 net (the kbm body lost 9 lines, the judge gained 25). The first round that adds capability rather than removes duplication, and the first where Rust grew because something moved in.";
+  plan.status.asOf = "2026-12-01 (op=kbm is answered by the rust core; the retirement map is empty and the migration turns to ops that were never ported)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the direction turned. With the retirement map empty, the question stops being 'which JS body duplicates Rust' and becomes 'which JS op has a Rust implementation that no branch reaches' - and the registry had been answering that question the whole time without anyone reading the second list. library_audio declared rust_ops of fourteen names and dispatched of eight; the six in between were absorbed but unwired. kbm is the first of them to move. write_kbm and read_kbm had been in parsers/kbmedia.rs since the container family was ported, so the round is a dispatch branch, seventeen lines of JS deleted in favour of a refusal, one entry moved from rust_ops to dispatched, and one judge. That makes five times now that the missing piece was an entry point rather than an implementation - read_kbi, convert_sf2_to_kbb, encode_wav16, dispatch_kbb's convert branch, and now kbm - and the lesson is cheap enough to state plainly: before writing an op for Rust, check whether the crate already has it. The judge is a round trip through one engine, because the second one is gone: write a mix document, read it back, and check that the title, the rate and the track's own gain and pan survived. It is a weaker judge than the comparison it replaces would have been and a stronger one than nothing, and it is what a single-engine project can honestly assert. What is left in library_audio's unwired list is kbs, kbw, kbv, capabilities and the two encoder names, and each of them has to be looked at the same way: kbs carries an arrangement branch and a companion view, so it is a project; kbw needs a peaks pass over a source file, which the peaks op already does; kbv and capabilities may be the cheap ones."
+}
+
+const ROUND40 = "the count in the plan was one behind the suite";
+// ---------------------------------------------------------------- ROUND40
+if (!appliedRounds.includes(ROUND40)) {
+  appliedRounds.push(ROUND40);
+  // ROUND39 added a judge and did not move this field, so the plan said 689 while the suite said
+  // 690. It is the same failure the plan has now recorded four times - a status line that is
+  // cheaper to keep than to check - and catching it on the next read instead of the next month is
+  // the only thing that makes the recording worth anything. The number is the suite's, not a
+  // promise: `node tools/selfcheck.mjs` prints it.
+  plan.status.judges.selfcheck = "690 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

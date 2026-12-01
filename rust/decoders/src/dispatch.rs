@@ -50,6 +50,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "kba") => dispatch_kba(params),
         ("library_audio", "kbb") => dispatch_kbb(params),
         ("library_audio", "ztdw") => dispatch_ztdw(params),
+        ("library_audio", "kbm") => dispatch_kbm(params),
         ("library_audio", "mix") => dispatch_mix(params),
         ("library_audio", "peaks") => dispatch_peaks(params),
         ("library_audio", "sweep") => dispatch_sweep(params),
@@ -1181,6 +1182,69 @@ fn dispatch_kpb_verify(params: &Json) -> Json {
         ("mediaChecks", Json::arr(checks.iter().map(check_json).collect())),
         ("note", Json::str(note)),
     ])
+}
+
+// op=kbm: the mix document on its own - write the container the caller describes, or read one back.
+// The parser and the writer were both in parsers/kbmedia.rs all along, and mixing them means the
+// document is a thing a caller can make and inspect without rendering anything through it.
+fn dispatch_kbm(params: &Json) -> Json {
+    let fail = |note: &str| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbm")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let out = str_arg(params, "out");
+    if !out.is_empty() {
+        // The parameters are handed to the writer as they arrive: the writer already knows which
+        // fields it reads, and re-assembling a document here would be a second place for that list
+        // to go stale.
+        let buf = kbmedia::write_kbm(params);
+        let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+        if !dry {
+            if let Err(e) = fs::write(&out, &buf) {
+                return fail(&format!("cannot write {out}: {e}"));
+            }
+        }
+        return Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("kbm")),
+            ("out", Json::str(&out)),
+            ("bytes", Json::int(buf.len() as i64)),
+            ("written", Json::Bool(!dry)),
+            (
+                "note",
+                Json::str(if dry {
+                    "dryRun: the .kbm mix was not written"
+                } else {
+                    "written: the mix document declares gain/pan/bus routing; the mixer renders stems through it"
+                }),
+            ),
+        ]);
+    }
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return fail("kbm needs a .kbm path to read, or --out with tracks to write one");
+    }
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return fail(&format!("cannot read {path}: {e}")),
+    };
+    match kbmedia::read_kbm(&bytes) {
+        Ok(Json::Obj(fields)) => {
+            // The document's own fields come first and the three the tool adds come last, which is
+            // the order Object.assign produces on the JS side - a caller comparing the two answers
+            // should not have to care which engine wrote them.
+            let mut pairs: Vec<(String, Json)> = fields;
+            pairs.push(("ok".to_string(), Json::Bool(true)));
+            pairs.push(("op".to_string(), Json::str("kbm")));
+            pairs.push(("path".to_string(), Json::str(&path)));
+            Json::Obj(pairs)
+        }
+        Ok(other) => other,
+        Err(e) => fail(&e),
+    }
 }
 
 /// The name of the first track that hands its notes to a sampler kit, if any. A kit is a document

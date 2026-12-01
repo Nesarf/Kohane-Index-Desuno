@@ -339,25 +339,16 @@ export const library_audio =   {
       }
 
       if (op === "kbm") {
-        // The mix document: gain/pan/bus routing with declared effect chains. The mixer renders
-        // stems through it; anything declared but not executable is refused, so the exported audio
-        // always equals the document.
-        if (args.out) {
-          try {
-            const buf = writeKbm({ title: args.title, sampleRate: args.sampleRate, tracks: args.tracks, buses: args.buses, master: args.master });
-            if (args.dryRun) return { ok: true, op, out: args.out, bytes: buf.length, written: false, note: "dryRun: the .kbm mix was not written" };
-            fs.writeFileSync(String(args.out), buf);
-            return { ok: true, op, out: args.out, bytes: buf.length, written: true, note: "written: the mix document declares gain/pan/bus routing; the mixer renders stems through it" };
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        if (!args.path) return { ok: false, op, note: "kbm needs a .kbm path to read, or --out with tracks to write one" };
-        try {
-          return Object.assign({ ok: true, op, path: args.path }, readKbm(fs.readFileSync(String(args.path))));
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // Answered by the rust core, both halves: write_kbm and read_kbm were in parsers/kbmedia.rs
+        // before this round - what was missing was the branch that reaches them, which is the same
+        // shape every retirement in this file has taken. The mix document can now be made and
+        // inspected without a renderer anywhere near it.
+        return {
+          ok: false,
+          op,
+          note: `kbm is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "mix") {

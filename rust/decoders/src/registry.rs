@@ -27,7 +27,7 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface {
             name: "library_audio",
             rust_ops: &["kbs", "kbw", "kbv", "kbm", "adpcm-encode", "flac-encode", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
-            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "peaks", "sweep", "export"],
+            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "peaks", "sweep", "export"],
         },
         // The three parsers sf2, fxp and lm4 used to be listed here, and they were never ops of
         // this tool: nothing in lib/tools answers op=="sf2", op=="fxp" or op=="lm4", so the entry
@@ -88,7 +88,9 @@ mod tests {
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
         assert_eq!(audio.rust_ops.len(), 14);
-        assert_eq!(audio.dispatched.len(), 8);
+        // Nine since kbm was wired: the document's writer and reader were already here, and the
+        // count is the only thing that changed when the branch that reaches them was added.
+        assert_eq!(audio.dispatched.len(), 9);
         let fmt = all.iter().find(|t| t.name == "library_format").unwrap();
         // This used to read `fmt.rust_ops.len() == 5`, and it passed for three rounds while three
         // of those five names were parsers that no op of this tool could reach. A count says
