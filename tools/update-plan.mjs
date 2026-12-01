@@ -626,6 +626,26 @@ if (!appliedRounds.includes(ROUND29)) {
     "ztdw's extraction is the next write half and it is cheaper than kba's was, because encode_wav16 already exists and only the dispatch branch is missing. After that the write side is empty and what remains in JS is mix and export, both held by the same missing piece: a Rust export writer. The FL host's open item is a data structure, the wasm goal is one key away, and the C# guards are in but no compiler has seen them.";
 }
 
+const ROUND30 = "the ztdw extraction stages its own WAV";
+// ---------------------------------------------------------------- ROUND30
+if (!appliedRounds.includes(ROUND30)) {
+  appliedRounds.push(ROUND30);
+  plan.status.languages.lines = { js: 27915, rust: 13528, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "64.8%", rust: "31.4%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1598214, rust: 547542, csharp: 68758 };
+  plan.status.totalCodeLines = 43037;
+  plan.status.languages.totalCodeLines = 43037;
+  plan.status.languages.movement =
+    "Rust up 99, JS down 21. ztdw is the second op answered entirely on the Rust side, and it got there the same way kba did: the encoder existed and only the branch was missing.";
+  plan.status.asOf = "2026-12-01 (ztdw stages its own WAV; the write side is empty and what is left needs an export writer)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the ztdw extraction moved, which makes ztdw the second op answered entirely by the Rust core. It is also the first place where the round began with a refactor rather than a branch: read_ztdw_sample built its PCM buffer, computed the peak from it and then threw the samples away, keeping only a digest, so a WAV stage had nothing to write. The read was extracted into read_ztdw_pcm and two public functions now take what they need from it - read_ztdw_sample for the report and read_ztdw_sample_pcm for the samples at their native width. Writing the read twice would have been quicker and wrong: two readers of one binary format drift, and the second copy is exactly what this series exists to remove. The dispatch branch itself is small, and it carries one fact worth keeping: the scale comes from the region's own bit depth, because scaling a 24-bit region by 2^15 silences it rather than staging it. Two judges became contract judges on the way - the config one earlier, the extraction one now - and both say what they used to compare. The write side of the map is now empty. Everything still answered by JS is either mix or export, and dispatch_mix names the reason in its own answer: exporting to wav/flac needs the JS writers. That is a project, not an op.";
+  plan.status.judges.selfcheck = "687 assertions, 0 failing";
+  plan.status.nextStep =
+    "Two things are left and both are decisions rather than steps. The first is whether the JS write halves are meant to stay as the reference implementation or follow the reads out - if they follow, the next piece of work is an export writer in Rust, which releases mix and export together and is the largest remaining block of JS. The second is the C# workstation: its three guards are written and no compiler has seen them, because this machine's .NET SDK is missing the WinUI packaging task; that needs one build on a machine where it works, or the guards stay unverified. Elsewhere the plan is unchanged: the FL host wants a data structure rather than a measurement, the wasm goal is one key away, COMPILE is unstarted, and FLP event 233 still waits on a control sample.";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

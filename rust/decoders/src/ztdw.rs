@@ -200,7 +200,23 @@ fn locate_base(handle: &mut fs::File, min_start: usize, file_size: u64) -> usize
     0
 }
 
-pub fn read_ztdw_sample(merge_file: &str, source: &Json, base_override: Option<usize>) -> Result<Json, String> {
+/// The raw read: samples at their declared bit depth, and the facts computed from them.
+///
+/// Both the report and the WAV staging need this read and only one of them needs the samples, so the
+/// read lives here and each caller takes what it needs. Writing it twice would have been quicker and
+/// wrong: two readers of one binary format drift, and the whole point of this series is that the
+/// second copy is what makes an answer untrustworthy.
+struct ZtdwPcm {
+    name: String,
+    base: usize,
+    channels: usize,
+    bit_depth: usize,
+    samples: Vec<i32>,
+    declared_peak: f64,
+    observed_peak: f64,
+}
+
+fn read_ztdw_pcm(merge_file: &str, source: &Json, base_override: Option<usize>) -> Result<ZtdwPcm, String> {
     let name = match source.get("name") {
         Some(Json::Str(s)) => s.clone(),
         _ => return Err("a ztdw source needs a name".into()),
@@ -270,20 +286,62 @@ pub fn read_ztdw_sample(merge_file: &str, source: &Json, base_override: Option<u
         let d = md5::Md5::digest(&pcm_bytes);
         d.iter().map(|b| format!("{b:02x}")).collect::<String>()
     };
+        Ok(ZtdwPcm {
+        name,
+        base,
+        channels,
+        bit_depth,
+        samples,
+        declared_peak,
+        observed_peak,
+    })
+}
+
+pub fn read_ztdw_sample(merge_file: &str, source: &Json, base_override: Option<usize>) -> Result<Json, String> {
+    let got = read_ztdw_pcm(merge_file, source, base_override)?;
+    let samples_count = got.samples.len();
+    let gain_ratio = if got.observed_peak > 0.0 {
+        Some(((got.declared_peak / got.observed_peak) * 1e6 + 0.5).floor() / 1e6)
+    } else {
+        None
+    };
+    let mut pcm_bytes = Vec::with_capacity(samples_count * 4);
+    for s in &got.samples {
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let digest = {
+        let d = md5::Md5::digest(&pcm_bytes);
+        d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
     Ok(Json::obj(vec![
         ("container", Json::str("ztdw-merge")),
-        ("source", Json::str(&name)),
-        ("frames", Json::int((samples_count / channels.max(1)) as i64)),
-        ("channels", Json::int(channels as i64)),
-        ("bitDepth", Json::int(bit_depth as i64)),
+        ("source", Json::str(&got.name)),
+        ("frames", Json::int((samples_count / got.channels.max(1)) as i64)),
+        ("channels", Json::int(got.channels as i64)),
+        ("bitDepth", Json::int(got.bit_depth as i64)),
         ("samplesMd5", Json::str(&digest)),
         ("samplesCount", Json::int(samples_count as i64)),
-        ("base", Json::int(base as i64)),
-        ("observedPeak", Json::num(observed_peak)),
-        ("declaredPeak", Json::num(declared_peak)),
+        ("base", Json::int(got.base as i64)),
+        ("observedPeak", Json::num(got.observed_peak)),
+        ("declaredPeak", Json::num(got.declared_peak)),
         ("gainRatio", gain_ratio.map(Json::num).unwrap_or(Json::Null)),
-        ("note", Json::str("PCM at the declared bit depth, read at the probed data base; the stored samples are normalised, and the declared peak is the pre-normalisation gain")),
+        (
+            "note",
+            Json::str("PCM at the declared bit depth, read at the probed data base"),
+        ),
     ]))
+}
+
+/// The samples at their native width, for a caller that is about to write them somewhere. The width
+/// travels with them because scaling to float depends on it and guessing 16 would silence a 24-bit
+/// region rather than stage it.
+pub fn read_ztdw_sample_pcm(
+    merge_file: &str,
+    source: &Json,
+    base_override: Option<usize>,
+) -> Result<(Vec<i32>, usize, usize), String> {
+    let got = read_ztdw_pcm(merge_file, source, base_override)?;
+    Ok((got.samples, got.channels, got.bit_depth))
 }
 
 fn num_of(j: &Json, key: &str) -> f64 {

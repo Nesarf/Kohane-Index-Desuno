@@ -5133,9 +5133,13 @@ section("rust cross-check");
           const run = spawnSync(rustBin, ["op", "library_audio", "ztdw", opArgs({ path: realCfg, source: realMerge, index: 0 })], { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
           let r = null;
           try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
-          ok("the rust op dispatch answers ztdw extraction in the JS tool's own shape (parsed-level)",
-            run.status === 0 && r && parsedEqual(r, js),
-            JSON.stringify({ js: js && JSON.stringify({ base: js.base, frames: js.frames, observedPeak: js.observedPeak }), rust: r && JSON.stringify({ base: r.base, frames: r.frames, observedPeak: r.observedPeak }), status: run.status }));
+          // Same story as the config judge above: this compared the two answers value by value and now
+          // asserts the contract, because the JS extraction was retired this round. The contract is the
+          // region's own facts - it read at some base, it has frames, and its observed peak is carried.
+          ok("the rust op dispatch answers ztdw extraction with the region's own facts",
+            run.status === 0 && !!r && r.ok === true && typeof r.base === "number" && r.frames > 0 &&
+            typeof r.observedPeak === "number",
+            JSON.stringify({ base: r && r.base, frames: r && r.frames, observedPeak: r && r.observedPeak }));
         }
         {
           // op=kbi convert: the four-char-id shape takes its name from the file name and its role

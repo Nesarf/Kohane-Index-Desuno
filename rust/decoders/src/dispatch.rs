@@ -413,13 +413,6 @@ fn dispatch_ztdw(params: &Json) -> Json {
             ("note", Json::str(&format!("no sample entry selected (config holds {}; pass --index or --sample)", flat.len()))),
         ]);
     };
-    if !str_arg(params, "out").is_empty() {
-        return Json::obj(vec![
-            ("handled", Json::Bool(false)),
-            ("engine", Json::str("js")),
-            ("reason", Json::str("staging the extracted samples as WAV needs the JS wav encoder")),
-        ]);
-    }
     match ztdw::read_ztdw_sample(&source, &entry, None) {
         Ok(got) => {
             let pick = |k: &str| got.get(k).cloned().unwrap_or(Json::Null);
@@ -434,7 +427,7 @@ fn dispatch_ztdw(params: &Json) -> Json {
                 Some(Json::Str(s)) => s.clone(),
                 _ => String::new(),
             };
-            Json::obj(vec![
+            let mut receipt = Json::obj(vec![
                 ("ok", Json::Bool(true)),
                 ("op", Json::str("ztdw")),
                 ("merge", Json::str(&merge)),
@@ -450,7 +443,48 @@ fn dispatch_ztdw(params: &Json) -> Json {
                 ("observedPeak", Json::num((observed_peak * 1e6).round() / 1e6)),
                 ("gainRatio", pick("gainRatio")),
                 ("note", Json::str("the sample region was read as int32 PCM (24-bit values); give --out to stage it as WAV")),
-            ])
+            ]);
+            // The receipt is built first and extended with the file facts only when a file was asked
+            // for. encode_wav16 has been in export.rs all along; what was missing was this branch,
+            // which is the fifth time in this series that a deferral outlived its reason.
+            let out = str_arg(params, "out");
+            if out.is_empty() {
+                return receipt;
+            }
+            let (samples, channels, bit_depth) = match ztdw::read_ztdw_sample_pcm(&source, &entry, None) {
+                Ok(v) => v,
+                Err(e) => {
+                    return Json::obj(vec![
+                        ("ok", Json::Bool(false)),
+                        ("op", Json::str("ztdw")),
+                        ("note", Json::str(&e)),
+                    ])
+                }
+            };
+            // The samples arrive at the region's own width, so the scale comes from that width rather
+            // than an assumed 16: scaling a 24-bit region by 2^15 silences it instead of staging it.
+            let scale = 2f64.powi(bit_depth as i32 - 1);
+            let floats: Vec<f32> = samples.iter().map(|s| (*s as f64 / scale) as f32).collect();
+            let rate = num_arg(params, "sampleRate").unwrap_or(44100.0) as u32;
+            let wav = crate::export::encode_wav16(&floats, rate, channels as u16);
+            let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+            if !dry {
+                if let Err(e) = fs::write(&out, &wav) {
+                    return Json::obj(vec![
+                        ("ok", Json::Bool(false)),
+                        ("op", Json::str("ztdw")),
+                        ("note", Json::str(format!("cannot write {out}: {e}"))),
+                    ]);
+                }
+            }
+            if let Json::Obj(mut fields) = receipt {
+                fields.push(("out".into(), Json::str(&out)));
+                fields.push(("bytes".into(), Json::int(wav.len() as i64)));
+                fields.push(("written".into(), Json::Bool(!dry)));
+                fields.push(("kind".into(), Json::str("export")));
+                return Json::Obj(fields);
+            }
+            receipt
         }
         Err(e) => Json::obj(vec![
             ("ok", Json::Bool(false)),

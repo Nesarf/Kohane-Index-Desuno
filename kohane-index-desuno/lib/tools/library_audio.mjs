@@ -625,60 +625,16 @@ export const library_audio =   {
       }
 
       if (op === "ztdw") {
-        // The custom sample container, read natively: the config inflates to the sample directory
-        // (start, length, channels, bit depth, peak, pitch offset, round-robin), and a merge file
-        // yields any sample region as int32 PCM. Extraction is the input; kohane's own containers
-        // are the output.
-        if (args.source) {
-          try {
-            const configDoc = args.path ? readZtdwConfig(String(args.path)) : null;
-            let entry = null;
-            if (configDoc) {
-              const flat = [];
-              for (const m of configDoc.mergeFiles) for (const s of m.sources) flat.push({ mergeFile: m.name, ...s });
-              const idx = Number(args.index);
-              if (Number.isInteger(idx) && idx >= 0 && idx < flat.length) entry = flat[idx];
-              if (!entry && typeof args.sample === "string") entry = flat.find((e) => e.name === args.sample);
-              if (!entry) return { ok: false, op, note: `no sample entry selected (config holds ${flat.length}; pass --index or --sample)` };
-            }
-            if (!entry) return { ok: false, op, note: "ztdw extraction needs the --path config plus --index or --sample" };
-            const mergePath = args.source;
-            const got = readZtdwSample(mergePath, entry);
-            const receipt = {
-              ok: true, op, merge: entry.mergeFile, source: entry.name,
-              start: entry.start, base: got.base, frames: got.frames, channels: got.channels, bitDepth: got.bitDepth,
-              pitch: entry.pitch, rr: entry.rr, declaredPeak: entry.maxPeakLin,
-              observedPeak: Math.round(got.observedPeak * 1e6) / 1e6, gainRatio: got.gainRatio,
-            };
-            if (args.out) {
-              const out = String(args.out);
-              const scale = 2 ** (got.bitDepth - 1);
-              const float = new Float32Array(got.samples.length);
-              for (let i = 0; i < got.samples.length; i++) float[i] = got.samples[i] / scale;
-              const buf = encodeWav16(float, { sampleRate: Number(args.sampleRate) || 44100, channels: got.channels });
-              if (args.dryRun) return Object.assign(receipt, { out, bytes: buf.length, written: false, note: "dryRun: the sample was not written" });
-              fs.writeFileSync(out, buf);
-              return Object.assign(receipt, { out, bytes: buf.length, written: true, kind: "export", note: "this file is an export for other tools; kohane's own storage stays in its own containers" });
-            }
-            return Object.assign(receipt, { note: "the sample region was read as int32 PCM (24-bit values); give --out to stage it as WAV" });
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        if (!args.path) return { ok: false, op, note: "ztdw needs the --path config to report the directory, or --path config + --source merge + --index/--sample to extract" };
-        // The report half retires; the extraction that writes a staged WAV stays. dispatch_ztdw takes
-        // path and source already and answers handled:false when --out is present, because staging the
-        // samples as WAV needs the JS writer - so the split here is the dispatch's own line, not one
-        // invented for this file.
-        if (!args.path) return { ok: false, op, note: "ztdw needs the --path config to report the directory, or --path config --source merge for a region" };
+        // Both halves are in the rust core now: the report since an earlier round, and the extraction
+        // that stages a WAV since this one, which needed read_ztdw_sample_pcm and a dispatch branch
+        // rather than a new encoder - encode_wav16 had been in export.rs the whole time.
         return {
           ok: false,
           op,
-          note: `the ztdw directory report is answered by the rust core, and no binary was found to run it. ` +
-            `Build it with cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+          note: `ztdw is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
         };
       }
-
       if (op === "lmkit") {
         // The LM4 Mark II drum machine, indexed: a kit list is fully enumerable from its text -
         // every pad, MIDI note, sample and velocity layer - and a content directory scans into
