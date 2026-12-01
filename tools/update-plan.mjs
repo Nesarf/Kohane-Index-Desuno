@@ -1010,6 +1010,35 @@ if (!appliedRounds.includes(ROUND47)) {
     " Then kbs, which was the last name on the list and the only one that needed real work behind it. The dispatch branch answers all four things the op answers - write, write with a companion view, replay, and the arrangement - and the JS body is a named refusal now. Four things came with it. The part-selection rule got one home: kpb.rs's replay_frames had its own copy, and it is kbs::replay_kbs now with replay_frames reduced to a six-line wrapper that passes the rate the bundle's proof pins. That rate is a parameter rather than a field read from the score because the two callers disagree on purpose - op=kbs uses the score's own rate, a bundle's proof uses one rate whatever the score says - and writing that down is cheaper than discovering it twice. Json::obj became generic over its key type, because the new branch assembles receipts field by field and the keys are owned Strings from the first line; thirty E0308s became one signature change, and both spellings a caller might reach for now land in the same place. Four judges moved from the tool to the binary, for the reason the kbw round found: selfcheck pins the bridge off, so an op reached through the tool is answered by the JS side, and the JS side is a refusal - a judge written that way tests the bridge setting, not the implementation. And the unwired-op sample moved for the third time, from peaks to kbw to kbs and now to library_vcs, because there is no library_audio op left to sample: every name in its rust_ops is dispatched. That judge is now the record of how a migration ends, one sample at a time. The two lists carry the same eleven names and a judge compares them as sets rather than counting them, because a count can be right while the lists disagree. The objective this round was working toward was that gap, and for library_audio it is empty."
 }
 
+const ROUND48 = "every tool's two ops lists are the same list, and the objective is met";
+// ---------------------------------------------------------------- ROUND48
+if (!appliedRounds.includes(ROUND48)) {
+  appliedRounds.push(ROUND48);
+  // The objective was: advance every gap between a tool's rust_ops and its dispatched list to a
+  // definite home, until a reader of registry.rs no longer sees a name that is absorbed but unwired.
+  // It is met, and the evidence is the binary's own answer rather than a count in this file:
+  //
+  //   kohane-decoder registry
+  //     library_audio  rustOps 11 (kbs kbw kbm kba kbb kbi ztdw mix peaks sweep export)
+  //                    dispatched 11 (kba kbb ztdw kbi mix kbm kbw kbs peaks sweep export)
+  //     library_format rustOps 2 = dispatched 2 (kpb-build kpb-verify)
+  //     the other fifteen tools  both lists empty
+  //
+  // The two lists carry the same names everywhere, which is the state that makes the field mean
+  // what its comment says. Getting here took: kbm and kbw wired, kbv and the two encoder names
+  // removed as things that were never ops, and kbs written - the renderer first, because that was
+  // the one branch with nothing behind it, and then the dispatch, the JS refusal and the judges.
+  //
+  // Three absences are held by a judge rather than by memory: kbv, adpcm-encode and flac-encode are
+  // asserted absent, so putting one back is a decision someone makes out loud. The positive side has
+  // its own judge: library_audio's two lists are compared as sets, because a count can be right while
+  // the lists disagree.
+  plan.status.asOf = "2026-12-01 (every tool's absorbed and dispatched lists are the same list; library_audio 11 = 11)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " The objective that has driven the last five rounds is met, and the evidence is the binary's own answer rather than a count written here. kohane-decoder registry reports library_audio with eleven absorbed ops and the same eleven dispatched, library_format with two and two, and the other fifteen tools with both lists empty - so the field that names 'ops the Rust core has absorbed' now means what its comment says for every tool it describes. What it took: kbm and kbw wired, kbv and the two encoder names removed because they were never ops of those tools, and kbs written in two parts - the renderer first because that was the one branch with nothing behind it, then the dispatch, the JS refusal and the judges. Three absences are held by a judge rather than by memory, so putting one back means deleting a judge and saying why; the positive side has its own judge, comparing the lists as sets because a count can be right while the lists disagree. The two-day shape of this was consistent enough to be worth naming: nearly every round found the implementation already present and the entry point missing - read_kbi, convert_sf2_to_kbb, encode_wav16, dispatch_kbb's convert branch, kbm, kbw - and the two rounds that did not find it were the ones where the registry was listing something that was not an operation at all. The one thing this objective could not settle is the difference between the two numbers and the rest of the map: rust_ops minus dispatched is now empty, but the 68 ops that exist only in JS were never absorbed in the first place, and moving one of those grows the crate rather than retiring a duplicate. That is a different objective and the plan should say so before the next round starts."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
