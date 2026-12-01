@@ -812,6 +812,30 @@ if (!appliedRounds.includes(ROUND40)) {
   plan.status.judges.selfcheck = "690 assertions, 0 failing";
 }
 
+const ROUND41 = "kbw moves in, and the plan's own numbers were not the disk's";
+// ---------------------------------------------------------------- ROUND41
+if (!appliedRounds.includes(ROUND41)) {
+  appliedRounds.push(ROUND41);
+  // Two measurements were taken before writing this block, and the second changed the round.
+  // The first: op=kbw is answered by the rust dispatch now. The second: ROUND39's language numbers
+  // were not the disk's. Stashing this round's edits and running tools/lang-count.mjs at HEAD gives
+  // js 28238, rust 13725, csharp 1629 - so ROUND39 recorded js 28091 and csharp 1594, both short,
+  // while its rust count was exactly right. Three numbers that added up, two of them wrong. That is
+  // the sixth status line in this plan to describe something other than what is there, and the
+  // first where the arithmetic made the wrong pair look like a measurement.
+  plan.status.languages.lines = { js: 28256, rust: 13914, csharp: 1629 };
+  plan.status.languages.codeShare = { js: "64.5%", rust: "31.8%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1637323, rust: 566583, csharp: 71147 };
+  plan.status.languages.totalCodeLines = 43799;
+  plan.status.languages.movement =
+    "Against the diff rather than against the previous record, because that record was off by 182 lines: JS +18 net (library_audio loses 23 as the kbw body becomes a refusal, selfcheck gains 41 as one judge becomes three), Rust +189 (dispatch_kbw and its tests), C# untouched. Rust grew again, which is what moving an op that was never ported costs.";
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.asOf = "2026-12-01 (op=kbw is answered by the rust core; two ops of library_audio's unwired list remain to be looked at)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " kbw was next on the list, and it turned out to be a different shape of retirement from kbm. kbm's writer and reader took a document and gave it back; kbw's write branch has to measure a source file first, so the dispatch needed peaks::read_audio_peaks - the same call op=peaks answers with - rather than a second bucket loop. That is the argument for the move stated plainly: the envelope a waterfall draws and the numbers op=peaks reports now cannot come to different conclusions about what a bucket is, because there is one function and two callers. Four of the five fields write_kbw reads come from the measurement, so the dispatch assembles that document from the measurement plus the caller's overrides, which is the one place this differs from kbm's pass-the-parameters-through. The judges are where this round actually learned something. The judge that pointed at audioTool.execute was asking the wrong side a question: selfcheck pins KOHANE_RUST_BRIDGE=0 at the top, so every op reached through the tool is answered by the JS side by design, and for a retired op that answer is a refusal. A judge written that way does not test the Rust implementation at all - it tests that the bridge is off. It now says so: two judges assert the refusal names the rust core and writes nothing, and the measurement judge spawns the binary the way the kbm and peaks judges already did. One of those spawn judges had to build its own WAV fixture instead of borrowing a variable from an earlier block, because a judge that reads across blocks breaks when a block moves. The op now reports 12 answered on both sides, 68 only in JS, 0 only in the rust core."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

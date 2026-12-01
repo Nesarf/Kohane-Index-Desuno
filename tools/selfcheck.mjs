@@ -2358,11 +2358,18 @@ section("kpb media (stage 3)");
     for (let i = 0; i < renderedSrc.samples.length; i++) data.writeInt16LE(Math.round(renderedSrc.samples[i] * 32767), 44 + i * 2);
     fs.writeFileSync(wavSrc, data);
   }
-  const kbwWrite = await audioTool.execute({ op: "kbw", out: kbwOut, source: wavSrc, buckets: 64 });
-  const kbwBack = media.readKbw(fs.readFileSync(kbwOut));
-  ok("library_audio op=kbw measures a WAV source into a .kbw envelope",
-    kbwWrite.ok === true && kbwWrite.written === true && kbwBack.frames === renderedSrc.frames && kbwBack.buckets.length === 64,
-    JSON.stringify({ ok: kbwWrite.ok, frames: kbwBack.frames, buckets: kbwBack.buckets.length }));
+  // selfcheck pins KOHANE_RUST_BRIDGE=0 at the top, so this op reaches the JS side by design - and
+  // the JS side is a refusal now. What it promises here is that the refusal says where the work
+  // went, rather than looking like a successful answer that quietly wrote nothing.
+  const kbwRefused = await audioTool.execute({ op: "kbw", out: kbwOut, source: wavSrc, buckets: 64 });
+  ok("op=kbw hands the work to the rust core instead of answering it here",
+    kbwRefused.ok === false && String(kbwRefused.note || "").includes("is answered by the rust core") &&
+    !fs.existsSync(kbwOut),
+    JSON.stringify({ ok: kbwRefused.ok, note: kbwRefused.note }));
+  const kbwNoPath = await audioTool.execute({ op: "kbw" });
+  ok("op=kbw with neither a source nor a path is refused, not treated as an empty envelope",
+    kbwNoPath.ok === false && String(kbwNoPath.note || "").includes("is answered by the rust core"),
+    JSON.stringify({ ok: kbwNoPath.ok, note: kbwNoPath.note }));
 
   // The bundle that carries the four containers: verify must self-prove all of them, and a bundle
   // whose score was emptied must fail the proof.
@@ -5109,10 +5116,10 @@ section("rust cross-check");
         ok("the rust op dispatch kbb convert (skipped: no real SoundFont)", true, "skipped");
       }
       {
-        // kbw is absorbed but not wired; peaks was this sample until this round moved it, and a
-        // migration that leaves a judge asserting "peaks is unwired" is a judge that says no to the
+        // kbs is absorbed but not wired; kbw was this sample until this round moved it, and a
+        // migration that leaves a judge asserting "kbw is unwired" is a judge that says no to the
         // change it was written to allow.
-        const run = spawnSync(rustBin, ["op", "library_audio", "kbw", opArgs({})], { encoding: "utf8", windowsHide: true });
+        const run = spawnSync(rustBin, ["op", "library_audio", "kbs", opArgs({})], { encoding: "utf8", windowsHide: true });
         let r = null;
         try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
         ok("the rust op dispatch says handled:false and names js for an unwired op",
@@ -5314,6 +5321,40 @@ section("rust cross-check");
               kr.sampleRate === kbmDoc.sampleRate && Array.isArray(kr.tracks) && kr.tracks.length === 1 &&
               kr.tracks[0].name === "lead" && kr.tracks[0].gain === 0.8 && kr.tracks[0].pan === -0.2,
             JSON.stringify({ write: kw && { bytes: kw.bytes, written: kw.written }, read: kr && { title: kr.title, tracks: kr.tracks && kr.tracks.length } }));
+        }
+        {
+          // op=kbw is the first retirement whose Rust answer depends on another op's measurement:
+          // writing an envelope means peaks-reading its source, so the judge feeds a real WAV and
+          // checks the envelope against that file rather than against a second engine's answer.
+          // The fixture is built here rather than borrowed from an earlier section, because a judge
+          // that reads a variable from another block is a judge that breaks when that block moves.
+          const kbwFile = path.join(TMP, "rust-x-kbw.kbw");
+          const kbwSrc = path.join(TMP, "rust-x-kbw-src.wav");
+          const kbwFrames = 1200;
+          fs.rmSync(kbwFile, { force: true });
+          {
+            const pcm = Buffer.alloc(kbwFrames * 2);
+            for (let i = 0; i < kbwFrames; i++) pcm.writeInt16LE(i % 200 < 100 ? 16384 : -16384, i * 2);
+            const head = Buffer.alloc(44);
+            head.write("RIFF", 0); head.writeUInt32LE(36 + pcm.length, 4); head.write("WAVE", 8);
+            head.write("fmt ", 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+            head.writeUInt32LE(22050, 24); head.writeUInt32LE(44100, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+            head.write("data", 36); head.writeUInt32LE(pcm.length, 40);
+            fs.writeFileSync(kbwSrc, Buffer.concat([head, pcm]));
+          }
+          const kbwW = spawnSync(rustBin, ["op", "library_audio", "kbw", opArgs({ out: kbwFile, source: kbwSrc, buckets: 64 })], { encoding: "utf8", windowsHide: true });
+          let kwb = null;
+          try { kwb = kbwW.status === 0 ? JSON.parse(kbwW.stdout) : null; } catch { kwb = null; }
+          const kbwR = spawnSync(rustBin, ["op", "library_audio", "kbw", opArgs({ path: kbwFile })], { encoding: "utf8", windowsHide: true });
+          let krb = null;
+          try { krb = kbwR.status === 0 ? JSON.parse(kbwR.stdout) : null; } catch { krb = null; }
+          ok("a wave envelope is measured from its source and reads back what it measured",
+            kbwW.status === 0 && kwb && kwb.ok === true && kwb.written === true && kwb.bytes > 0 &&
+              kwb.buckets === 64 && fs.existsSync(kbwFile) &&
+              kbwR.status === 0 && krb && krb.ok === true && krb.format === "kohane-wave" &&
+              krb.frames === kbwFrames && krb.sampleRate === 22050 && krb.coversAll === true &&
+              Array.isArray(krb.buckets) && krb.buckets.length === 64,
+            JSON.stringify({ write: kwb && { bytes: kwb.bytes, buckets: kwb.buckets }, read: krb && { frames: krb.frames, rate: krb.sampleRate, coversAll: krb.coversAll, buckets: krb.buckets && krb.buckets.length } }));
         }
         // The sweep cross-check used to live here, and it compared the JS walker against the Rust one
         // file by file, bucket by bucket, sentence by sentence. The JS walker was retired this round,

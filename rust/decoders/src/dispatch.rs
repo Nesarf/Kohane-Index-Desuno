@@ -50,6 +50,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "kba") => dispatch_kba(params),
         ("library_audio", "kbb") => dispatch_kbb(params),
         ("library_audio", "ztdw") => dispatch_ztdw(params),
+        ("library_audio", "kbw") => dispatch_kbw(params),
         ("library_audio", "kbm") => dispatch_kbm(params),
         ("library_audio", "mix") => dispatch_mix(params),
         ("library_audio", "peaks") => dispatch_peaks(params),
@@ -1247,6 +1248,116 @@ fn dispatch_kbm(params: &Json) -> Json {
     }
 }
 
+// op=kbw: the wave envelope on its own. Writing one measures a source file, and the measurement is
+// `peaks::read_audio_peaks` - the same call op=peaks answers with. A second bucket loop here would be
+// a second definition of what a bucket is, and both the view layout and the mixer read that answer.
+fn dispatch_kbw(params: &Json) -> Json {
+    let fail = |note: &str| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbw")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let out = str_arg(params, "out");
+    if !out.is_empty() {
+        let source = str_arg(params, "source");
+        if source.is_empty() {
+            return fail("kbw needs --source (a WAV/AIFF file) to write an envelope");
+        }
+        let buckets = match num_arg(params, "buckets") {
+            Some(n) if n.is_finite() && n >= 1.0 => n as usize,
+            _ => 512,
+        };
+        let measured = match peaks::read_audio_peaks(&source, buckets) {
+            Ok(r) => r,
+            Err(e) => return fail(&format!("cannot measure the source: {e}")),
+        };
+        let bucket_count = measured.peaks.len().max(1) as f64;
+        let bucket_size = match num_arg(params, "bucketSize") {
+            Some(n) if n.is_finite() && n > 0.0 => crate::peaks::js_round(n),
+            _ => crate::peaks::js_round((measured.frames as f64 / bucket_count).ceil()).max(1.0),
+        };
+        // A value the writer would refuse falls back to what the source says it is, which is the one
+        // place these numbers can come from.
+        let sample_rate = match num_arg(params, "sampleRate") {
+            Some(n) if n.is_finite() && n > 0.0 => n,
+            _ => measured.sample_rate as f64,
+        };
+        let channel_count = match num_arg(params, "channelCount") {
+            Some(n) if n.is_finite() && n > 0.0 => crate::peaks::js_round(n),
+            _ => measured.channel_count.max(1) as f64,
+        };
+        // kbm hands its parameters to the writer intact because there the caller *is* the document.
+        // Here four of the five fields come from the measurement, so the document is assembled from
+        // those four plus the caller's overrides - and those five are exactly what write_kbw reads.
+        let doc = Json::obj(vec![
+            ("sampleRate", Json::num(sample_rate)),
+            ("frames", Json::num(measured.frames as f64)),
+            ("channelCount", Json::num(channel_count)),
+            ("bucketSize", Json::num(bucket_size)),
+            (
+                "buckets",
+                Json::arr(
+                    measured
+                        .peaks
+                        .iter()
+                        .map(|(lo, hi)| Json::arr(vec![Json::num(*lo), Json::num(*hi)]))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let buf = kbmedia::write_kbw(&doc);
+        let dry = matches!(params.get("dryRun"), Some(Json::Bool(true)));
+        if !dry {
+            if let Err(e) = fs::write(&out, &buf) {
+                return fail(&format!("cannot write {out}: {e}"));
+            }
+        }
+        return Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("kbw")),
+            ("out", Json::str(&out)),
+            ("source", Json::str(&source)),
+            ("bytes", Json::int(buf.len() as i64)),
+            ("written", Json::Bool(!dry)),
+            ("sampleRate", Json::num(sample_rate)),
+            ("frames", Json::num(measured.frames as f64)),
+            ("buckets", Json::num(measured.peaks.len() as f64)),
+            ("bucketSize", Json::num(bucket_size)),
+            (
+                "note",
+                Json::str(if dry {
+                    "dryRun: the .kbw envelope was not written"
+                } else {
+                    "written: the envelope describes the waveform, so the samples themselves are not kept"
+                }),
+            ),
+        ]);
+    }
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return fail("kbw needs a .kbw path to read, or --out with --source to write one");
+    }
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return fail(&format!("cannot read {path}: {e}")),
+    };
+    match kbmedia::read_kbw(&bytes) {
+        Ok(Json::Obj(fields)) => {
+            // The container's own fields first, the three the tool adds last: the order
+            // Object.assign produces on the JS side.
+            let mut pairs: Vec<(String, Json)> = fields;
+            pairs.push(("ok".to_string(), Json::Bool(true)));
+            pairs.push(("op".to_string(), Json::str("kbw")));
+            pairs.push(("path".to_string(), Json::str(&path)));
+            Json::Obj(pairs)
+        }
+        Ok(other) => other,
+        Err(e) => fail(&e),
+    }
+}
+
 /// The name of the first track that hands its notes to a sampler kit, if any. A kit is a document
 /// of its own and the drum sampler is the only thing that knows how to read it, so this rule sits
 /// here rather than in mix.rs: it is a statement about what this dispatch can answer, not part of
@@ -1523,11 +1634,89 @@ mod tests {
 
     #[test]
     fn unwired_ops_answer_handled_false() {
-        // kbw is absorbed but not wired - peaks was this sample until it moved, which is exactly the
+        // kbs is absorbed but not wired - kbw was this sample until it moved, which is exactly the
         // kind of judge a migration has to update rather than leave asserting the old world.
-        let r = dispatch("library_audio", "kbw", &parse("{}"));
+        let r = dispatch("library_audio", "kbs", &parse("{}"));
         assert_eq!(r.get("handled").unwrap().render(), "false");
         assert_eq!(r.get("engine").unwrap().render(), "\"js\"");
+    }
+
+    #[test]
+    fn kbw_write_measures_its_source_and_reads_back() {
+        // The write branch measures a real file, so the source has to be real: a 16-bit stereo WAV
+        // whose amplitude the envelope can be checked against. Both channels carry the same value on
+        // purpose - the peaks reader averages them, and a fixture written as v / -v would sum to zero
+        // and prove nothing about the measurement.
+        let frames = 3000usize;
+        let rate = 22050u32;
+        let mut samples: Vec<f32> = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if (i / 100) % 2 == 0 { 0.5 } else { -0.5 };
+            samples.push(v);
+            samples.push(v);
+        }
+        let wav = crate::export::encode_wav16(&samples, rate, 2);
+        let dir = std::env::temp_dir().join("kid-kbw-write");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.wav");
+        std::fs::write(&src, &wav).unwrap();
+        let out = dir.join("envelope.kbw");
+
+        let written = dispatch(
+            "library_audio",
+            "kbw",
+            &Json::obj(vec![
+                ("out", Json::str(out.to_string_lossy().to_string())),
+                ("source", Json::str(src.to_string_lossy().to_string())),
+                ("buckets", Json::num(64.0)),
+            ]),
+        );
+        assert_eq!(written.get("ok").unwrap().render(), "true");
+        assert_eq!(written.get("op").unwrap().render(), "\"kbw\"");
+        assert_eq!(written.get("written").unwrap().render(), "true");
+        assert_eq!(written.get("buckets").unwrap().render(), "64");
+        assert_eq!(written.get("sampleRate").unwrap().render(), "22050");
+
+        // Reading it back is the other half of the same op, so the round trip proves both branches
+        // against one file rather than against each other.
+        let back = dispatch(
+            "library_audio",
+            "kbw",
+            &Json::obj(vec![("path", Json::str(out.to_string_lossy().to_string()))]),
+        );
+        assert_eq!(back.get("ok").unwrap().render(), "true");
+        assert_eq!(back.get("format").unwrap().render(), "\"kohane-wave\"");
+        assert_eq!(back.get("version").unwrap().render(), "1");
+        assert_eq!(back.get("coversAll").unwrap().render(), "true");
+        let Json::Arr(buckets) = back.get("buckets").unwrap() else {
+            panic!("buckets is not a list");
+        };
+        assert_eq!(buckets.len(), 64);
+        // The first bucket sits inside the first plateau, which the fixture keeps at 0.5.
+        let Json::Arr(first) = &buckets[0] else { panic!("bucket 0 is not a pair") };
+        let hi = match &first[1] {
+            Json::Num(n) => *n,
+            other => panic!("bucket 0's maximum is not a number: {}", other.render()),
+        };
+        assert!(hi > 0.4 && hi < 0.6, "bucket 0 tops out at {hi}, expected about 0.5");
+    }
+
+    #[test]
+    fn kbw_refusals_name_what_is_missing() {
+        let r = dispatch("library_audio", "kbw", &parse(r#"{"out":"x.kbw"}"#));
+        assert_eq!(r.get("ok").unwrap().render(), "false");
+        assert_eq!(
+            r.get("note").unwrap().render(),
+            "\"kbw needs --source (a WAV/AIFF file) to write an envelope\""
+        );
+        let r2 = dispatch("library_audio", "kbw", &parse("{}"));
+        assert_eq!(r2.get("ok").unwrap().render(), "false");
+        assert_eq!(
+            r2.get("note").unwrap().render(),
+            "\"kbw needs a .kbw path to read, or --out with --source to write one\""
+        );
+        let r3 = dispatch("library_audio", "kbw", &parse(r#"{"path":"Z:/no/such/file.kbw"}"#));
+        assert_eq!(r3.get("ok").unwrap().render(), "false");
     }
 
     #[test]

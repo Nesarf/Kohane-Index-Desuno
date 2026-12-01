@@ -9,7 +9,7 @@
 import { TOOL_INPUT_SCHEMAS } from "../tool-schemas.mjs";
 import {
   AUDIO_MAX_BUCKETS, KB_WORKER_TASKS, RUST_DISPATCHED_OPS, availableCores, classifyPluginRole, envelope,
-  kohaneDecodeAudio, kohaneStageWav, poolMap, readAudioPeaks, readMidiScore, rustBridgeOp,
+  kohaneDecodeAudio, kohaneStageWav, poolMap, readMidiScore, rustBridgeOp,
 } from "../core.mjs";
 import { assertRenderable, mixStems } from "../../deps/decoders/mix.mjs";
 import { convertPresetBatch, convertPresetToKbi, readKbi, writeKbi } from "../../deps/decoders/kbi.mjs";
@@ -24,7 +24,7 @@ import { parseFpch } from "../../deps/decoders/fxp.mjs";
 import path from "node:path";
 import { readFlac } from "../../deps/decoders/flac.mjs";
 import { readIsoBmff } from "../../deps/decoders/isobmff.mjs";
-import { readKbm, readKbs, readKbv, readKbw, renderKbs, replayKbs, writeKbm, writeKbs, writeKbv, writeKbw } from "../../deps/decoders/kb-media.mjs";
+import { readKbm, readKbs, readKbv, renderKbs, replayKbs, writeKbm, writeKbs, writeKbv } from "../../deps/decoders/kb-media.mjs";
 import { readLm4Kit, scanLm4Content } from "../../deps/decoders/lm4.mjs";
 import { readMatroska } from "../../deps/decoders/matroska.mjs";
 import { readOgg } from "../../deps/decoders/ogg.mjs";
@@ -303,39 +303,16 @@ export const library_audio =   {
       }
 
       if (op === "kbw") {
-        // The wave envelope container: min/max buckets describe the waveform, which is what a
-        // waterfall block and a mixer view both draw - so the envelope is stored, the samples are
-        // not. Writing one measures a WAV/AIFF source with the peaks reader.
-        if (args.out) {
-          try {
-            const src = args.source ? String(args.source) : "";
-            if (!src) return { ok: false, op, note: "kbw needs --source (a WAV/AIFF file) to write an envelope" };
-            const measured = readAudioPeaks(src, Number(args.buckets) || 512);
-            if (measured.ok === false) return { ok: false, op, note: `cannot measure the source: ${measured.note}` };
-            const bucketSize = Number(args.bucketSize) || Math.max(1, Math.ceil(measured.frames / measured.peaks.length));
-            const buf = writeKbw({
-              sampleRate: args.sampleRate || measured.sampleRate, frames: measured.frames,
-              channelCount: args.channelCount || measured.channelCount || 1,
-              bucketSize, buckets: measured.peaks,
-            });
-            if (args.dryRun) return { ok: true, op, out: args.out, bytes: buf.length, written: false, note: "dryRun: the .kbw envelope was not written" };
-            fs.writeFileSync(String(args.out), buf);
-            return {
-              ok: true, op, out: args.out, source: src, bytes: buf.length, written: true,
-              sampleRate: measured.sampleRate, frames: measured.frames, buckets: measured.peaks.length, bucketSize,
-              note: "written: the envelope describes the waveform, so the samples themselves are not kept",
-            };
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        if (!args.path) return { ok: false, op, note: "kbw needs a .kbw path to read, or --out with --source to write one" };
-        try {
-          const env = readKbw(fs.readFileSync(String(args.path)));
-          return Object.assign({ ok: true, op, path: args.path }, env);
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // Answered by the rust core, both halves. Writing one measures its source through
+        // peaks::read_audio_peaks - the same call op=peaks answers with - so the envelope and the
+        // waterfall cannot come to different conclusions about what a bucket is. The container was
+        // already in parsers/kbmedia.rs; what was missing was this branch.
+        return {
+          ok: false,
+          op,
+          note: `kbw is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "kbm") {
