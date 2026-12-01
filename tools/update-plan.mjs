@@ -971,6 +971,45 @@ if (!appliedRounds.includes(ROUND46)) {
     " Then kbs, which is the last name in library_audio's ops lists that dispatched does not carry and therefore the last item this objective has. It is not the shape the previous rounds had. op=kbs answers four things - write, write-with-companion-view, read-and-replay, read-and-render-the-arrangement - and the retire rule this project settled on is that the Rust side has to answer every branch before the JS body may go. Inventorying those four against the crate took three greps and found that three of them were already there: write_kbs and write_kbv for the first two, and read_kbs plus synth::synthesize for the replay, with kpb.rs already running the same part-selection rule inside replay_frames. The fourth had nothing behind it. renderKbs walks every lane with its own instrument entry, renders each one separately because the synth takes a single envelope per score, and sums them at their gain and pan through pan_coeffs - and no function in the crate did that. So this round writes the one piece that was missing instead of writing the dispatch branch, which is the opposite order from previous rounds and the right one here: a branch that reaches nothing would have been a branch that returns a refusal. src/kbs.rs is 340 lines with five contract judges. None of them compares against the JS answer, because that answer is what is about to stop existing - they assert what the fixture makes true. Two lanes at opposite pan extremes land on opposite channels, which is checkable without knowing the waveform because pan -1 is (cos 0, sin 0) = (1,0) and pan +1 is (cos pi/2, sin pi/2) = (0,1). A lane whose instrument names a sampler is reported unrendered rather than played through the oscillator as a pitched noise burst. A declared part with no notes is a silent lane that still appears, so the shape of parts matches the shape of the score. A note that names no part belongs to the first lane. And a part the header does not declare gets a lane after the declared ones - a path read_kbs closes by completing the part list, but still the behaviour a hand-assembled score sees. What is left is the dispatch branch, the JS body becoming a refusal, and the two judges that have to move with them."
 }
 
+const ROUND47 = "kbs moves in, and the two ops lists are the same names";
+// ---------------------------------------------------------------- ROUND47
+if (!appliedRounds.includes(ROUND47)) {
+  appliedRounds.push(ROUND47);
+  // kbs was the last name in library_audio's rust_ops that dispatched did not carry. With the
+  // renderer written last round, this one writes the dispatch branch, retires the JS body and moves
+  // the judges. Four things came out of it that are worth more than the branch itself.
+  //
+  // 1. The part-selection rule now has one home. kpb.rs's replay_frames carried a copy of it: the
+  //    first part the header lists that carries notes, else the first part a note names, else every
+  //    note. It is kbs::replay_kbs now, and replay_frames is a six-line wrapper that passes 22050 -
+  //    the rate the bundle's self-proof pins. The rate is a parameter rather than read from the
+  //    score because the two callers want different answers on purpose: op=kbs uses the score's own
+  //    sample rate (44100 when it declares none), while a bundle's proof replays at one rate
+  //    whatever the score says.
+  // 2. Json::obj took ownership of its key type. The dispatch branch assembles receipts field by
+  //    field and the keys are owned Strings from the first line, which produced thirty E0308s.
+  //    Rather than spell .to_string() out at each of thirty call sites or write Json::Obj directly
+  //    in each, obj became generic over Into<String>: one change, and both spellings a caller might
+  //    reach for now land in the same place.
+  // 3. Four judges moved from the tool to the binary. selfcheck pins KOHANE_RUST_BRIDGE=0, so an op
+  //    reached through audioTool.execute is answered by the JS side - and the JS side is a refusal
+  //    now. The judges about what the op does call the binary directly, which is what the kbm and
+  //    kbw judges already did. opArgs is a const declared four thousand lines later, so this block
+  //    spells out what it does instead of reaching forward: a const does not hoist.
+  // 4. The unwired-op sample moved for the third time. peaks served here, then kbw, then kbs, and
+  //    each one moved on - so the judge that asserts "handled:false, engine:js" now samples
+  //    library_vcs, a tool the Rust core has not absorbed at all, which is the case that branch
+  //    still exists for.
+  //
+  // The two lists are now the same eleven names, and a judge asserts that rather than the counts:
+  // a count can be right while the lists disagree. The gap between rust_ops and dispatched is empty
+  // for library_audio, which is what the objective asked for.
+  plan.status.asOf = "2026-12-01 (kbs is answered by the rust core; library_audio's absorbed and dispatched lists are the same eleven names)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then kbs, which was the last name on the list and the only one that needed real work behind it. The dispatch branch answers all four things the op answers - write, write with a companion view, replay, and the arrangement - and the JS body is a named refusal now. Four things came with it. The part-selection rule got one home: kpb.rs's replay_frames had its own copy, and it is kbs::replay_kbs now with replay_frames reduced to a six-line wrapper that passes the rate the bundle's proof pins. That rate is a parameter rather than a field read from the score because the two callers disagree on purpose - op=kbs uses the score's own rate, a bundle's proof uses one rate whatever the score says - and writing that down is cheaper than discovering it twice. Json::obj became generic over its key type, because the new branch assembles receipts field by field and the keys are owned Strings from the first line; thirty E0308s became one signature change, and both spellings a caller might reach for now land in the same place. Four judges moved from the tool to the binary, for the reason the kbw round found: selfcheck pins the bridge off, so an op reached through the tool is answered by the JS side, and the JS side is a refusal - a judge written that way tests the bridge setting, not the implementation. And the unwired-op sample moved for the third time, from peaks to kbw to kbs and now to library_vcs, because there is no library_audio op left to sample: every name in its rust_ops is dispatched. That judge is now the record of how a migration ends, one sample at a time. The two lists carry the same eleven names and a judge compares them as sets rather than counting them, because a count can be right while the lists disagree. The objective this round was working toward was that gap, and for library_audio it is empty."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

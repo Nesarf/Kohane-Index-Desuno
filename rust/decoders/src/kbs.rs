@@ -230,6 +230,92 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
     })
 }
 
+/// The score played back through the synth: one part chosen by the same rule the bundle's proof
+/// already uses, or every note when no note names a part. The choice is reported rather than
+/// assumed, because a score that declares parts and plays only one of them is a fact the caller has
+/// to see rather than a detail it may assume away.
+pub struct ReplayOut {
+    pub part: Option<String>,
+    pub total_notes: usize,
+    pub selected_notes: usize,
+    pub rendered: synth::SynthOut,
+}
+
+/// Replay a score at the sample rate the caller asks for. The rate is a parameter rather than a
+/// field read here because the two callers want different answers and both are deliberate: op=kbs
+/// uses the score's own rate (44100 when it declares none), while the bundle's self-proof pins
+/// 22050 so a stored score replays at one rate whatever it says.
+pub fn replay_kbs(score: &Json, sample_rate: u32) -> Result<ReplayOut, String> {
+    let all_notes: Vec<Json> = match score.get("notes") {
+        Some(Json::Arr(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let parts: Vec<String> = match score.get("parts") {
+        Some(Json::Arr(items)) => items
+            .iter()
+            .filter_map(|p| match p {
+                Json::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let named: Vec<(String, Json)> = all_notes
+        .iter()
+        .filter_map(|n| match n.get("part") {
+            Some(Json::Str(p)) if !p.is_empty() => Some((p.clone(), n.clone())),
+            _ => None,
+        })
+        .collect();
+
+    // The first part the header lists that actually carries notes, falling back to the first part a
+    // note names, and playing every note only when none of them are named at all.
+    let (chosen, selected): (Option<String>, Vec<Json>) = if named.is_empty() {
+        (None, all_notes.clone())
+    } else {
+        let picked = parts
+            .iter()
+            .find(|p| named.iter().any(|(np, _)| np == *p))
+            .cloned()
+            .or_else(|| named.first().map(|(np, _)| np.clone()));
+        let subset: Vec<Json> = named
+            .iter()
+            .filter(|(np, _)| Some(np) == picked.as_ref())
+            .map(|(_, n)| n.clone())
+            .collect();
+        (picked, subset)
+    };
+
+    // The synth takes a score, not a part, so the chosen notes become one: the part field is dropped
+    // because it has done its job by being chosen, and a note that still carried it would describe a
+    // lane the sub-score does not declare.
+    let bare: Vec<Json> = selected
+        .iter()
+        .map(|n| match n {
+            Json::Obj(pairs) => Json::Obj(pairs.iter().filter(|(k, _)| k != "part").cloned().collect()),
+            other => other.clone(),
+        })
+        .collect();
+    let mut fields: Vec<(String, Json)> = vec![
+        ("sampleRate".to_string(), Json::num(sample_rate as f64)),
+        ("notes".to_string(), Json::Arr(bare)),
+    ];
+    // These are the score-level sound settings the synth reads; a score that says nothing about them
+    // leaves the synth's own defaults in place.
+    for key in ["wave", "adsr", "filter", "pitchEnv"] {
+        if let Some(value) = score.get(key) {
+            fields.push((key.to_string(), value.clone()));
+        }
+    }
+    let rendered = synth::synthesize(&Json::Obj(fields))?;
+    Ok(ReplayOut {
+        part: chosen,
+        total_notes: all_notes.len(),
+        selected_notes: selected.len(),
+        rendered,
+    })
+}
+
 /// What one part's instrument entry says about its sound. A bare string is an instrument name with
 /// no parameters, which is what a patch reference looks like; an absent entry is the same as an
 /// empty one. read_kbs has already refused anything malformed here, so nothing is re-validated.

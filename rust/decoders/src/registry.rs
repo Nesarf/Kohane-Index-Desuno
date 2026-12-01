@@ -27,7 +27,7 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface {
             name: "library_audio",
             rust_ops: &["kbs", "kbw", "kbm", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export"],
-            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "peaks", "sweep", "export"],
+            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "kbs", "peaks", "sweep", "export"],
         },
         // Three names used to sit in library_audio's list above and none of them was an op of this
         // tool - the same mistake sf2/fxp/lm4 made for library_format one entry down.
@@ -104,13 +104,19 @@ mod tests {
         assert!(all.iter().any(|t| t.name == "library_format"));
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        // Eleven: the fourteen it carried minus three names that were never ops of this tool (kbv,
-        // adpcm-encode, flac-encode - see the comment above library_audio's entry). The count is the
-        // weakest thing this judge can say, so the names carry the rest.
+        // Eleven names in each list, and they are the same eleven. This is the state the whole line
+        // of work was for: nothing in library_audio is absorbed without a branch that reaches it.
         assert_eq!(audio.rust_ops.len(), 11);
-        // Ten since kbw was wired, nine before it. The count moves when a branch is added, not when
-        // a body is deleted - and the branch is what makes it the only answer.
-        assert_eq!(audio.dispatched.len(), 10);
+        assert_eq!(audio.dispatched.len(), 11);
+        // A count can be right while the lists disagree, so the judge compares the names. A name
+        // added to rust_ops without a dispatch arm fails here rather than sitting unnoticed as
+        // "absorbed but unwired", which is the exact failure the four rounds before this one were
+        // spent removing one at a time.
+        let mut absorbed: Vec<&str> = audio.rust_ops.to_vec();
+        let mut wired: Vec<&str> = audio.dispatched.to_vec();
+        absorbed.sort_unstable();
+        wired.sort_unstable();
+        assert_eq!(absorbed, wired, "library_audio has an absorbed op that no branch reaches");
         let fmt = all.iter().find(|t| t.name == "library_format").unwrap();
         // This used to read `fmt.rust_ops.len() == 5`, and it passed for three rounds while three
         // of those five names were parsers that no op of this tool could reach. A count says

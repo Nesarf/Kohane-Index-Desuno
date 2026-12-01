@@ -24,7 +24,7 @@ import { parseFpch } from "../../deps/decoders/fxp.mjs";
 import path from "node:path";
 import { readFlac } from "../../deps/decoders/flac.mjs";
 import { readIsoBmff } from "../../deps/decoders/isobmff.mjs";
-import { readKbm, readKbs, readKbv, renderKbs, replayKbs, writeKbm, writeKbs, writeKbv } from "../../deps/decoders/kb-media.mjs";
+import { readKbm, readKbs, writeKbm } from "../../deps/decoders/kb-media.mjs";
 import { readLm4Kit, scanLm4Content } from "../../deps/decoders/lm4.mjs";
 import { readMatroska } from "../../deps/decoders/matroska.mjs";
 import { readOgg } from "../../deps/decoders/ogg.mjs";
@@ -217,89 +217,17 @@ export const library_audio =   {
       }
 
       if (op === "kbs") {
-        // The score container: reading one reports its facts and replays it through the synth
-        // (the "the score plays back" half of the bundle self-proof); writing one stores the
-        // note list as kohane's own container - MIDI stays an input, never kohane's storage.
-        if (args.out) {
-          try {
-            const buf = writeKbs({
-              title: args.title, bpm: args.bpm, key: args.key, parts: args.parts,
-              instruments: args.instruments && typeof args.instruments === "object" ? args.instruments : undefined,
-              notes: Array.isArray(args.notes) ? args.notes : [],
-              wave: args.wave, adsr: args.adsr, sampleRate: args.sampleRate,
-            });
-            if (args.dryRun) return { ok: true, op, out: args.out, bytes: buf.length, written: false, note: "dryRun: the .kbs score was not written" };
-            fs.writeFileSync(String(args.out), buf);
-            const receipt = { ok: true, op, out: args.out, bytes: buf.length, written: true, note: "written: the score is kohane's own container (.kbs), with the note list in the synth's second space" };
-            if (args.layout && typeof args.layout === "object") {
-              const viewOut = String(args.out).replace(/\.kbs$/i, "") + ".kbv";
-              const viewBuf = writeKbv({ title: args.title, lanes: args.layout.lanes, octaveLines: args.layout.octaveLines, palette: args.layout.palette });
-              fs.writeFileSync(viewOut, viewBuf);
-              receipt.companion = viewOut;
-              receipt.companionBytes = viewBuf.length;
-              receipt.note += "; a companion .kbv view layout was written beside it";
-            }
-            return receipt;
-          } catch (e) {
-            return { ok: false, op, note: String((e && e.message) || e) };
-          }
-        }
-        if (!args.path) return { ok: false, op, note: "kbs needs a .kbs path to read, or --out with notes to write one" };
-        try {
-          const bytes = fs.readFileSync(String(args.path));
-          if (args.arrangement === true) {
-            // Every part at its own sound, summed at its own gain and pan. The synth takes one
-            // envelope per score, so this renders part by part - the shape the build script works
-            // in, read back out of the container instead of recomputed by it. Each part's own peak
-            // is reported, which is what lets a build's recorded stem peaks be checked against the
-            // file the build wrote.
-            const whole = renderKbs(bytes);
-            return {
-              ok: true, op, path: args.path,
-              title: whole.score.title, bpm: whole.score.bpm, key: whole.score.key,
-              parts: whole.score.parts, notes: whole.score.notes.length,
-              sampleRate: whole.sampleRate, wave: whole.score.wave,
-              mix: {
-                frames: whole.frames,
-                seconds: Math.round((whole.frames / whole.sampleRate) * 1000) / 1000,
-                peaks: whole.peaks,
-                parts: whole.parts.map((p) => ({
-                  name: p.name, notes: p.notes, frames: p.frames, peaks: p.peaks,
-                  instrument: p.instrument.name === null
-                    ? { wave: p.instrument.wave, adsr: p.instrument.adsr, gain: p.instrument.gain, pan: p.instrument.pan }
-                    : { name: p.instrument.name },
-                })),
-              },
-              note: "rendered part by part: each lane played with the wave and envelope its instrument declares, then summed at its own gain and pan - the drums are not in a .kbs, because a score note is a pitch for an oscillator and the kit is sampled",
-            };
-          }
-          const played = replayKbs(bytes);
-          const { score, rendered } = played;
-          const receipt = {
-            ok: true, op, path: args.path, title: score.title, bpm: score.bpm, key: score.key,
-            parts: score.parts, notes: score.notes.length, sampleRate: score.sampleRate, wave: score.wave,
-            replayed: {
-              part: played.part, notes: played.notes,
-              frames: rendered.frames, durationSec: Math.round(rendered.lastEndSec * 1000) / 1000, peaks: rendered.peaks,
-            },
-            note: "the score plays back through the synth: the sound is generated from the note list, not stored" +
-              (played.part === null
-                ? "; no note names a part, so the whole list plays"
-                : `; one part plays (${played.part}) rather than the arrangement, and replayed.part says which`),
-          };
-          const viewPath = String(args.path).replace(/\.kbs$/i, "") + ".kbv";
-          if (fs.existsSync(viewPath)) {
-            try {
-              const view = readKbv(fs.readFileSync(viewPath));
-              receipt.view = { path: viewPath, title: view.title, lanes: view.lanes, octaveLines: view.octaveLines.length, palette: view.palette };
-            } catch (e) {
-              receipt.view = { path: viewPath, note: String((e && e.message) || e) };
-            }
-          }
-          return receipt;
-        } catch (e) {
-          return { ok: false, op, note: String((e && e.message) || e) };
-        }
+        // Answered by the rust core, all four branches: writing the score, writing the companion
+        // .kbv beside it, replaying it through the synth, and rendering the arrangement part by part
+        // (kbs::render_kbs, which was the only piece the crate did not already have - the writer,
+        // the reader and the synth were all here). The part choice a replay makes lives there too,
+        // so op=kbs and the bundle's self-proof run one rule instead of two that can drift.
+        return {
+          ok: false,
+          op,
+          note: `kbs is answered by the rust core, and no binary was found to run it. Build it with ` +
+            `cargo build --release in rust/decoders, or point KOHANE_RUST_BIN at one.`,
+        };
       }
 
       if (op === "kbw") {

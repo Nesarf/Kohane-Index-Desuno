@@ -312,72 +312,15 @@ pub struct MediaCheck {
     pub detail: String,
 }
 
-/// Replay a score and report the frames it produced. The part selection copies the JS side's rule:
-/// the first part the header lists that actually carries notes, falling back to the first named
-/// part, and only using every note when none of them are named at all.
+/// Replay a score and report the frames it produced. The part-selection rule lives in
+/// kbs::replay_kbs now rather than here, because the bundle's proof and op=kbs have to choose the
+/// same part for the same score by running the same code - two copies would drift and only one of
+/// them would be noticed. The rate is pinned to 22050 because a bundle's self-proof replays at one
+/// rate whatever the score itself declares.
 fn replay_frames(bytes: &[u8]) -> Result<(u64, usize, Option<String>), String> {
     let score = crate::parsers::kbmedia::read_kbs(bytes)?;
-    let all_notes: Vec<Json> = match score.get("notes") {
-        Some(Json::Arr(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let named: Vec<(String, Json)> = all_notes
-        .iter()
-        .filter_map(|n| match n.get("part") {
-            Some(Json::Str(part)) if !part.is_empty() => Some((part.clone(), n.clone())),
-            _ => None,
-        })
-        .collect();
-    let parts: Vec<String> = match score.get("parts") {
-        Some(Json::Arr(items)) => items
-            .iter()
-            .filter_map(|p| match p {
-                Json::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-
-    let (chosen, selected): (Option<String>, Vec<Json>) = if named.is_empty() {
-        (None, all_notes.clone())
-    } else {
-        let picked = parts
-            .iter()
-            .find(|p| named.iter().any(|(np, _)| np == *p))
-            .cloned()
-            .or_else(|| named.first().map(|(np, _)| np.clone()));
-        let subset = named
-            .iter()
-            .filter(|(np, _)| Some(np) == picked.as_ref())
-            .map(|(_, n)| n.clone())
-            .collect();
-        (picked, subset)
-    };
-
-    // The synth takes a score, not a part, so the selected notes become one: the part field is
-    // dropped because it has done its job by being chosen, and a note that still carried it would
-    // describe a lane the sub-score does not declare.
-    let bare: Vec<Json> = selected
-        .iter()
-        .map(|n| match n {
-            Json::Obj(pairs) => Json::Obj(pairs.iter().filter(|(k, _)| k != "part").cloned().collect()),
-            other => other.clone(),
-        })
-        .collect();
-
-    let mut fields: Vec<(String, Json)> = vec![
-        ("sampleRate".to_string(), Json::num(22050.0)),
-        ("notes".to_string(), Json::Arr(bare)),
-    ];
-    for key in ["wave", "adsr", "filter", "pitchEnv"] {
-        if let Some(value) = score.get(key) {
-            fields.push((key.to_string(), value.clone()));
-        }
-    }
-    let sub = Json::Obj(fields);
-    let rendered = crate::synth::synthesize(&sub)?;
-    Ok((rendered.frames as u64, all_notes.len(), chosen))
+    let out = crate::kbs::replay_kbs(&score, 22050)?;
+    Ok((out.rendered.frames as u64, out.total_notes, out.part))
 }
 
 /// The bundle's media, proved from inside the seal: a score replays, an envelope covers its frames,

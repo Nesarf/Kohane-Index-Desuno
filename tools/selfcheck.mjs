@@ -2311,38 +2311,64 @@ section("kpb media (stage 3)");
   fs.writeFileSync(scoreFile, kbsBuf);
   const viewFile = path.join(TMP, "stage3.kbv");
   fs.writeFileSync(viewFile, kbvBuf);
-  const kbsRead = await audioTool.execute({ op: "kbs", path: scoreFile });
-  ok("library_audio op=kbs reads the score, replays it and picks up the companion view",
-    kbsRead.ok === true && kbsRead.notes === 4 && kbsRead.replayed.frames > 0 && kbsRead.view && kbsRead.view.lanes === 88,
-    JSON.stringify({ ok: kbsRead.ok, notes: kbsRead.notes, view: kbsRead.view && kbsRead.view.lanes }));
+
+  // selfcheck pins KOHANE_RUST_BRIDGE=0 at the top, so a retired op reached through the tool answers
+  // with a refusal - which is correct and is judged elsewhere. These four judges are about what the
+  // op does, so they call the binary directly, the way the kbm and kbw judges do. opArgs is declared
+  // in a later block and a const does not hoist, so this block spells out what it does instead of
+  // reaching forward for it.
+  const kbsRust = "D:/kohane-index-desuno/rust/decoders/target/release/kohane-decoder.exe";
+  const kbsOp = (params) => {
+    const argsFile = path.join(TMP, `kbs-args-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(argsFile, JSON.stringify(params));
+    const run = spawnSync(kbsRust, ["op", "library_audio", "kbs", argsFile], { encoding: "utf8", windowsHide: true });
+    fs.rmSync(argsFile, { force: true });
+    let out = null;
+    try { out = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { out = null; }
+    return { run, out };
+  };
+
+  const kbsReadRun = kbsOp({ path: scoreFile });
+  const kbsRead = kbsReadRun.out;
+  ok("op=kbs reads the score, replays it and picks up the companion view",
+    kbsReadRun.run.status === 0 && !!kbsRead && kbsRead.ok === true && kbsRead.notes === 4 &&
+    kbsRead.replayed.frames > 0 && !!kbsRead.view && kbsRead.view.lanes === 88,
+    JSON.stringify({ ok: kbsRead && kbsRead.ok, notes: kbsRead && kbsRead.notes, view: kbsRead && kbsRead.view && kbsRead.view.lanes }));
 
   const kbsOut = path.join(TMP, "written.kbs");
-  const kbsWrite = await audioTool.execute({ op: "kbs", out: kbsOut, title: "written", bpm: 120, key: "C", notes: notes4, layout: { lanes: 88, octaveLines: [12], palette: ["paper-white"] } });
-  const writtenBack = media.readKbs(fs.readFileSync(kbsOut));
-  ok("library_audio op=kbs writes a score and its companion view",
-    kbsWrite.ok === true && writtenBack.notes.length === 4 && writtenBack.title === "written" &&
-    fs.existsSync(kbsOut.replace(/\.kbs$/i, "") + ".kbv"),
-    JSON.stringify({ ok: kbsWrite.ok, notes: writtenBack.notes.length }));
+  fs.rmSync(kbsOut, { force: true });
+  fs.rmSync(path.join(TMP, "written.kbv"), { force: true });
+  const kbsWriteRun = kbsOp({ out: kbsOut, title: "written", bpm: 120, key: "C", notes: notes4, layout: { lanes: 88, octaveLines: [12], palette: ["paper-white"] } });
+  const kbsWrite = kbsWriteRun.out;
+  const writtenBack = fs.existsSync(kbsOut) ? media.readKbs(fs.readFileSync(kbsOut)) : null;
+  ok("op=kbs writes a score and its companion view",
+    kbsWriteRun.run.status === 0 && !!kbsWrite && kbsWrite.ok === true && !!writtenBack &&
+    writtenBack.notes.length === 4 && writtenBack.title === "written" &&
+    fs.existsSync(path.join(TMP, "written.kbv")),
+    JSON.stringify({ ok: kbsWrite && kbsWrite.ok, notes: writtenBack && writtenBack.notes.length, companion: kbsWrite && kbsWrite.companion }));
 
   // The tool surface has to be able to ask what the arrangement sounds like, not only what it
-  // holds: `arrangement: true` renders every lane with its own sound and reports each lane's peak.
-  const arrangement = await audioTool.execute({ op: "kbs", path: scoreFile, arrangement: true });
+  // holds: arrangement=true renders every lane with its own sound and reports each lane's peak.
+  const arrangementRun = kbsOp({ path: scoreFile, arrangement: true });
+  const arrangement = arrangementRun.out;
   ok("op=kbs renders the whole arrangement part by part when asked",
-    arrangement.ok === true && !!arrangement.mix &&
+    arrangementRun.run.status === 0 && !!arrangement && arrangement.ok === true && !!arrangement.mix &&
     arrangement.mix.parts.map((p) => p.name).join(",") === "lead,pad" &&
     arrangement.mix.parts[0].notes === 4 && arrangement.mix.parts[1].notes === 0 &&
     arrangement.mix.frames > 0 && arrangement.mix.parts[0].instrument.gain === 1,
-    JSON.stringify({ ok: arrangement.ok, parts: arrangement.mix && arrangement.mix.parts.map((p) => [p.name, p.notes, p.frames]) }));
+    JSON.stringify({ ok: arrangement && arrangement.ok, parts: arrangement && arrangement.mix && arrangement.mix.parts.map((p) => [p.name, p.notes, p.frames]) }));
 
   const kbsOut2 = path.join(TMP, "written-instruments.kbs");
-  const wrote2 = await audioTool.execute({ op: "kbs", out: kbsOut2, title: "with sound", bpm: 100,
+  const wrote2Run = kbsOp({ out: kbsOut2, title: "with sound", bpm: 100,
     notes: [{ t: 0, dur: 0.2, pitch: 60, vel: 0.5, part: "bass" }],
     instruments: { bass: { wave: "sine", adsr: { a: 0.01, d: 0.05, s: 0.6, r: 0.1 }, gain: 0.4, pan: -0.3 } } });
-  const wrote2Back = media.readKbs(fs.readFileSync(kbsOut2));
+  const wrote2 = wrote2Run.out;
+  const wrote2Back = fs.existsSync(kbsOut2) ? media.readKbs(fs.readFileSync(kbsOut2)) : null;
   ok("op=kbs writes the part sounds it was given",
-    wrote2.ok === true && wrote2Back.instruments.bass.wave === "sine" &&
+    wrote2Run.run.status === 0 && !!wrote2 && wrote2.ok === true && !!wrote2Back &&
+    wrote2Back.instruments.bass.wave === "sine" &&
     wrote2Back.instruments.bass.gain === 0.4 && wrote2Back.parts.join(",") === "bass",
-    JSON.stringify({ ok: wrote2.ok, instruments: wrote2Back.instruments, parts: wrote2Back.parts }));
+    JSON.stringify({ ok: wrote2 && wrote2.ok, instruments: wrote2Back && wrote2Back.instruments, parts: wrote2Back && wrote2Back.parts }));
 
   const kbwOut = path.join(TMP, "written.kbw");
   const wavSrc = path.join(TMP, "env-src.wav");
@@ -5116,10 +5142,11 @@ section("rust cross-check");
         ok("the rust op dispatch kbb convert (skipped: no real SoundFont)", true, "skipped");
       }
       {
-        // kbs is absorbed but not wired; kbw was this sample until this round moved it, and a
-        // migration that leaves a judge asserting "kbw is unwired" is a judge that says no to the
-        // change it was written to allow.
-        const run = spawnSync(rustBin, ["op", "library_audio", "kbs", opArgs({})], { encoding: "utf8", windowsHide: true });
+        // No library_audio op is unwired any more, so this sample is a tool the Rust core has not
+        // absorbed at all. peaks, kbw and kbs each served here until they moved, and every time the
+        // judge moved with them - a migration that leaves a judge asserting "this one is unwired"
+        // is a judge that says no to the change it was written to allow.
+        const run = spawnSync(rustBin, ["op", "library_vcs", "status", opArgs({})], { encoding: "utf8", windowsHide: true });
         let r = null;
         try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
         ok("the rust op dispatch says handled:false and names js for an unwired op",

@@ -32,8 +32,12 @@ impl Json {
     pub fn arr(items: Vec<Json>) -> Json {
         Json::Arr(items)
     }
-    pub fn obj(items: Vec<(&str, Json)>) -> Json {
-        Json::Obj(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    /// Build an object from key/value pairs. The key type is generic because a caller that already
+    /// holds owned strings should not have to re-spell them as borrowed ones - `&str` and `String`
+    /// land in the same place, and a dispatch branch that assembles a receipt field by field has
+    /// owned keys from the first line.
+    pub fn obj<K: Into<String>>(items: Vec<(K, Json)>) -> Json {
+        Json::Obj(items.into_iter().map(|(k, v)| (k.into(), v)).collect())
     }
     pub fn opt_str(s: Option<String>) -> Json {
         match s {

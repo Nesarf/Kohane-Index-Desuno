@@ -50,6 +50,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "kba") => dispatch_kba(params),
         ("library_audio", "kbb") => dispatch_kbb(params),
         ("library_audio", "ztdw") => dispatch_ztdw(params),
+        ("library_audio", "kbs") => dispatch_kbs(params),
         ("library_audio", "kbw") => dispatch_kbw(params),
         ("library_audio", "kbm") => dispatch_kbm(params),
         ("library_audio", "mix") => dispatch_mix(params),
@@ -1248,6 +1249,266 @@ fn dispatch_kbm(params: &Json) -> Json {
     }
 }
 
+// op=kbs: the score container, all four branches. Reading one reports its facts and replays it
+// through the synth (the "the score plays back" half of the bundle's self-proof); reading it with
+// arrangement=true renders every part at its own sound and sums them at their gain and pan; writing
+// one stores the note list as kohane's own container; and a `layout` writes the companion .kbv view
+// beside the score. The renderer is kbs::render_kbs and the part-choice replay is kbs::replay_kbs,
+// so op=kbs and the bundle's proof run the same two functions rather than two copies of the rules.
+fn dispatch_kbs(params: &Json) -> Json {
+    let fail = |note: String| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbs")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let out = str_arg(params, "out");
+    if !out.is_empty() {
+        let buf = kbmedia::write_kbs(params);
+        if matches!(params.get("dryRun"), Some(Json::Bool(true))) {
+            return Json::obj(vec![
+                ("ok", Json::Bool(true)),
+                ("op", Json::str("kbs")),
+                ("out", Json::str(&out)),
+                ("bytes", Json::int(buf.len() as i64)),
+                ("written", Json::Bool(false)),
+                ("note", Json::str("dryRun: the .kbs score was not written")),
+            ]);
+        }
+        if let Err(e) = fs::write(&out, &buf) {
+            return fail(format!("cannot write {out}: {e}"));
+        }
+        let mut fields: Vec<(String, Json)> = vec![
+            ("ok".to_string(), Json::Bool(true)),
+            ("op".to_string(), Json::str("kbs")),
+            ("out".to_string(), Json::str(&out)),
+            ("bytes".to_string(), Json::int(buf.len() as i64)),
+            ("written".to_string(), Json::Bool(true)),
+            (
+                "note".to_string(),
+                Json::str("written: the score is kohane's own container (.kbs), with the note list in the synth's second space"),
+            ),
+        ];
+        if let Some(layout @ Json::Obj(_)) = params.get("layout") {
+            let view_out = companion_path(&out);
+            let view_buf = kbmedia::write_kbv(&view_doc(params, layout));
+            if let Err(e) = fs::write(&view_out, &view_buf) {
+                return fail(format!("cannot write {view_out}: {e}"));
+            }
+            fields.push(("companion".to_string(), Json::str(&view_out)));
+            fields.push(("companionBytes".to_string(), Json::int(view_buf.len() as i64)));
+            if let Some((_, Json::Str(note))) = fields.iter_mut().find(|(k, _)| k == "note") {
+                note.push_str("; a companion .kbv view layout was written beside it");
+            }
+        }
+        return Json::Obj(fields);
+    }
+
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return fail("kbs needs a .kbs path to read, or --out with notes to write one".to_string());
+    }
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return fail(format!("cannot read {path}: {e}")),
+    };
+    let score = match kbmedia::read_kbs(&bytes) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+
+    if matches!(params.get("arrangement"), Some(Json::Bool(true))) {
+        let rendered = match crate::kbs::render_kbs(&score) {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
+        let lanes: Vec<Json> = rendered
+            .lanes
+            .iter()
+            .map(|l| {
+                let instrument = match &l.instrument_name {
+                    Some(name) => Json::obj(vec![("name".to_string(), Json::str(name))]),
+                    None => Json::obj(vec![
+                        ("wave".to_string(), l.wave.clone().map(Json::str).unwrap_or(Json::Null)),
+                        ("adsr".to_string(), l.adsr.clone().unwrap_or(Json::Null)),
+                        ("gain".to_string(), Json::num(l.gain)),
+                        ("pan".to_string(), Json::num(l.pan)),
+                    ]),
+                };
+                Json::obj(vec![
+                    ("name".to_string(), Json::str(&l.name)),
+                    ("notes".to_string(), Json::int(l.notes as i64)),
+                    ("frames".to_string(), Json::int(l.frames as i64)),
+                    (
+                        "peaks".to_string(),
+                        Json::obj(vec![
+                            ("min".to_string(), Json::num(l.peak_min)),
+                            ("max".to_string(), Json::num(l.peak_max)),
+                        ]),
+                    ),
+                    ("instrument".to_string(), instrument),
+                ])
+            })
+            .collect();
+        let seconds = crate::peaks::js_round((rendered.frames as f64 / rendered.sample_rate as f64) * 1000.0) / 1000.0;
+        let mut fields: Vec<(String, Json)> = vec![
+            ("ok".to_string(), Json::Bool(true)),
+            ("op".to_string(), Json::str("kbs")),
+            ("path".to_string(), Json::str(&path)),
+        ];
+        fields.extend(score_facts(&score));
+        fields.push((
+            "mix".to_string(),
+            Json::obj(vec![
+                ("frames".to_string(), Json::int(rendered.frames as i64)),
+                ("seconds".to_string(), Json::num(seconds)),
+                (
+                    "peaks".to_string(),
+                    Json::obj(vec![
+                        ("min".to_string(), Json::num(rendered.peak_min)),
+                        ("max".to_string(), Json::num(rendered.peak_max)),
+                    ]),
+                ),
+                ("parts".to_string(), Json::arr(lanes)),
+            ]),
+        ));
+        fields.push((
+            "note".to_string(),
+            Json::str("rendered part by part: each lane played with the wave and envelope its instrument declares, then summed at its own gain and pan - the drums are not in a .kbs, because a score note is a pitch for an oscillator and the kit is sampled"),
+        ));
+        return Json::Obj(fields);
+    }
+
+    // The replay uses the score's own rate: a .kbs declares the rate its notes were written in, so
+    // reading it back at a fixed one would silently transpose everything.
+    let sample_rate = match score.get("sampleRate") {
+        Some(Json::Num(n)) if *n > 0.0 => *n as u32,
+        _ => 44100,
+    };
+    let played = match crate::kbs::replay_kbs(&score, sample_rate) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    let mut note = String::from(
+        "the score plays back through the synth: the sound is generated from the note list, not stored",
+    );
+    note.push_str(&match &played.part {
+        None => "; no note names a part, so the whole list plays".to_string(),
+        Some(p) => format!("; one part plays ({p}) rather than the arrangement, and replayed.part says which"),
+    });
+    let mut fields: Vec<(String, Json)> = vec![
+        ("ok".to_string(), Json::Bool(true)),
+        ("op".to_string(), Json::str("kbs")),
+        ("path".to_string(), Json::str(&path)),
+    ];
+    fields.extend(score_facts(&score));
+    fields.push((
+        "replayed".to_string(),
+        Json::obj(vec![
+            ("part".to_string(), played.part.clone().map(Json::str).unwrap_or(Json::Null)),
+            ("notes".to_string(), Json::int(played.selected_notes as i64)),
+            ("frames".to_string(), Json::int(played.rendered.frames as i64)),
+            (
+                "durationSec".to_string(),
+                Json::num(crate::peaks::js_round(played.rendered.last_end_sec * 1000.0) / 1000.0),
+            ),
+            (
+                "peaks".to_string(),
+                Json::obj(vec![
+                    ("min".to_string(), Json::num(played.rendered.peak_min)),
+                    ("max".to_string(), Json::num(played.rendered.peak_max)),
+                ]),
+            ),
+        ]),
+    ));
+    fields.push(("note".to_string(), Json::str(note)));
+
+    // The companion view beside the score, when one is there. A layout that will not read is
+    // reported inside the receipt rather than failing the whole read: the score itself was fine.
+    let view_path = companion_path(&path);
+    if fs::metadata(&view_path).is_ok() {
+        let view = fs::read(&view_path)
+            .map_err(|e| format!("cannot read {view_path}: {e}"))
+            .and_then(|b| kbmedia::read_kbv(&b));
+        let view_json = match view {
+            Ok(v) => {
+                let mut vf: Vec<(String, Json)> = vec![("path".to_string(), Json::str(&view_path))];
+                for key in ["title", "lanes"] {
+                    if let Some(x) = v.get(key) {
+                        vf.push((key.to_string(), x.clone()));
+                    }
+                }
+                let lines = match v.get("octaveLines") {
+                    Some(Json::Arr(a)) => a.len(),
+                    _ => 0,
+                };
+                vf.push(("octaveLines".to_string(), Json::int(lines as i64)));
+                if let Some(p) = v.get("palette") {
+                    vf.push(("palette".to_string(), p.clone()));
+                }
+                Json::Obj(vf)
+            }
+            Err(e) => Json::obj(vec![
+                ("path".to_string(), Json::str(&view_path)),
+                ("note".to_string(), Json::str(e)),
+            ]),
+        };
+        fields.push(("view".to_string(), view_json));
+    }
+    Json::Obj(fields)
+}
+
+/// The .kbv that sits beside a .kbs: the same name with the other extension. That is the rule the JS
+/// side has always used, and a caller's own file layout depends on it.
+fn companion_path(score_path: &str) -> String {
+    if score_path.to_ascii_lowercase().ends_with(".kbs") {
+        format!("{}.kbv", &score_path[..score_path.len() - 4])
+    } else {
+        format!("{score_path}.kbv")
+    }
+}
+
+/// The view document a `layout` parameter describes: the title the score was given, then the three
+/// fields write_kbv reads.
+fn view_doc(params: &Json, layout: &Json) -> Json {
+    let mut fields: Vec<(String, Json)> = Vec::new();
+    if let Some(Json::Str(t)) = params.get("title") {
+        fields.push(("title".to_string(), Json::str(t)));
+    }
+    for key in ["lanes", "octaveLines", "palette"] {
+        if let Some(v) = layout.get(key) {
+            fields.push((key.to_string(), v.clone()));
+        }
+    }
+    Json::Obj(fields)
+}
+
+/// The facts every answer about a score carries, in the order the JS side puts them: title, bpm,
+/// key, the part list, the note count, the sample rate and the score's own wave.
+fn score_facts(score: &Json) -> Vec<(String, Json)> {
+    let mut fields: Vec<(String, Json)> = Vec::new();
+    for key in ["title", "bpm", "key"] {
+        if let Some(v) = score.get(key) {
+            fields.push((key.to_string(), v.clone()));
+        }
+    }
+    if let Some(v) = score.get("parts") {
+        fields.push(("parts".to_string(), v.clone()));
+    }
+    let count = match score.get("notes") {
+        Some(Json::Arr(a)) => a.len(),
+        _ => 0,
+    };
+    fields.push(("notes".to_string(), Json::int(count as i64)));
+    for key in ["sampleRate", "wave"] {
+        if let Some(v) = score.get(key) {
+            fields.push((key.to_string(), v.clone()));
+        }
+    }
+    fields
+}
+
 // op=kbw: the wave envelope on its own. Writing one measures a source file, and the measurement is
 // `peaks::read_audio_peaks` - the same call op=peaks answers with. A second bucket loop here would be
 // a second definition of what a bucket is, and both the view layout and the mixer read that answer.
@@ -1634,9 +1895,12 @@ mod tests {
 
     #[test]
     fn unwired_ops_answer_handled_false() {
-        // kbs is absorbed but not wired - kbw was this sample until it moved, which is exactly the
-        // kind of judge a migration has to update rather than leave asserting the old world.
-        let r = dispatch("library_audio", "kbs", &parse("{}"));
+        // This sample used to be a library_audio op - peaks, then kbw, then kbs - and each one moved
+        // on, which is this judge being updated rather than left asserting the old world. There is
+        // no library_audio op left to sample: every name in its rust_ops is dispatched now. So the
+        // sample is a tool the Rust core has not absorbed at all, which is the case this branch of
+        // the dispatch still exists for.
+        let r = dispatch("library_vcs", "status", &parse("{}"));
         assert_eq!(r.get("handled").unwrap().render(), "false");
         assert_eq!(r.get("engine").unwrap().render(), "\"js\"");
     }
