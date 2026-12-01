@@ -37,6 +37,27 @@ jobs:
         working-directory: rust/decoders
         run: cargo build --release
 
+      # The workstation is a WinUI project, and until this step existed nothing on CI compiled it.
+      # The entry point matters more than the project does: `dotnet build` does not carry Visual
+      # Studio's WindowsAppSDK targets, so it dies in MarkupCompilePass1 with zero-byte .g.cs files
+      # and looks like a broken project rather than a wrong build tool. Visual Studio's own MSBuild
+      # is the one that completes, so the step asks vswhere for an instance that carries the
+      # WindowsAppSDK C# component group - and fails by name when no such instance exists, because
+      # "skipped" would be a green line that proves nothing about the C#.
+      - name: build the C# workstation
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw "vswhere is missing: this runner has no Visual Studio" }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.ComponentGroup.WindowsAppSDK.Cs -property installationPath
+          if (-not $vs) {
+            throw "no Visual Studio here carries Microsoft.VisualStudio.ComponentGroup.WindowsAppSDK.Cs, which the WinUI XAML pass needs"
+          }
+          $msbuild = Join-Path $vs 'MSBuild\Current\Bin\MSBuild.exe'
+          Write-Host "building with $msbuild"
+          & $msbuild 'workstation/src/KohaneStation/KohaneStation.csproj' /t:Build /restore /v:m /nologo /p:Configuration=Debug
+          if ($LASTEXITCODE -ne 0) { throw "the workstation did not build (exit $LASTEXITCODE)" }
+
       - name: invariants (unicode / consistency / portability / isolation / contract)
         working-directory: kohane-index-desuno
         env:
