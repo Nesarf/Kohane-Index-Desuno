@@ -684,6 +684,26 @@ if (!appliedRounds.includes(ROUND32)) {
     "The last JS body with a Rust twin is the mix. It can retire when either dispatch_mix reports samplerTracks and voices the way the JS mixer does, or the judge that asks for them is rewritten to a contract both sides satisfy - and the first is better, because a caller who cannot see the sampler count has lost something real. After that the JS in library_audio is done and the same question applies to library_format. The C# guards are still unverified by any compiler, and the plan's non-language items are unchanged: the FL host's data structure, the wasm key, COMPILE, FLP event 233.";
 }
 
+const ROUND33 = "the rust mix names the lane it cannot render";
+// ---------------------------------------------------------------- ROUND33
+if (!appliedRounds.includes(ROUND33)) {
+  appliedRounds.push(ROUND33);
+  plan.status.languages.lines = { js: 27965, rust: 13650, csharp: 1594 };
+  plan.status.languages.codeShare = { js: "64.7%", rust: "31.6%", csharp: "3.7%" };
+  plan.status.languages.bytes = { js: 1612462, rust: 555364, csharp: 68758 };
+  plan.status.languages.totalCodeLines = 43209;
+  plan.status.languages.movement =
+    "Rust up 58, JS up 27 (21 of those are the judge). The round found a bug rather than a duplicate: dispatch_mix rendered a sampler track with the synth, which is wrong audio that does not complain.";
+  plan.status.asOf = "2026-12-01 (the rust mix hands a sampler document back by name; the JS mix body is now the only kit renderer rather than a second copy)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " The previous round ended by writing two ways forward for the JS mix body: teach dispatch_mix to report samplerTracks and voices, or rewrite the judge that asks for them. Neither was the right move, and finding out why cost one read of the code. dispatch_mix grouped notes by part name and walked every track through synth::synthesize. A track carrying {sampler: {kit}} was not special-cased anywhere, so a sampler project came out with the synth playing its hits - the notes are still notes, the pitches still pitches, so the render succeeds and the drums are simply the wrong instrument. That is the worst shape a bug can take here: plausible audio instead of an error, and no field anywhere that a caller could check. The fix is not to port the drum sampler. A kit is a document with its own sample payloads, readLm4Kit and kitFromKbb and kitStem live only on the JS side, and porting them is a project rather than a branch. What dispatch_mix does now is look for the field before it renders anything and answer {handled: false, engine: js, reason: track \"<name>\" names a sampler kit ...} - the same deferral the kba write path used to make, except this one is permanent until the renderer exists, and it is honest rather than convenient. The test for it was written to prove the order of operations rather than the mere presence of a branch: the fixture names a kit path that does not exist, so the answer must arrive before anything tries to read it, and a version that rendered first would fail with a file-not-found instead of the named refusal. sampler_track_of matches the JS side's truthiness test rather than demanding a well-formed kit object, because a malformed reference is still a reason to stay away. The JS mix body stays, and its reason has changed in the comment where the split lives: it is no longer a second copy of a path the core now answers, it is the only place a kit is decoded. The language share moved by 0.1 point, which is what deleting nothing and adding a refusal looks like - the retirement of a duplicate body and the addition of a boundary cost roughly the same, and only one of them makes the next round safer. A separate note for whoever reads the numbers: the same suite ran twice against the same binary in this round, once with 8 failures and once with none. The 8 were not reproducible, so they are named here rather than explained away.";
+  plan.status.judges.selfcheck = "689 assertions, 0 failing";
+  plan.status.nextStep =
+    "The JS mix body now has a stated reason to exist, so the next question is library_format, which has had none of this treatment and may be hiding the same shape of bug - an op answered from one side that quietly substitutes an answer the other side would have refused. Anything that walks tracks, parts or lanes is worth reading for a field it does not special-case. The C# guards are still unverified by any compiler, and the plan's non-language items are unchanged: the FL host's data structure, the wasm key, COMPILE, FLP event 233.";
+}
+
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

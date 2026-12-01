@@ -412,6 +412,12 @@ export const library_audio =   {
           // split happens before the pool because the two renderers take different inputs, and a
           // sampler track decodes its kit once per render - handing it to a worker would decode the
           // same kit again on every item.
+          //
+          // This is also the one branch of mix the rust core answers with handled:false: it has the
+          // synth, the routing and the effect chains, but no kit renderer, so a document carrying a
+          // sampler track comes back here by name rather than being rendered with the wrong
+          // instrument. That is why this body still exists - not as a second copy of the synth path,
+          // which the core now answers, but as the only place a kit is decoded.
           const synthItems = [];
           const synthIndex = [];
           const samplerGroups = [];

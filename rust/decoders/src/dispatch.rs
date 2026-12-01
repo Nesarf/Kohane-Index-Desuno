@@ -1183,6 +1183,25 @@ fn dispatch_kpb_verify(params: &Json) -> Json {
     ])
 }
 
+/// The name of the first track that hands its notes to a sampler kit, if any. A kit is a document
+/// of its own and the drum sampler is the only thing that knows how to read it, so this rule sits
+/// here rather than in mix.rs: it is a statement about what this dispatch can answer, not part of
+/// the mix arithmetic.
+fn sampler_track_of(tracks: &[&Json]) -> Option<String> {
+    let named = tracks.iter().find(|t| match t.get("sampler") {
+        // The JS side asks `if (g.track.sampler)`, which is a truthiness test. Matching that means
+        // treating a field this dispatch cannot read as a sampler too: a malformed kit reference is
+        // still a reason to stay away, and answering "no sampler here" over one would be the same
+        // silent substitution the check exists to prevent.
+        None | Some(Json::Null) | Some(Json::Bool(false)) => false,
+        Some(_) => true,
+    })?;
+    Some(match named.get("name") {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    })
+}
+
 fn dispatch_mix(params: &Json) -> Json {
     let fail = |note: &str| Json::obj(vec![("ok", Json::Bool(false)), ("op", Json::str("mix")), ("note", Json::str(note))]);
     let score_path = str_arg(params, "score");
@@ -1218,6 +1237,24 @@ fn dispatch_mix(params: &Json) -> Json {
     }
     if let Err(e) = mix::assert_renderable(&mix_doc) {
         return fail(&e);
+    }
+    // A track that names a sampler carries a kit the drum sampler decodes; the synth path below
+    // would read its notes as oscillator events and render a different instrument without saying
+    // so - plausible audio rather than an error, which is the worse failure. The JS mixer answers
+    // this one from kitStem, so until that renderer exists here the whole document goes back by
+    // name. Returning handled:false is a division of labour the caller can see, and it keeps a
+    // sampler project from quietly losing its drums.
+    if let Some(name) = sampler_track_of(&tracks) {
+        return Json::obj(vec![
+            ("handled", Json::Bool(false)),
+            ("engine", Json::str("js")),
+            (
+                "reason",
+                Json::str(&format!(
+                    "track \"{name}\" names a sampler kit; the drum sampler renderer is not in the rust core yet, so the mix stays on the JS side"
+                )),
+            ),
+        ]);
     }
     let started = Instant::now();
     let mut groups: Vec<Vec<&Json>> = vec![Vec::new(); tracks.len()];
@@ -1454,5 +1491,26 @@ mod tests {
         let r = dispatch("library_audio", "kbb", &parse("{}"));
         assert_eq!(r.get("ok").unwrap().render(), "false");
         assert_eq!(r.get("note").unwrap().render(), "\"kbb needs a .kbb path to read, or --out with --source to convert a SoundFont\"");
+    }
+
+    #[test]
+    fn a_sampler_track_is_named_rather_than_rendered_as_a_synth() {
+        // The dispatch used to walk every track through the synth, which meant a sampler project
+        // came out with the wrong instrument and said nothing about it. What it does now is name
+        // the track and step aside, so the caller can route the document to the mixer that owns
+        // kitStem. This is a division of labour the caller can see, not a silent substitution.
+        let doc = parse(r#"{"tracks":[{"name":"lead"},{"name":"drums","sampler":{"kit":"kit.json"}}]}"#);
+        let tracks: Vec<&Json> = match doc.get("tracks") {
+            Some(Json::Arr(items)) => items.iter().collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(sampler_track_of(&tracks).as_deref(), Some("drums"));
+
+        let synth = parse(r#"{"tracks":[{"name":"lead"}]}"#);
+        let only: Vec<&Json> = match synth.get("tracks") {
+            Some(Json::Arr(items)) => items.iter().collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(sampler_track_of(&only), None, "a synth-only mix stays on this side");
     }
 }

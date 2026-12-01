@@ -5202,6 +5202,27 @@ section("rust cross-check");
           ok("the rust op dispatch answers mix end to end in the JS tool's own shape (scheduling fields stated)",
             run.status === 0 && r && JSON.stringify(deterministic(r)) === JSON.stringify(deterministic(js)),
             JSON.stringify({ js: deterministic(js), rust: r && deterministic(r), status: run.status }));
+          // A sampler track is the one branch of mix the rust core does not answer. What makes that
+          // safe is that it says so instead of rendering the kit's notes as oscillators, which would
+          // be plausible audio rather than an error. The kit path below is deliberately one that
+          // does not exist: the answer has to arrive before anything tries to read it, and that is
+          // what "before the render" has to mean for the fallback to be worth anything.
+          const samplerDoc = {
+            title: "dispatch mix with a sampler", sampleRate: 8000,
+            tracks: [{ name: "drums", gain: 1.0, pan: 0.0, route: "master", effects: [], sampler: { kit: "no-such-kit.lm4" } }],
+            buses: [],
+            master: { gain: 1.0, effects: [] },
+          };
+          const samplerFile = path.join(TMP, "rust-x-mix-sampler.kbm");
+          fs.writeFileSync(samplerFile, kbmWrite.writeKbm(samplerDoc));
+          const samplerRun = spawnSync(rustBin, ["op", "library_audio", "mix", opArgs({ score: scoreFile, mix: samplerFile })], { encoding: "utf8", windowsHide: true });
+          let samplerAnswer = null;
+          try { samplerAnswer = samplerRun.status === 0 ? JSON.parse(samplerRun.stdout) : null; } catch { samplerAnswer = null; }
+          ok("a mix that names a sampler kit is handed back by name rather than rendered with the synth",
+            samplerRun.status === 0 && samplerAnswer && samplerAnswer.handled === false &&
+              samplerAnswer.engine === "js" && /drums/.test(String(samplerAnswer.reason || "")) &&
+              /sampler kit/.test(String(samplerAnswer.reason || "")),
+            JSON.stringify({ status: samplerRun.status, answer: samplerAnswer }));
         }
         {
           // op=peaks moved here, and this is what says the move was faithful: the same file, the same
