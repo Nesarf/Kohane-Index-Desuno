@@ -1354,6 +1354,50 @@ if (!appliedRounds.includes(ROUND55)) {
   plan.status.judges.selfcheck = "703 assertions, 0 failing";
 }
 
+const ROUND57 = "the drum render has a Rust implementation, and the two agree sample for sample";
+// ---------------------------------------------------------------- ROUND57
+if (!appliedRounds.includes(ROUND57)) {
+  appliedRounds.push(ROUND57);
+  // Why this was the next step: music-embed's note says the piece is written by a build script rather
+  // than through KID's own surface, and tools/tranche-build.mjs imports four JS decoder modules.
+  // Three of them have Rust counterparts (synth.mjs -> kbs::render_kbs, mix.mjs -> mix::render_mix,
+  // lm4.mjs -> parsers/lm4.rs) and the fourth - the drum sampler - had none. So "the piece does not go
+  // through the core" had a physical half, and this round is that half.
+  //
+  // src/lm4render.rs is a port of the 268-line JS module, and the constraint that shaped it is that
+  // the two would be compared sample for sample. That decides things which would otherwise be free
+  // choices: the accumulator is Vec<f32> and every add reads it back as f64 and writes the rounded
+  // result, which is what `l[i] += x` does on a JS Float32Array. `l[i] += (s * pan) as f32` would
+  // round the product first and drift on the first sample where the two roundings disagree.
+  //
+  // The entry point is a CLI subcommand rather than an op: kohane-decoder lm4-render <kit> <notes>
+  // <prefix> [rate] writes two raw little-endian f32 files and puts the receipt on stdout. Raw floats
+  // because the command exists so another language reads the samples back - a JSON array of numbers
+  // would add an encoding step that could disagree on its own.
+  //
+  // Three judges, with the fixture built inside the test (two pads, two 16-bit one-shots of different
+  // lengths, a mute group, and four notes that make them overlap):
+  //   - both sides agree about what was rendered: 573 frames and 4 voices on the runner, no missing
+  //     sample;
+  //   - the samples are identical, not merely close: the worst difference across both channels is
+  //     exactly zero;
+  //   - a note above every mapped pad lands on the nearest one below, and the receipt says how many
+  //     voices played.
+  //
+  // The second number is the round. Equivalent arithmetic would have been enough to call this a port;
+  // it would not have been enough to replace the JS stem the trance mix renders. What that changes for
+  // music-embed is that its gap has one fewer reason - all four modules the build imports now have a
+  // Rust counterpart held to the same bytes by a judge. What it does not change is that the build
+  // still imports the JS ones.
+  plan.status.asOf = `2026-12-04 (the drum sampler exists in Rust and renders the same samples as the JS one; the trance build still imports the JS modules)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the half of music-embed's gap that had a physical cause. Its note says the piece is written by a build script rather than through KID's own surface, and tools/tranche-build.mjs imports four JS decoders: synth, mix, lm4 and lm4render. The first three already had Rust counterparts and the drum sampler did not, so "the piece does not go through the core" was partly true for structural reasons rather than for reasons of will. src/lm4render.rs now ports it, and the constraint that shaped the port is the one that makes it worth having: the two implementations are compared sample for sample, so the accumulator is Vec<f32> and every add reads it back as f64 and writes the rounded result - exactly what a JS Float32Array does - because writing l[i] += (s * pan) as f32 would round the product first and drift. The entry point is a CLI subcommand rather than an op, writing two raw f32 files and a receipt, precisely so no encoding step sits between the two implementations. Three judges hold it against a fixture built inside the test: both sides agree on 573 frames and 4 voices with nothing missing, the samples are identical with a worst difference of exactly zero, and a note above every mapped pad lands on the nearest one below. Equivalent arithmetic would have been enough to call it a port and would not have been enough to replace the JS stem the trance mix renders. What has not changed is that the build still imports the JS modules.`;
+  plan.status.nextStep =
+    `music-embed is now a change of call sites rather than a missing capability: every module tools/tranche-build.mjs imports has a Rust counterpart that a judge holds to the same bytes, so the step that closes that goal is making the build go through the core instead of through the JS originals and comparing the bundle it produces against the one the current script makes. The FL host's open item is breadth on axes it already has - more oscillators driven, effects read at steady state - rather than a new structure. lm4-host has no judge a suite can run: its open item is a plugin window's texture, which makes it a decision and not a step.`;
+  plan.status.judges.selfcheck = "706 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
