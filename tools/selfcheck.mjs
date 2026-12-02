@@ -30,9 +30,11 @@ const TMP = process.env.KOHANE_HARNESS_TMP
 // does not hoist and the second block cannot see the first block's locals, which is how this helper
 // came to be written twice before it was written once. The binary path comes from ROOT so it works
 // in a CI checkout, with KOHANE_RUST_BIN still able to override it.
+const RUST_BIN = process.env.KOHANE_RUST_BIN ||
+  path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
+
 function rustOp(tool, op, params) {
-  const bin = process.env.KOHANE_RUST_BIN ||
-    path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
+  const bin = RUST_BIN;
   const argsFile = path.join(TMP, `rust-op-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
   fs.writeFileSync(argsFile, JSON.stringify(params));
   const run = spawnSync(bin, ["op", tool, op, argsFile], { encoding: "utf8", windowsHide: true });
@@ -4471,7 +4473,7 @@ section("daw project");
 // ---------------------------------------------------------------- rust cross-check
 section("rust cross-check");
 {
-  const rustBin = "D:/kohane-index-desuno/rust/decoders/target/release/kohane-decoder.exe";
+  const rustBin = RUST_BIN;
   if (fs.existsSync(rustBin)) {
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
     // the same PCM recipe the rust fixture uses: both sides encode these exact bytes
