@@ -6593,6 +6593,52 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
       playlistBefore && playlistAfter && playlistBefore.equals(playlistAfter),
       `differing bytes=${differences} first=${firstDiff} playlist ${playlistBefore && playlistBefore.length}B equal=${playlistBefore && playlistAfter && playlistBefore.equals(playlistAfter)}`);
 
+    // ---- playlist-write. The arrangement's own field, rewritten from the outside: the writer does
+    // not decode event 233, it owns the u32 at offset 0 of a record and copies the rest. The two
+    // properties are the same two notes-write is held to, and for the same reason.
+    const playlistPayload = payload233(FL_FLP);
+    const recordCount = playlistPayload.length / 32;
+    const positions = [];
+    for (let i = 0; i < recordCount; i++) positions.push(playlistPayload.readUInt32LE(i * 32));
+
+    // A no-op has to be a no-op. Writing every record's own position back must leave the file
+    // byte-identical - a field nobody decoded is exactly the field that must not be invented.
+    const samePlaylistOut = path.join(TMP, "flp-playlist-same.flp");
+    const samePlaylist = await flpTool.execute({
+      op: "playlist-write", path: FL_FLP, out: samePlaylistOut,
+      entries: positions.map((position, index) => ({ index, position })),
+    });
+    ok("writing every playlist position back reproduces the project byte for byte",
+      samePlaylist.ok === true && samePlaylist.differingBytes === 0 &&
+        before.equals(fs.readFileSync(samePlaylistOut)),
+      `ok=${samePlaylist.ok} differing=${samePlaylist.differingBytes} records=${samePlaylist.records} ` +
+      `equal=${before.equals(fs.readFileSync(samePlaylistOut))}`);
+
+    // One position moved. The count of differing bytes is the u32's own - one to four depending on
+    // which bytes of it changed - so the claim is "at most four, and every other record identical",
+    // which is what a writer that owns one field can actually promise.
+    const movedTo = positions[0] + 1;
+    const movedOut = path.join(TMP, "flp-playlist-moved.flp");
+    const moved = await flpTool.execute({
+      op: "playlist-write", path: FL_FLP, out: movedOut, entries: [{ index: 0, position: movedTo }],
+    });
+    const movedPayload = payload233(movedOut);
+    const tailUnchanged = Boolean(movedPayload) && movedPayload.subarray(32).equals(playlistPayload.subarray(32));
+    ok("moving one playlist position changes at most four bytes and leaves the other records identical",
+      moved.ok === true && moved.differingBytes > 0 && moved.differingBytes <= 4 && Boolean(movedPayload) &&
+        movedPayload.readUInt32LE(0) === movedTo && tailUnchanged,
+      `differing=${moved.differingBytes} first=${moved.firstDiff} now=${movedPayload && movedPayload.readUInt32LE(0)} tailEqual=${tailUnchanged}`);
+
+    // A record number that is not there is refused by name and with the count, the way notes-write
+    // refuses a pattern that is not there.
+    const past = await flpTool.execute({
+      op: "playlist-write", path: FL_FLP, out: path.join(TMP, "flp-playlist-bad.flp"),
+      entries: [{ index: recordCount, position: 0 }],
+    });
+    ok("a playlist record that is not there is refused with the count this project has",
+      past.ok === false && String(past.note).includes(`no playlist record ${recordCount}`),
+      String(past.note));
+
     const readBack = await flpTool.execute({ op: "notes", path: editOut, pattern: 0, limit: 1 });
     ok("the edited pitch is what the project now reports",
       readBack.ok === true && readBack.patterns[0].notes[0].note === edited[0].note,

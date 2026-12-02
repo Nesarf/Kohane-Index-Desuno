@@ -1320,6 +1320,40 @@ if (!appliedRounds.includes(ROUND54)) {
     `The shortest open goal is music-embed, and its gap is stated in its own note: the piece is written by a build script rather than through KID's own composer surface, so the bundle proves the container and not the tool. The step that would close it is a composition path that goes through KID and produces a bundle whose .kba, .kbs and .kbb agree the way the current one's do. The FL host's open item is breadth on axes the goal already has - more oscillators driven, effects read at a steady state rather than one block per setting - rather than a new structure. lm4-host has no judge a suite can run: its open item is a plugin window's texture, and its note already says verifiedBy stays empty because no suite can see a window, which makes it a decision and not a step. FLP event 233 is no longer listed as work at all; it waits on someone who can state a project's playlist contents.`;
 }
 
+const ROUND55 = "the playlist writer exists, and what it can prove is narrower than what it can produce";
+// ---------------------------------------------------------------- ROUND55
+if (!appliedRounds.includes(ROUND55)) {
+  appliedRounds.push(ROUND55);
+  // Two rounds ago event 233 left the work queue: a guessed playlist cannot be validated here, and
+  // the note saying so was written before the sentence that contradicted it. What that left open was
+  // smaller and is now done - a writer that owns the one field which was actually measured.
+  //
+  // writeFlpPlaylist takes [{index, position}], finds the single 233 every project carries, uses the
+  // records already in place as its template, and overwrites the u32 at offset 0 of the records
+  // named. The payload length never changes, so every event after 233 keeps its byte offset. It is
+  // the shape writeFlpNotes has: read and write one field while carrying the rest verbatim.
+  //
+  // Three judges, and each asks the writer what it did instead of trusting the intent:
+  //   - writing every record's own position back leaves the file byte for byte identical (differing
+  //     bytes 0 across 119 records on this machine's project);
+  //   - moving one position changes at most four bytes and leaves the other records identical. "At
+  //     most" is the accurate form: a u32 whose new value shares its high bytes changes fewer than
+  //     four, and on the measured project it changed one;
+  //   - a record number that is not there is refused with the count, the way notes-write refuses a
+  //     pattern that is not there.
+  //
+  // What this does not do is claim the field means time. That stays unmeasured, and the honest reach
+  // of the round is a project whose arrangement is stated from the outside - which is the shape a
+  // sample would need, and not the same thing as having validated one.
+  plan.status.asOf = `2026-12-03 (op=playlist-write rewrites the one measured playlist field and carries the rest; what it means is still unmeasured)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the part of the 233 question that was actually answerable. writeFlpPlaylist rewrites the u32 at offset 0 of named playlist records and copies every other byte, using the records already in place as its template - the same shape writeFlpNotes has, and for the same reason: a field nobody decoded is the field that must not be invented. The payload length never changes, so every event after 233 keeps its byte offset, and op=playlist-write exposes it with the entries checked at the tool so a refusal names the field the caller got wrong. Three judges hold it, and the first is the strongest: writing every record's own position back leaves the file byte for byte identical - zero differing bytes across 119 records on this machine's project, which is the property that says the writer invented nothing. The second moves one position and requires at most four differing bytes with the other 118 records identical; the bound is "at most" because a u32 sharing its high bytes changes fewer, and here it changed one. The third refuses a record number that is not there and reports the count. What the round does not do is claim the field means time: that is unmeasured, and a project whose arrangement is stated from the outside is the shape a sample would need rather than a validated sample.`;
+  plan.status.nextStep =
+    `The shortest open goal is still music-embed, and its gap is unchanged: the piece is written by a build script rather than through KID's own composer surface, so the bundle proves the container and not the tool. The FLP side has one thing it did not have - a writer that produces a project whose playlist positions are stated from the outside - and one thing it still cannot have here, which is any statement about whether that field means time. lm4-host has no judge a suite can run: its open item is a plugin window's texture. The FL host's open item is breadth on axes the goal already has.`;
+  plan.status.judges.selfcheck = "703 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

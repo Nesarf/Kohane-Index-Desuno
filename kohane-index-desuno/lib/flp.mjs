@@ -213,6 +213,15 @@ function textOf(payload) {
  */
 export const NOTE_BYTES = 24;
 
+/**
+ * The playlist body is a run of fixed-size records. 32 is the only width measured: every event 233
+ * seen so far has a payload whose length divides by it, and the field at offset 0 counts upward
+ * across the records in stored order (research/fl-studio/notes/flp-event-map.md 4.2). What the width
+ * does not tell us is what the field means - that is the open question, and this constant only says
+ * where a record begins.
+ */
+export const PLAYLIST_RECORD_BYTES = 32;
+
 /** The measured bounds of the per-note fields. Every value in a real project falls inside these. */
 export const NOTE_LIMITS = {
   note: [0, 131],
@@ -718,6 +727,86 @@ export function writeFlpNotes(file, outFile, order, notes, options = {}) {
     // True when the file this wrote parses and re-serializes to the same bytes: the writer framed the
     // stream the way the original did, which is what makes everything after the replaced record safe.
     selfIdentical,
+  };
+}
+
+/**
+ * Rewrite the field at offset 0 of one or more playlist records, carrying every other byte through.
+ *
+ * Event 233 is not decoded. Its record boundary (32 bytes) and the u32 at offset 0 are measured, and
+ * seven other readings of the body have been excluded with the measurement that excluded each. So
+ * this writer does not claim to understand the playlist; it claims something narrower and checkable:
+ * it takes the records the project already has as its template, overwrites the u32 at offset 0 of
+ * the records named, and copies the rest. The payload length never changes, so every event after 233
+ * keeps its byte offset and the project's framing is untouched.
+ *
+ * What this produces is a project whose arrangement is stated from the outside rather than read out
+ * of the file - the shape a sample would need before anyone could compare it against FL. It does not
+ * make that comparison, and nothing here pretends the field's meaning has been settled: a sample this
+ * machine writes is a guess until something with an oracle reads it.
+ *
+ * `edits` is `[{ index, position }]`: `index` is the record number inside the 233 payload and
+ * `position` is what to write at its offset 0. The return value reports how many bytes of the file
+ * actually changed, because "everything else is carried through" is a claim a writer should be made
+ * to prove rather than assert.
+ */
+export function writeFlpPlaylist(file, outFile, edits) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  const target = events.find((e) => e.id === 233);
+  if (!target) throw new Error("no playlist: this project carries no event 233");
+  if (target.size === 0 || target.size % PLAYLIST_RECORD_BYTES !== 0) {
+    throw new Error(`the playlist body is ${target.size} bytes, which is not a multiple of ${PLAYLIST_RECORD_BYTES}`);
+  }
+  const count = target.size / PLAYLIST_RECORD_BYTES;
+  const payload = Buffer.from(target.payload);
+  const touched = [];
+  for (const edit of edits) {
+    if (!Number.isInteger(edit.index) || edit.index < 0 || edit.index >= count) {
+      throw new Error(`no playlist record ${edit.index}: this project has ${count} (0..${count - 1})`);
+    }
+    if (!Number.isInteger(edit.position) || edit.position < 0) {
+      throw new Error(`position must be a non-negative integer, got ${edit.position}`);
+    }
+    const at = edit.index * PLAYLIST_RECORD_BYTES;
+    const was = payload.readUInt32LE(at);
+    payload.writeUInt32LE(edit.position >>> 0, at);
+    touched.push({ index: edit.index, was, now: edit.position });
+  }
+  const replaced = events.map((e) => (e === target ? { id: e.id, size: payload.length, payload } : e));
+  const written = writeFlpContainer(outFile, c, replaced, { channelCount: c.channelCount });
+
+  // Count the bytes that differ, rather than trusting that only the intended ones moved. The source
+  // buffer is the in-memory one this function started from, so an in-place write is still comparable.
+  const after = fs.readFileSync(outFile);
+  const before = c.buf;
+  let differingBytes = 0;
+  let firstDiff = -1;
+  if (after.length !== before.length) {
+    differingBytes = Math.max(after.length, before.length);
+    firstDiff = Math.min(after.length, before.length);
+  } else {
+    for (let i = 0; i < before.length; i++) {
+      if (before[i] !== after[i]) {
+        differingBytes += 1;
+        if (firstDiff < 0) firstDiff = i;
+      }
+    }
+  }
+  const rereadContainer = readFlpContainer(outFile);
+  const rereadEvents = parseFlpEvents(rereadContainer.data);
+  return {
+    ok: true,
+    path: file,
+    out: outFile,
+    records: count,
+    touched,
+    bytes: written.bytes,
+    differingBytes,
+    firstDiff,
+    // True when the file this wrote parses and re-serializes to the same bytes: the framing is what
+    // makes every event after the playlist still land where it did.
+    selfIdentical: serializeFlpEvents(rereadEvents).equals(rereadContainer.data),
   };
 }
 
