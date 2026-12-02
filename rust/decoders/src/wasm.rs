@@ -424,3 +424,38 @@ pub extern "C" fn kid_export(
         Err(_) => KID_EXPORT_FAILED,
     }
 }
+
+/// Seal a payload into a .kpb bundle with a key the caller supplies, writing the file itself.
+///
+/// This is the export that makes the module need a randomness source. A GCM iv may not repeat, so
+/// seal_file asks rng for one, and on wasm32 rng is the host's `kid_random_fill` - which means a
+/// host that does not implement it cannot instantiate this module at all. That is deliberate: a
+/// module that sealed with a clock-derived iv would produce files that look sealed and are not, and
+/// the failure would be silent. Better that the import is missing and the page says so.
+#[no_mangle]
+pub extern "C" fn kid_seal_kpb(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    key_ptr: *const u8,
+    hint_ptr: *const u8,
+    hint_len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    let payload = match input(payload_ptr, payload_len).and_then(|raw| std::str::from_utf8(raw).ok()) {
+        Some(text) => text,
+        None => return KID_EXPORT_FAILED,
+    };
+    let key = match key_of(key_ptr, 32) {
+        Some(key) => key,
+        None => return KID_EXPORT_FAILED,
+    };
+    let hint = match input(hint_ptr, hint_len).and_then(|raw| std::str::from_utf8(raw).ok()) {
+        Some(text) => text,
+        None => return KID_EXPORT_FAILED,
+    };
+    match crate::kpb::seal_file(&key, payload, hint) {
+        Ok(sealed) => write_bytes(&sealed, out, cap),
+        Err(_) => KID_EXPORT_FAILED,
+    }
+}

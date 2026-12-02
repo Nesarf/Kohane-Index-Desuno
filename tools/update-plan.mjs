@@ -1232,6 +1232,62 @@ if (!appliedRounds.includes(ROUND52)) {
   plan.status.judges.selfcheck = "696 assertions, 0 failing";
 }
 
+const ROUND53 = "the module runs where the host must supply randomness, and that closes the wasm goal";
+// ---------------------------------------------------------------- ROUND53
+if (!appliedRounds.includes(ROUND53)) {
+  appliedRounds.push(ROUND53);
+  // The last thing the wasm goal was open for was not a function: nothing had run the module in a
+  // runtime that had to supply kid_random_fill, because every judge instantiated it under node with
+  // an empty import object. Adding kid_seal_kpb made that unavoidable - seal_file asks rng for an iv,
+  // and on wasm32 rng is the host's function - and a real defect fell out on the first build.
+  //
+  // The defect: rng.rs declared `extern "C" { fn kid_random_fill(..) }` with no import module. On
+  // wasm32-unknown-unknown rust-lld resolves C symbols at link time, so without
+  // `#[link(wasm_import_module = "env")]` the reference is an undefined symbol rather than an import,
+  // and the link fails. The comment above it had said "a C-ABI function the host supplies" since the
+  // file was written and nothing had ever reached it: no export called rng, so the linker dropped the
+  // whole path and the declaration never had to be right. That is the goal's own subject turned into
+  // an instance - a path nobody exercises is a path nobody has compiled.
+  //
+  // kid_seal_kpb is the export that makes a page able to seal: payload text, a 32-byte key and a hint
+  // in, a .kpb file out. The surface is fourteen functions - ten decoders, a key derivation, a bundle
+  // opener, a sealer and an exporter - and the module is 251,563 bytes.
+  //
+  // Four judges, and one of them had to be corrected on its first run, which is the part worth
+  // keeping: the module declares the import; it cannot be instantiated when the host supplies
+  // nothing, and that judge first asserted the error text mentioned kid_random_fill. V8 says
+  // `Import #0 "env": module is not an object or function`, which names neither the function nor
+  // anything else worth matching on, so the judge was pinning a runtime's wording rather than the
+  // contract. The contract is that instantiation fails over an import. Then: what the module seals,
+  // node opens - the direction the previous round's bundle judge left untested, since that one had
+  // node seal and the module open - and two seals of the same payload do not share an iv, which is
+  // the entire reason the host has to supply entropy and is checkable without opening anything.
+  //
+  // So the goal is done, and the honest statement of what exists is a list of capabilities rather
+  // than a plan: a browser-shaped caller can read every format the crate has, derive this
+  // installation's key from its own .library.key, open a bundle with it, export audio as WAV or
+  // FLAC, and seal a bundle of its own - and the module refuses to start on a host that cannot give
+  // it a randomness source. Growing the surface further, with more decoders or a smaller module, is
+  // the export surface getting bigger, which is a different goal and should be written as one.
+  plan.status.asOf = `2026-12-03 (the wasm module runs where the host must supply randomness; 14 exports, 251,563 bytes, and that goal is done)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the thing the wasm goal was still open for, which was a runtime rather than a function. Adding kid_seal_kpb made it unavoidable - seal_file asks rng for an iv and on wasm32 rng is the host's - and the first build failed with "undefined symbol: kid_random_fill". rng.rs had declared that extern without #[link(wasm_import_module = "env")] since the file was written; on wasm32 rust-lld resolves C symbols at link time, so without the attribute the reference is an undefined symbol instead of an import. Nothing had ever reached rng from an export, so the linker dropped the path and the declaration never had to be right. That is this goal's own subject as an instance. The surface is fourteen functions at 251,563 bytes: ten decoders, a key derivation, a bundle opener, a sealer and an exporter. Four judges hold the sealing path, and one of them was wrong on its first run in a way worth recording: it asserted the instantiation error text mentioned kid_random_fill, and V8 says only that a module is not an object or a function - the judge was pinning the runtime's wording instead of the contract, which is that instantiation fails over an import. The other three say what a caller needs: the module declares the import, what it seals node can open (the direction the previous round left untested, since that one had node seal), and two seals of the same payload do not share an iv. So the goal is done, and what exists is a capability rather than a plan - read every format the crate has, derive the key from a .library.key, open a bundle, export audio, seal a bundle - and refuse to start on a host that cannot supply entropy.`;
+  const wasmGoal = plan.goals.find((g) => g.id === "wasm");
+  if (wasmGoal) {
+    wasmGoal.status = "done";
+    wasmGoal.notes = wasmGoal.notes.replace(
+      `What keeps this goal open is one thing: the module has never run in a runtime that has to supply kid_random_fill, because every judge instantiates it under node, which is a wasm runtime but a host with a filesystem underneath. Sealing from a page is the first thing that would need it.`,
+      `That was the last thing keeping this goal open, and it closed: kid_seal_kpb made the module reach rng, which forced rng's wasm declaration to be right - it had been missing #[link(wasm_import_module = "env")] since the file was written, and no export had ever linked it, so the failure only became visible when something did. The module now declares env.kid_random_fill and refuses to instantiate without it, and that refusal is a judge. The surface is fourteen exports at 251,563 bytes: ten decoders, a key derivation, a bundle opener, a sealer and an exporter. What a browser-shaped caller can do now: read every format the crate has, derive this installation's key from its own .library.key, open a bundle with it, export audio as WAV or FLAC, and seal one of its own. Growing the surface further is a different goal.`
+    );
+  }
+  plan.status.goals = { total: 13, done: 10, open: 3 };
+  plan.status.openIds = ["music-embed", "lm4-host", "host"];
+  plan.status.nextStep =
+    `With wasm closed the open goals are three. The shortest is the FLP reader's event 233: it is undecoded, the last round established that more offsets will not settle it, and the writer can produce the control sample that would - it can already emit a note block, so what it needs next is to emit a 233 as well and compare against a playlist whose contents are known. The larger one is the 68 ops that exist only in JS: moving one grows the crate rather than retiring a duplicate, so it needs a chosen order rather than a scan over the list. The third is unchanged and is a decision rather than work: whether to trust the bridge in a deployment, which remains the only path by which JS lines fall.`;
+  plan.status.judges.selfcheck = "700 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

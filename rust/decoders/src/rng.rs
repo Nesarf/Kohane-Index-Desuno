@@ -60,6 +60,12 @@ mod platform {
 
 #[cfg(target_family = "wasm")]
 mod platform {
+    // The import module has to be named, or rust-lld treats this as an undefined symbol instead of
+    // an import: wasm32-unknown-unknown resolves C symbols at link time, so without this attribute
+    // `kid_random_fill` fails the link rather than becoming something the host supplies. It went
+    // unnoticed until an export actually reached rng, because nothing before that kept a reference
+    // to it and the linker dropped the whole path.
+    #[link(wasm_import_module = "env")]
     extern "C" {
         /// Supplied by the host: fill `len` bytes at `buf` and return non-zero on success.
         fn kid_random_fill(buf: *mut u8, len: usize) -> i32;

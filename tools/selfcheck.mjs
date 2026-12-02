@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
-import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)); // .../tools
@@ -1956,7 +1956,23 @@ section("wasm module");
   if (fs.existsSync(wasmFile)) {
     const mod = new WebAssembly.Module(fs.readFileSync(wasmFile));
     const names = WebAssembly.Module.exports(mod).map((x) => x.name);
-    const e = new WebAssembly.Instance(mod, {}).exports;
+    // The host side of the randomness source. It has to exist before the module can be instantiated
+    // at all, and it writes into linear memory, so the closure reaches back through `instance` -
+    // null during instantiation, set by the time anything calls it.
+    let instance = null;
+    const hostImports = {
+      env: {
+        kid_random_fill: (ptr, len) => {
+          if (!instance) return 0;
+          new Uint8Array(instance.exports.memory.buffer, ptr, len).set(randomBytes(len));
+          return 1;
+        },
+      },
+    };
+    const declaredImports = WebAssembly.Module.imports(mod);
+    const needsRandom = declaredImports.some((x) => x.module === "env" && x.name === "kid_random_fill");
+    instance = new WebAssembly.Instance(mod, hostImports);
+    const e = instance.exports;
     ok("the wasm module loads and exports the byte-in surface",
       ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs",
         "kid_read_sf2", "kid_read_fxp", "kid_read_lm4", "kid_kpb_key", "kid_open_kpb", "kid_export"].every((n) => names.includes(n)) && names.includes("memory"),
@@ -2108,6 +2124,101 @@ section("wasm module");
       e.kid_release(wrongPtr, wrong.length);
       e.kid_release(keyPtr, keyText.length);
       e.kid_release(out, cap);
+    }
+
+    // Sealing from a page. This is the export that forced the module to declare a randomness source,
+    // so the judges around it are about three separate claims: that the module says it needs one,
+    // that it cannot be instantiated without one, and that what it seals is readable by someone
+    // else. The middle one is the reason the goal this round closes was open.
+    ok("the module declares the randomness source it needs",
+      needsRandom, JSON.stringify({ imports: declaredImports }));
+
+    let withoutRandom = null;
+    try {
+      new WebAssembly.Instance(mod, {});
+    } catch (error) {
+      withoutRandom = String(error.message || error);
+    }
+    // The message is the runtime's, not this file's: V8 says `Import #0 "env": module is not an
+    // object or function`, which names neither the function nor the missing value in a way worth
+    // matching on. What the judge can hold is that instantiation fails, and that it fails over an
+    // import - the contract is "this module cannot start without a host that supplies one", not any
+    // particular sentence about it.
+    ok("and cannot be instantiated without it, rather than sealing with a clock",
+      withoutRandom !== null && /import/i.test(withoutRandom),
+      JSON.stringify({ error: withoutRandom }));
+
+    {
+      const hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+      const key = Buffer.from(hex, "hex");
+      const payloadText = JSON.stringify({
+        bundle: { name: "wasm-sealed", kind: "assets", capabilities: ["audio"] },
+      });
+      const hintText = "sealed inside the module for this judge";
+
+      const keyPtr = e.kid_buffer(key.length);
+      new Uint8Array(e.memory.buffer, keyPtr, key.length).set(key);
+      const payloadBytes = Buffer.from(payloadText, "utf8");
+      const payloadPtr = e.kid_buffer(payloadBytes.length);
+      new Uint8Array(e.memory.buffer, payloadPtr, payloadBytes.length).set(payloadBytes);
+      const hintBytes = Buffer.from(hintText, "utf8");
+      const hintPtr = e.kid_buffer(hintBytes.length);
+      new Uint8Array(e.memory.buffer, hintPtr, hintBytes.length).set(hintBytes);
+
+      const cap = 1 << 17;
+      const seal = (out) => {
+        const need = e.kid_seal_kpb(payloadPtr, payloadBytes.length, keyPtr, hintPtr, hintBytes.length, out, cap);
+        return need === 0xffffffff
+          ? Buffer.alloc(0)
+          : Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(need, cap)));
+      };
+      const outA = e.kid_buffer(cap);
+      const sealed = seal(outA);
+      const outB = e.kid_buffer(cap);
+      const sealedAgain = seal(outB);
+
+      // node opens what the module sealed. That is the direction the kpb judge above leaves
+      // untested, because that one had node seal and the module open.
+      let opened = null;
+      let failed = null;
+      try {
+        const headerLen = sealed.readUInt16LE(6);
+        const header = JSON.parse(sealed.toString("utf8", 8, 8 + headerLen));
+        const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(header.iv, "hex"));
+        decipher.setAuthTag(Buffer.from(header.tag, "hex"));
+        opened = Buffer.concat([
+          decipher.update(sealed.subarray(8 + headerLen)),
+          decipher.final(),
+        ]).toString("utf8");
+      } catch (error) {
+        failed = String(error.message || error);
+      }
+      let parsed = null;
+      try { parsed = opened ? JSON.parse(opened) : null; } catch { parsed = null; }
+      ok("the module seals a bundle node can open, which is the direction the other kpb judge leaves untested",
+        Boolean(parsed && parsed.bundle) && parsed.bundle.name === "wasm-sealed" &&
+          parsed.bundle.capabilities.join(",") === "audio",
+        JSON.stringify({ failed, name: parsed && parsed.bundle ? parsed.bundle.name : null }));
+
+      // Two seals of the same payload must not share an iv. That is the whole reason the host has to
+      // supply entropy, and it is checkable without opening anything.
+      const ivOf = (bytes) => {
+        try {
+          const headerLen = bytes.readUInt16LE(6);
+          return JSON.parse(bytes.toString("utf8", 8, 8 + headerLen)).iv || "";
+        } catch { return ""; }
+      };
+      const firstIv = ivOf(sealed);
+      const secondIv = ivOf(sealedAgain);
+      ok("and two seals of the same payload do not share an iv",
+        firstIv.length === 24 && secondIv.length === 24 && firstIv !== secondIv,
+        JSON.stringify({ first: firstIv, second: secondIv }));
+
+      e.kid_release(keyPtr, key.length);
+      e.kid_release(payloadPtr, payloadBytes.length);
+      e.kid_release(hintPtr, hintBytes.length);
+      e.kid_release(outA, cap);
+      e.kid_release(outB, cap);
     }
     const payload = Buffer.from("kohane-index-desuno", "utf8");
     const inPtr = e.kid_buffer(payload.length);
