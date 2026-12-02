@@ -2052,6 +2052,25 @@ if (!appliedRounds.includes(ROUND68C)) {
     ` The round closed by writing the judge it had been missing: library_format's op=kbo branch is what answers when the bridge cannot, and a branch nobody asks about is a sentence nobody checks. It points KOHANE_RUST_BIN at a file that is not there and asks for op=kbo, and it is written against the failure that would have been easy to ship - the unknown-op refusal, which reports a real op as a misspelled one and sends a reader hunting for a typo that is not there.`;
 }
 
+const ROUND68E = "the judge in the wrong section, and the environment it left behind";
+// ---------------------------------------------------------------- ROUND68E
+if (!appliedRounds.includes(ROUND68E)) {
+  appliedRounds.push(ROUND68E);
+  // ROUND68C wrote a judge for op=kbo's no-binary branch and ROUND68D moved it, and CI stayed at 668
+  // through both - that the runner's count did not move was the only signal it was in a place a
+  // runner does not reach. It lives in the .kbo section now, which CI does reach, and it brings its
+  // own missing binary instead of borrowing a fixture branch's state.
+  //
+  // Moving it exposed a second fault worth more than the first: the judge set KOHANE_RUST_BIN and
+  // KOHANE_RUST_BRIDGE and cleared them on the way out rather than restoring what was there, so three
+  // judges after it failed - the environment a judge leaves behind is part of what it asserts, and a
+  // judge that changes it can make the next one lie about a different thing. It saves and restores
+  // both now.
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the judge that took three attempts to land. It was written to cover library_format's op=kbo branch - what answers when the bridge cannot - and it was written inside the rust cross-check's kbaFile branch first, then just outside it, and CI stayed at 668 through both: that the runner's count did not move was the only signal the judge was somewhere a runner does not reach. It lives in the .kbo section now, which CI does reach, and it brings its own missing binary rather than borrowing a fixture branch's state. Moving it exposed a second fault worth more than the first: the judge set KOHANE_RUST_BIN and KOHANE_RUST_BRIDGE and cleared them on the way out instead of restoring what it found, and three judges after it failed - the environment a judge leaves behind is part of what it asserts, and changing it can make the next judge lie about a different thing. It saves and restores both now.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

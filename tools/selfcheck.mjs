@@ -2319,6 +2319,30 @@ section("the piece's containers");
   ok("the duration the tool description states is the duration the table holds",
     opnaStated !== null && Number(opnaStated[1]) === opOf(opDefaults.doc, "opnaSeconds").value,
     JSON.stringify({ description: opnaProse, table: opOf(opDefaults.doc, "opnaSeconds").value }));
+
+  // The sixth container has no JS copy on purpose, so with no binary the honest answer is the refusal
+  // that names that reason; the failure it replaces is the one an unlisted op gets, which reports a
+  // real op as a misspelled one and sends a reader hunting for a typo that is not there. This judge
+  // moved twice before it landed here. Written first inside the rust cross-check's `kbaFile` branch,
+  // and then just outside that branch, it never ran on CI - the count stayed at 668 while this
+  // machine's went to 740, and that the number did not move was the only signal it was in the wrong
+  // place. It lives in the .kbo section now, which a runner reaches, and it brings its own missing
+  // binary rather than borrowing the state of a fixture branch.
+  {
+    const formatTool = m.TOOLS.find((t) => t.name === "library_format");
+    const realBin = process.env.KOHANE_RUST_BIN;
+    const realBridge = process.env.KOHANE_RUST_BRIDGE;
+    process.env.KOHANE_RUST_BIN = path.join(TMP, "no-such-rust-binary.exe");
+    delete process.env.KOHANE_RUST_BRIDGE;
+    const kboNoBin = formatTool ? await formatTool.execute({ op: "kbo" }) : null;
+    // Both variables are restored rather than cleared: this section runs before others that pin the
+    // bridge, and a judge that leaves the environment changed is a judge that makes the next one lie.
+    if (realBin === undefined) delete process.env.KOHANE_RUST_BIN; else process.env.KOHANE_RUST_BIN = realBin;
+    if (realBridge === undefined) delete process.env.KOHANE_RUST_BRIDGE; else process.env.KOHANE_RUST_BRIDGE = realBridge;
+    ok("the one container with no JS copy refuses by name rather than as a typo",
+      kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
+      JSON.stringify({ note: kboNoBin && kboNoBin.note }));
+  }
 }
 
 section("the plugin host measures a wav");
@@ -6959,24 +6983,6 @@ section("rust cross-check");
             delete process.env.KOHANE_RUST_BRIDGE;
           } else {
             ok("the rust bridge (skipped: no fixture container)", true, "skipped");
-          }
-          // The .kbo is the one container with no JS copy on purpose, so with no binary the honest
-          // answer is the refusal that names that reason. This judge sat inside the fixture branch
-          // above when it was written, and a runner without that .kba fixture therefore never ran it -
-          // the count on CI did not move when it was added, which is what exposed the placement. A
-          // judge's address decides where it runs, so this one stands outside and brings its own
-          // missing binary instead of borrowing the state the branch above leaves behind. The failure
-          // it is written against is the one that would have been easy to ship: the unknown-op
-          // refusal, which reports a real op as a misspelled one and sends a reader hunting for a
-          // typo that is not there.
-          {
-            const formatTool = m.TOOLS.find((t) => t.name === "library_format");
-            process.env.KOHANE_RUST_BIN = path.join(TMP, "no-such-rust-binary.exe");
-            const kboNoBin = formatTool ? await formatTool.execute({ op: "kbo" }) : null;
-            delete process.env.KOHANE_RUST_BIN;
-            ok("the one container with no JS copy refuses by name rather than as a typo",
-              kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
-              JSON.stringify({ note: kboNoBin && kboNoBin.note }));
           }
           const regRun = spawnSync(rustBin, ["registry"], { encoding: "utf8", windowsHide: true });
           let reg = null;
