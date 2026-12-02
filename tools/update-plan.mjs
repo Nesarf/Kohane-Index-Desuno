@@ -1398,6 +1398,52 @@ if (!appliedRounds.includes(ROUND57)) {
   plan.status.judges.selfcheck = "706 assertions, 0 failing";
 }
 
+const ROUND58 = "a stem can name its channels as files, and the core has the build's stereo stage";
+// ---------------------------------------------------------------- ROUND58
+if (!appliedRounds.includes(ROUND58)) {
+  appliedRounds.push(ROUND58);
+  // ROUND57 ended with "music-embed is now a change of call sites". Something was in the way of that
+  // change and it was not editorial: the mixer read a stem's channels only as inline JSON arrays, and
+  // a stem of the piece is 18.4M frames. 18.4M numbers written as text is around a gigabyte per
+  // channel and the build renders nine stems, so handing the core a real stem was not a matter of
+  // rewriting the loop that calls it. This round is that half, not the call sites themselves.
+  //
+  // Two forms were added, both held to the drum port's rule - the core has to consume and produce
+  // exactly what the build consumes and produces:
+  //   - a stem's l and r may be {"path": ...} instead of an array: f32le by default, which is what
+  //     kitStem and the stereo stage write, and f64le for a synth's dumped mono channel. A relative
+  //     path resolves against the stems document's own directory, so the stems and the files beside
+  //     them move together instead of depending on where the process was started.
+  //   - mix stereo <mono> <pan> <gain> <prefix> [format] is the build's toStereo, writing the two raw
+  //     f32 channels a stem reads back. The product runs through f64 and rounds once on the way into
+  //     f32, because assigning to a Float32Array is one rounding: rounding the gain in first and the
+  //     pan after lands on different samples, and a stereo stage that is close is not the stage the
+  //     bundle already carries.
+  //
+  // One asymmetry is deliberate. A channel file shorter than the stem's declared frames is refused by
+  // name, while a short inline array keeps its old silence. An array's length is visible in the
+  // document that carries it; a file's length is declared twice, so a disagreement means one of the
+  // two is wrong - and one of the two may be a truncated write.
+  //
+  // Five judges. In the crate: the two stem forms mix to identical samples, and a truncated channel
+  // file is refused with both numbers in the sentence. In selfcheck, joined the way a build would walk
+  // them: the stereo stage places a mono voice on the same samples as toStereo (worst difference
+  // zero), the two files it just wrote are themselves a stem whose mix carries the same digest as the
+  // inline one, and the truncation is refused at the command line with the count it read against the
+  // count that was declared.
+  //
+  // What this is not: tools/tranche-build.mjs still imports the four JS modules. What changed is that
+  // the core can now be handed a stem it could never have been handed before, which is the condition
+  // for changing the call sites rather than the change.
+  plan.status.asOf = `2026-12-05 (a mixer stem may name its channels as files and the core owns the build's stereo stage; the trance build still imports the JS modules)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the half of music-embed that was physical rather than editorial. The previous round ended by calling that goal a change of call sites, and before the call sites could move something in the way had to be named: the mixer accepted a stem's channels only as inline JSON arrays, while a stem of the piece is 18.4M frames - around a gigabyte of text per channel, nine stems. So the core could not be handed a real stem at all, no matter how the build called it. mix.rs now reads a channel from {"path": ...} as well as from an array, f32le by default and f64le for a dumped synth channel, with a relative path resolving against the stems document's own directory so stems and their files move together. mix stereo <mono> <pan> <gain> <prefix> is the build's toStereo: the product runs through f64 and rounds once into f32, because assigning to a Float32Array is one rounding and a stage that is merely close is not the stage the bundle already carries. A truncated channel file is refused by name rather than padded with silence, which is the one place the file form is held stricter than the array form - an array's length is visible, a file's is declared twice. Five judges hold it: the two stem forms mix to identical samples in the crate, a truncated file is refused with both numbers, and in selfcheck the stereo stage matches toStereo at a worst difference of zero, the two files it wrote mix to the same digest as the inline stem, and the truncation is refused at the command line. The build script still imports the JS modules; what changed is that it no longer has to.`;
+  plan.status.nextStep =
+    `music-embed is one unblocked step from closing: the build can now hand the core a stem it could never serialise, so the remaining work is making the build use it. Two shapes exist and the choice is worth stating. Rewriting tools/tranche-build.mjs's call sites means nine process spawns and a few hundred megabytes of intermediate files per build, which buys the fact that the shipped bundle was produced by the core. A separate core-build entry point - one small script that reads the same score data through the CLI and writes the same bundle - leaves the default build as fast as it is and makes the same fact measurable, at the cost of the score data living in two places unless it is factored out first. The FL host's open item is breadth on axes it already has - more oscillators driven, effects read at a steady state rather than one block per setting - rather than a new structure. lm4-host has no judge a suite can run: its open item is a plugin window's texture, which its own note already records as a decision and not a step.`;
+  plan.status.judges.selfcheck = "709 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
