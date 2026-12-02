@@ -6955,6 +6955,15 @@ section("rust cross-check");
               fellBack && fellBack.ok === false && typeof fellBack.note === "string" &&
               fellBack.note.includes("rust core"),
               JSON.stringify({ note: fellBack && fellBack.note }));
+            // The .kbo is the one container with no JS copy on purpose, so with no binary the honest
+            // answer is the refusal that names that reason. The failure this replaces is the answer
+            // an unlisted op gets - a real op reported as a misspelled one, which a reader would act
+            // on by hunting for a typo that is not there.
+            const formatTool = m.TOOLS.find((t) => t.name === "library_format");
+            const kboNoBin = formatTool ? await formatTool.execute({ op: "kbo" }) : null;
+            ok("and the one container with no JS copy refuses by name rather than as a typo",
+              kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
+              JSON.stringify({ note: kboNoBin && kboNoBin.note }));
             delete process.env.KOHANE_RUST_BIN;
             delete process.env.KOHANE_RUST_BRIDGE;
           } else {

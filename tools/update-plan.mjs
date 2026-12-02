@@ -2036,6 +2036,22 @@ if (!appliedRounds.includes(ROUND68B)) {
     ` Then the compiler's own report, which had been printing five warnings for several rounds while the suite stayed green. One was note_of in kbo.rs: a helper that read a field's reason out of the table and was never called, because read_kbo takes the note from the same loop iteration that takes the value. Two were in read_ztdw_pcm, which computed a gain ratio and an MD5 of its samples and then dropped both - read_ztdw_sample computes them for itself from that struct, so the copy was a recomputation for nothing, and deleting it changed no answer. The last two were \`mut\` bindings the compiler could see were unnecessary. The crate builds with no code warnings now, and that is worth recording because 134 tests could not have noticed: a warning is the one review that runs on every build, which is also what makes it the easiest to stop reading.`;
 }
 
+const ROUND68C = "the branch that had no judge, and the CI record brought up to date";
+// ---------------------------------------------------------------- ROUND68C
+if (!appliedRounds.includes(ROUND68C)) {
+  appliedRounds.push(ROUND68C);
+  // The last thing this round added was a judge, not code: library_format's op=kbo branch is what
+  // answers when the bridge cannot, and a branch with no judge is a sentence nobody checks. The
+  // judge points KOHANE_RUST_BIN at a file that is not there and asks for op=kbo, and the failure it
+  // is written against is the one that would have been easy to ship - the unknown-op refusal, which
+  // reports a real op as a misspelled one and sends a reader hunting for a typo that is not there.
+  plan.status.judges.selfcheck = "740 assertions, 0 failing";
+  plan.status.judges.ci = `green as of 4cc3d8c (run 46811226686), 668 assertions on the runner. The judge added after that run asks for op=kbo with no binary present, which needs nothing but the release path, so it runs there too.`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` The round closed by writing the judge it had been missing: library_format's op=kbo branch is what answers when the bridge cannot, and a branch nobody asks about is a sentence nobody checks. It points KOHANE_RUST_BIN at a file that is not there and asks for op=kbo, and it is written against the failure that would have been easy to ship - the unknown-op refusal, which reports a real op as a misspelled one and sends a reader hunting for a typo that is not there.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
