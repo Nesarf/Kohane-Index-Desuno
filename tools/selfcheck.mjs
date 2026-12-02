@@ -1959,7 +1959,7 @@ section("wasm module");
     const e = new WebAssembly.Instance(mod, {}).exports;
     ok("the wasm module loads and exports the byte-in surface",
       ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs",
-        "kid_read_sf2", "kid_read_fxp", "kid_read_lm4", "kid_kpb_key"].every((n) => names.includes(n)) && names.includes("memory"),
+        "kid_read_sf2", "kid_read_fxp", "kid_read_lm4", "kid_kpb_key", "kid_open_kpb", "kid_export"].every((n) => names.includes(n)) && names.includes("memory"),
       JSON.stringify({ names, bytes: fs.statSync(wasmFile).size }));
     ok("the module reports the ABI it was built for",
       e.kid_abi() === 2, JSON.stringify({ abi: e.kid_abi() }));
@@ -1984,6 +1984,128 @@ section("wasm module");
         Boolean(answer && answer.ok === true &&
           answer.key === "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),
         JSON.stringify({ need, text: text.slice(0, 160) }));
+      e.kid_release(keyPtr, keyText.length);
+      e.kid_release(out, cap);
+    }
+
+    // kid_export: a page that can decode audio should be able to write one out, and the answer is a
+    // file rather than JSON because the reader is another tool. The fixture is a WAV written here,
+    // so what is judged is the module's own work rather than a file this machine happens to have.
+    {
+      const frames = 64;
+      const wav = Buffer.alloc(44 + frames * 2);
+      wav.write("RIFF", 0, "latin1");
+      wav.writeUInt32LE(36 + frames * 2, 4);
+      wav.write("WAVEfmt ", 8, "latin1");
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(22050, 24);
+      wav.writeUInt32LE(22050 * 2, 28);
+      wav.writeUInt16LE(2, 32);
+      wav.writeUInt16LE(16, 34);
+      wav.write("data", 36, "latin1");
+      wav.writeUInt32LE(frames * 2, 40);
+      for (let i = 0; i < frames; i += 1) {
+        wav.writeInt16LE(Math.round(Math.sin((i / frames) * Math.PI * 2) * 16000), 44 + i * 2);
+      }
+
+      const srcPtr = e.kid_buffer(wav.length);
+      new Uint8Array(e.memory.buffer, srcPtr, wav.length).set(wav);
+      const fmt = Buffer.from("wav", "utf8");
+      const fmtPtr = e.kid_buffer(fmt.length);
+      new Uint8Array(e.memory.buffer, fmtPtr, fmt.length).set(fmt);
+      const cap = 1 << 17;
+      const out = e.kid_buffer(cap);
+      const need = e.kid_export(srcPtr, wav.length, fmtPtr, fmt.length, out, cap);
+      const produced = need === 0xffffffff
+        ? Buffer.alloc(0)
+        : Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(need, cap)));
+      // The header the source implies, read back out of what the module wrote: a failure here is a
+      // wrong encoder, and a success is a file another tool would accept.
+      const looksLikeWav = produced.length >= 44 &&
+        produced.toString("latin1", 0, 4) === "RIFF" &&
+        produced.toString("latin1", 8, 12) === "WAVE" &&
+        produced.readUInt32LE(24) === 22050 &&
+        produced.readUInt16LE(22) === 1 &&
+        produced.readUInt32LE(40) === frames * 2;
+      ok("the module exports the audio it was handed as a WAV",
+        looksLikeWav && need === produced.length,
+        JSON.stringify({ need, bytes: produced.length }));
+      e.kid_release(srcPtr, wav.length);
+      e.kid_release(fmtPtr, fmt.length);
+      e.kid_release(out, cap);
+    }
+
+    // The two kpb exports compose, and they compose across implementations: node seals an envelope
+    // with its own AES-256-GCM under a key the module derives from a .library.key, then the module
+    // opens it. Sealing it with the module would prove only that the module agrees with itself.
+    {
+      const keyText = Buffer.from("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", "utf8");
+      const keyPtr = e.kid_buffer(keyText.length);
+      new Uint8Array(e.memory.buffer, keyPtr, keyText.length).set(keyText);
+      const cap = 1 << 16;
+      const out = e.kid_buffer(cap);
+      const derivedNeed = e.kid_kpb_key(keyPtr, keyText.length, 0, 0, out, cap);
+      const derived = JSON.parse(
+        Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(derivedNeed, cap))).toString("utf8"));
+      const key = Buffer.from(derived.key, "hex");
+
+      const payload = JSON.stringify({
+        bundle: { name: "wasm", kind: "assets", capabilities: ["audio", "view"] },
+      });
+      const iv = Buffer.from("000102030405060708090a0b", "hex");
+      const cipher = createCipheriv("aes-256-gcm", key, iv);
+      const ct = Buffer.concat([cipher.update(Buffer.from(payload, "utf8")), cipher.final()]);
+      const header = JSON.stringify({
+        format: "kohane-bundle",
+        version: 2,
+        sens: 1,
+        hint: "sealed by node for the wasm judge",
+        iv: iv.toString("hex"),
+        tag: cipher.getAuthTag().toString("hex"),
+        plainBytes: Buffer.byteLength(payload),
+      });
+      const headerLen = Buffer.alloc(2);
+      headerLen.writeUInt16LE(Buffer.byteLength(header));
+      const envelope = Buffer.concat([
+        Buffer.from("KPB2", "latin1"),
+        Buffer.from([2, 0]),
+        headerLen,
+        Buffer.from(header, "utf8"),
+        ct,
+      ]);
+
+      const envPtr = e.kid_buffer(envelope.length);
+      new Uint8Array(e.memory.buffer, envPtr, envelope.length).set(envelope);
+      const rawKeyPtr = e.kid_buffer(key.length);
+      new Uint8Array(e.memory.buffer, rawKeyPtr, key.length).set(key);
+
+      const openedNeed = e.kid_open_kpb(envPtr, envelope.length, rawKeyPtr, out, cap);
+      const opened = JSON.parse(
+        Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(openedNeed, cap))).toString("utf8"));
+      ok("the module opens a bundle node sealed, with the key it derived from a key file",
+        opened.ok === true && Boolean(opened.payload && opened.payload.bundle) &&
+          opened.payload.bundle.name === "wasm" &&
+          Array.isArray(opened.payload.bundle.capabilities) &&
+          opened.payload.bundle.capabilities.join(",") === "audio,view",
+        JSON.stringify({ openedNeed, payload: opened.payload ? Object.keys(opened.payload) : null }));
+
+      // And the same bytes under another key are refused, which is the half that says the check is
+      // actually decrypting rather than parsing the header and echoing it back.
+      const wrong = Buffer.alloc(32, 0xee);
+      const wrongPtr = e.kid_buffer(wrong.length);
+      new Uint8Array(e.memory.buffer, wrongPtr, wrong.length).set(wrong);
+      const refusedNeed = e.kid_open_kpb(envPtr, envelope.length, wrongPtr, out, cap);
+      const refused = JSON.parse(
+        Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(refusedNeed, cap))).toString("utf8"));
+      ok("and refuses the same bundle under another key instead of guessing",
+        refused.ok === false && /another installation/.test(String(refused.note)),
+        JSON.stringify({ note: refused.note }));
+
+      e.kid_release(envPtr, envelope.length);
+      e.kid_release(rawKeyPtr, key.length);
+      e.kid_release(wrongPtr, wrong.length);
       e.kid_release(keyPtr, keyText.length);
       e.kid_release(out, cap);
     }

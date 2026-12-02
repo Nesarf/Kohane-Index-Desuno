@@ -1181,6 +1181,57 @@ if (!appliedRounds.includes(ROUND51)) {
   plan.status.judges.selfcheck = "693 assertions, 0 failing";
 }
 
+const ROUND52 = "the wasm surface can export and can open a bundle, and that cost 49,544 bytes";
+// ---------------------------------------------------------------- ROUND52
+if (!appliedRounds.includes(ROUND52)) {
+  appliedRounds.push(ROUND52);
+  // The two entry points the last round named as what was left. Neither needed a new reader:
+  // export_bytes and read_bundle/open_payload already took bytes, so this round is two entry points
+  // over bodies that existed, which is the shape most of these rounds have had.
+  //
+  // kid_export is the first export whose answer is bytes rather than JSON, because the answer is a
+  // file another tool reads. That forced two small things: write_bytes beside write_out, and a
+  // sentinel - KID_EXPORT_FAILED, usize::MAX - because a byte channel has nowhere to put a
+  // sentence. Every other export answers in JSON precisely so it does not need one.
+  //
+  // kid_open_kpb is what makes kid_kpb_key worth having: a page reads its own .library.key, derives
+  // the key, and opens a bundle the CLI sealed. Without it, the previous round's export answered a
+  // question nothing then used.
+  //
+  // The judges are the part worth keeping. The export judge writes a 64-frame WAV in the test and
+  // checks that the header the source implies comes back out - rate, channels, data length - so what
+  // is being read is the module's own work rather than a file this machine happens to have. The
+  // bundle judge goes the other way round: node seals an envelope with its own AES-256-GCM under the
+  // key the module derived, and the module opens it. That direction is the one that costs something,
+  // because a module sealing its own bundle would prove only that it agrees with itself. And the
+  // same envelope under another key has to be refused, which is the half that catches a reader
+  // parsing the header and echoing it back without decrypting anything.
+  //
+  // One measurement is worth writing down because it is not visible in the source: the module went
+  // from 197,284 bytes to 246,828 for those two exports. kid_export pulls in the FLAC encoder, so
+  // 49,544 bytes - a fifth of the module - arrive with one entry point. The export surface is not
+  // free, and a later round deciding whether a page needs FLAC now has the price in front of it.
+  plan.status.asOf = `2026-12-03 (the wasm surface exports audio and opens bundles with a derived key; 13 exports, 246,828 bytes)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the two entry points the previous round named as what was left, and neither needed a new reader - export_bytes and read_bundle already took bytes, so this was two entry points over bodies that existed. kid_export is the first export whose answer is bytes rather than JSON, because the answer is a file another tool reads; that forced write_bytes beside write_out and a sentinel for failure, since a byte channel has nowhere to put a sentence. kid_open_kpb is what makes kid_kpb_key worth having: a page reads its own .library.key, derives the key, and opens a bundle the CLI sealed - without it the previous round answered a question nothing then used. Three judges hold them, and the bundle one goes the direction that costs something: node seals an envelope with its own AES-256-GCM under the key the module derived and the module opens it, because a module sealing its own bundle would prove only that it agrees with itself; the same envelope under another key must be refused, which is the half that catches a reader echoing the header back without decrypting. The number worth keeping is the price: the module went from 197,284 bytes to 246,828 for those two exports, because kid_export pulls in the FLAC encoder. A fifth of the module arrived with one entry point, and a later round deciding whether a page needs FLAC now has that price in front of it.`;
+  const wasmGoal = plan.goals.find((g) => g.id === "wasm");
+  if (wasmGoal) {
+    wasmGoal.notes = wasmGoal.notes
+      .replace(
+        `The module is 197,284 bytes at ABI 2 with eleven exports plus memory, measured after kid_kpb_key joined the surface;`,
+        `The module is 246,828 bytes at ABI 2 with thirteen exports plus memory; kid_export and kid_open_kpb followed the key, and kid_export alone accounts for 49,544 bytes of the growth because it pulls in the FLAC encoder;`
+      )
+      .replace(
+        `What keeps this goal open is two other things: the surface has no kid_export and no kid_read_kpb, so a page can derive a key but cannot use one yet, and the module has never run in a runtime that has to supply kid_random_fill - every judge so far instantiates it under node, which is a wasm runtime but a host with a filesystem underneath.`,
+        `A page can now derive a key, open a bundle with it, and export audio as WAV or FLAC, judged in both directions - the module reads back the WAV it wrote, and it opens an envelope node sealed. What keeps this goal open is one thing: the module has never run in a runtime that has to supply kid_random_fill, because every judge instantiates it under node, which is a wasm runtime but a host with a filesystem underneath. Sealing from a page is the first thing that would need it.`
+      );
+  }
+  plan.status.nextStep =
+    `The wasm goal is one runtime away from done. The surface has thirteen exports - ten decoders, a key derivation, a bundle opener and an exporter - and the judges hold them from both directions. What is missing is not a function: nothing has run the module in a runtime that has to supply kid_random_fill, because every judge instantiates it under node, which has a filesystem underneath. Sealing a bundle from a page is the first thing that needs it, and doing that means either running the module under a host that implements kid_random_fill deliberately, or stating that sealing stays a CLI operation. Beyond the wasm goal the queue is unchanged and longer than one round: 68 ops exist only in JS, the FLP reader's event 233 waits on a control sample the writer can now produce, and the deployment decision about trusting the bridge is still the only path by which JS lines fall.`;
+  plan.status.judges.selfcheck = "696 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

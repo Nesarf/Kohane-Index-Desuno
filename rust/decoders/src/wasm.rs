@@ -79,6 +79,16 @@ fn write_out(text: &str, out: *mut u8, cap: usize) -> usize {
     bytes.len()
 }
 
+/// The same length convention, for an answer that is bytes rather than text: the return value is
+/// always the size the answer needed, so a caller with a small buffer allocates that much and calls
+/// again, and nothing is written when the buffer is too small.
+fn write_bytes(bytes: &[u8], out: *mut u8, cap: usize) -> usize {
+    if !out.is_null() && cap >= bytes.len() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    }
+    bytes.len()
+}
+
 fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     if len == 0 {
         return Some(&[]);
@@ -326,4 +336,91 @@ pub extern "C" fn kid_kpb_key(
         Err(note) => refuse(note),
     };
     write_out(&answer, out, cap)
+}
+
+/// Exactly the 32 bytes at `ptr`, or None when the caller supplied some other number.
+///
+/// The length is not a parameter here because every caller of this function knows it: a key is 32
+/// bytes, and a caller that passes 31 has a bug the refusal should name rather than paper over.
+fn key_of(ptr: *const u8, len: usize) -> Option<[u8; 32]> {
+    let raw = input(ptr, len)?;
+    if raw.len() != 32 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(raw);
+    Some(key)
+}
+
+/// A .kpb bundle opened with a key the caller supplies, as the payload's JSON.
+///
+/// The key is the 32 raw bytes `kid_kpb_key` answers as hex, so the two exports compose: a page
+/// reads its own .library.key, derives the key there, and opens a bundle the CLI sealed - without
+/// either side touching the other's filesystem. Nothing about the envelope changes, because
+/// read_bundle and open_payload already took bytes; this is the entry point that was missing, not a
+/// second reader.
+#[no_mangle]
+pub extern "C" fn kid_open_kpb(
+    bundle_ptr: *const u8,
+    bundle_len: usize,
+    key_ptr: *const u8,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    let refuse = |note: String| {
+        Json::obj(vec![("ok", Json::Bool(false)), ("note", Json::str(note))]).render()
+    };
+
+    let bundle = match input(bundle_ptr, bundle_len) {
+        Some(slice) => slice,
+        None => return write_out(&refuse("missing bundle pointer".to_string()), out, cap),
+    };
+    let key = match key_of(key_ptr, 32) {
+        Some(key) => key,
+        None => return write_out(&refuse("the key must be 32 bytes".to_string()), out, cap),
+    };
+
+    let answer = match crate::kpb::read_bundle(bundle) {
+        Ok(envelope) => match crate::kpb::open_payload(&key, &envelope) {
+            Ok(payload) => Json::obj(vec![("ok", Json::Bool(true)), ("payload", payload)]).render(),
+            Err(note) => refuse(note),
+        },
+        Err(note) => refuse(note),
+    };
+    write_out(&answer, out, cap)
+}
+
+/// What `kid_export` returns when it could not encode anything.
+///
+/// A byte channel has nowhere to put a sentence, so the failure case is a value no real answer can
+/// take. Every other export answers in JSON precisely so it does not need this.
+const KID_EXPORT_FAILED: usize = usize::MAX;
+
+/// Decode the audio at `ptr` and encode it as `format` ("wav" or "flac"), writing the file itself.
+///
+/// This is the one export whose answer is bytes rather than a JSON document, because the answer is a
+/// file another tool will read. The length convention is unchanged - the return value is the size
+/// the output needed - and the format is checked by export_bytes, which is the same body the CLI
+/// calls, so a browser's export is byte-identical to a shell's.
+#[no_mangle]
+pub extern "C" fn kid_export(
+    ptr: *const u8,
+    len: usize,
+    format_ptr: *const u8,
+    format_len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    let source = match input(ptr, len) {
+        Some(slice) => slice,
+        None => return KID_EXPORT_FAILED,
+    };
+    let format = match input(format_ptr, format_len).and_then(|raw| std::str::from_utf8(raw).ok()) {
+        Some(text) => text,
+        None => return KID_EXPORT_FAILED,
+    };
+    match crate::export::export_bytes(source, format) {
+        Ok(exported) => write_bytes(&exported.buffer, out, cap),
+        Err(_) => KID_EXPORT_FAILED,
+    }
 }
