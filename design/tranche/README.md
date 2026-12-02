@@ -1,8 +1,10 @@
 # The piece, as files
 
-These four containers are the trance described in [../tranche.md](../tranche.md). They were written
+These five containers are the trance described in [../tranche.md](../tranche.md). Four were written
 by `tools/tranche-build.mjs` and they are kept here because until they were, the piece existed only
-as a script: the repository carried the generator and the temporary directory carried the work.
+as a script: the repository carried the generator and the temporary directory carried the work. The
+fifth was written by hand with the container's own writer, and it is the one that says what the
+other four were produced under.
 
 | file | what it is |
 | --- | --- |
@@ -10,6 +12,12 @@ as a script: the repository carried the generator and the temporary directory ca
 | `tranche.kbm` | the mix: 8 tracks over 4 buses, master gain 0.78, reverb and delay on three buses |
 | `tranche.kbw` | the envelope: 64 buckets over 18,447,746 frames |
 | `tranche.kbv` | the view: 88 lanes, 4 palette entries |
+| `tranche.kbo` | the render conditions: 44.1 kHz, 16-bit, 288,246 frames per envelope bucket, one channel |
+
+The `.kbo` is not build output: no script emits it, and `tranche-build.mjs` does not read it. It is
+a statement of the numbers that decide what a render writes - the ones that used to live only in
+call sites - and it is kept here so the envelope beside it can be held against a claim. Three of its
+values are the envelope's own values, checked from the other side in `tools/selfcheck.mjs`.
 
 Read them with the core, not with the build script:
 
@@ -22,7 +30,7 @@ Read them with the core, not with the build script:
 containers; the `.kbb` is the twelve drum samples the kit was reduced to, converted from the LM4
 content on this machine; the `.kpb` is all of it sealed.
 
-The consequence is stated rather than hidden: from these four files a caller can render every
+The consequence is stated rather than hidden: from these five files a caller can render every
 melodic lane, and the drum lane reads as a sampler lane with no kit beside it. Reproducing the audio
 byte for byte needs the `.kbb` as well, which is why the round-trip in `report.json` was measured at
 build time and is not a check this repository can run on its own.

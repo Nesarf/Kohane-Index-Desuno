@@ -15,7 +15,7 @@
 // FLAC stream is byte-identical with deps/decoders/flac-encoder.mjs.
 use kohane_decoder::json::{parse as parse_json, Json};
 use kohane_decoder::parsers::{fxp, kbmedia, lm4, sf2};
-use kohane_decoder::{adpcm, aes, dispatch, flac, kba, kbb, kbi, kpb, lm4render, mix, registry, roles, sha256, synth, ztdw};
+use kohane_decoder::{adpcm, aes, dispatch, flac, kba, kbb, kbi, kbo, kpb, lm4render, mix, registry, roles, sha256, synth, ztdw};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -311,13 +311,13 @@ fn main() -> ExitCode {
 
 fn cmd_kb(args: &[String]) -> ExitCode {
     let (Some(verb), Some(kind), Some(target)) = (args.get(2), args.get(3), args.get(4)) else {
-        eprintln!("usage: kohane-decoder kb write <kbs|kbw|kbv|kbm> <out.file> [params.json|-]");
-        eprintln!("       kohane-decoder kb read  <kbs|kbw|kbv|kbm> <file>");
+        eprintln!("usage: kohane-decoder kb write <kbs|kbw|kbv|kbm|kbo> <out.file> [params.json|-]");
+        eprintln!("       kohane-decoder kb read  <kbs|kbw|kbv|kbm|kbo> <file>");
         return ExitCode::from(2);
     };
     let kind = kind.as_str();
-    if !["kbs", "kbw", "kbv", "kbm"].contains(&kind) {
-        eprintln!("kind must be one of kbs, kbw, kbv, kbm");
+    if !["kbs", "kbw", "kbv", "kbm", "kbo"].contains(&kind) {
+        eprintln!("kind must be one of kbs, kbw, kbv, kbm, kbo");
         return ExitCode::from(2);
     }
     match verb.as_str() {
@@ -348,6 +348,13 @@ fn cmd_kb(args: &[String]) -> ExitCode {
                 }
             };
             let bytes = match kind {
+                "kbo" => match kbo::write_kbo(&params) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(1);
+                    }
+                },
                 "kbs" => kbmedia::write_kbs(&params),
                 "kbw" => kbmedia::write_kbw(&params),
                 "kbv" => kbmedia::write_kbv(&params),
@@ -376,6 +383,7 @@ fn cmd_kb(args: &[String]) -> ExitCode {
                 "kbs" => kbmedia::read_kbs(&buf),
                 "kbw" => kbmedia::read_kbw(&buf),
                 "kbv" => kbmedia::read_kbv(&buf),
+                "kbo" => kbo::read_kbo(&buf),
                 _ => kbmedia::read_kbm(&buf),
             };
             match receipt {

@@ -18,6 +18,7 @@ fn marker(kind: &str) -> &'static str {
         "kbs" => "kohane-score",
         "kbw" => "kohane-wave",
         "kbv" => "kohane-view",
+        "kbo" => "kohane-options",
         _ => "kohane-mix",
     }
 }
@@ -27,6 +28,7 @@ fn what(kind: &str) -> &'static str {
         "kbs" => "kohane score",
         "kbw" => "kohane wave envelope",
         "kbv" => "kohane view layout",
+        "kbo" => "kohane options",
         _ => "kohane mix",
     }
 }
@@ -159,7 +161,7 @@ fn parse_instrument(name: &str, raw: &Json) -> Result<(), String> {
 
 // JS open(): parse the envelope, then check the marker and the version, with the container's own
 // name on every failure.
-fn open<'a>(kind: &str, text: &'a str) -> Result<Json, String> {
+pub(crate) fn open<'a>(kind: &str, text: &'a str) -> Result<Json, String> {
     let w = what(kind);
     let doc = crate::json::parse(text)
         .map_err(|_| format!("not a {w} (the bytes are not the container's JSON envelope)"))?;
@@ -185,7 +187,7 @@ fn open<'a>(kind: &str, text: &'a str) -> Result<Json, String> {
     Ok(doc)
 }
 
-fn seal(kind: &str, body: Vec<(&str, Json)>) -> Vec<u8> {
+pub(crate) fn seal(kind: &str, body: Vec<(&str, Json)>) -> Vec<u8> {
     let mut pairs = vec![("format", Json::str(marker(kind))), ("version", Json::int(1))];
     pairs.extend(body);
     Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())

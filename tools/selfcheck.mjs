@@ -2193,6 +2193,63 @@ section("the piece's containers");
       kbwRead.doc.frames === 18447746 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
       kbwRead.doc.coverage === 18447744 && kbwRead.doc.bucketSize === 288246,
     JSON.stringify({ status: kbwRead.status, frames: kbwRead.doc && kbwRead.doc.frames, buckets: kbwRead.doc && kbwRead.doc.buckets && kbwRead.doc.buckets.length, coverage: kbwRead.doc && kbwRead.doc.coverage, coversAll: kbwRead.doc && kbwRead.doc.coversAll, stderr: kbwRead.stderr }));
+
+  // The sixth container is the one this repository added rather than ported. It exists because the
+  // numbers that decide what a render writes were spread over nine call sites and no file could
+  // answer "under what conditions was this produced" - so a .kbo states them, and what makes the
+  // statement worth reading is that it can be held against the container the same build wrote.
+  const kbRun = (kbArgs) => {
+    const r = spawnSync(RUST_BIN, ["kb", ...kbArgs], { encoding: "utf8", windowsHide: true });
+    return { status: r.status, stdout: String(r.stdout || ""), stderr: String(r.stderr || "") };
+  };
+  const kboRead = kbRun(["read", "kbo", path.join(dir, "tranche.kbo")]);
+  let kbo = null;
+  try { kbo = JSON.parse(kboRead.stdout); } catch { kbo = null; }
+  const field = (key) => (kbo && Array.isArray(kbo.fields) ? kbo.fields.find((f) => f.key === key) : null) || {};
+  ok("the options document states the six conditions a render happens under",
+    kboRead.status === 0 && kbo !== null && Array.isArray(kbo.fields) && kbo.fields.length === 6 &&
+      field("sampleRate").value === 44100 && field("bitDepth").value === 16 &&
+      field("waveChannelCount").value === 1 && field("opnaSeconds").value === 30,
+    JSON.stringify({ status: kboRead.status, fields: kbo && kbo.fields && kbo.fields.map((f) => [f.key, f.value]), stderr: kboRead.stderr.slice(0, 200) }));
+
+  // The claim that costs something. 288,246 frames per bucket came from the piece rather than from
+  // the default table, so a writer that invented defaults would read `changed: false` here - and
+  // the same three numbers must be the ones the envelope actually carries, read back from a
+  // different container through a different code path.
+  const bucketField = field("waveBucketFrames");
+  ok("and the one condition the build moved says it moved, and agrees with the envelope it wrote",
+    bucketField.value === 288246 && bucketField.default === 512 && bucketField.changed === true &&
+      kbwRead.doc && kbwRead.doc.bucketSize === bucketField.value &&
+      kbwRead.doc.sampleRate === field("sampleRate").value &&
+      kbwRead.doc.channelCount === field("waveChannelCount").value,
+    JSON.stringify({ kboBucketFrames: bucketField.value, kboDefault: bucketField.default, changed: bucketField.changed, kbwBucketSize: kbwRead.doc && kbwRead.doc.bucketSize, kbwRate: kbwRead.doc && kbwRead.doc.sampleRate, kbwChannels: kbwRead.doc && kbwRead.doc.channelCount }));
+
+  // A misspelled condition is the failure this container exists to prevent: every other writer in
+  // this family drops what it does not recognise, which here would mean a typo silently becomes its
+  // default while the document claims to say what happened. So it is refused by name.
+  const typoParams = path.join(TMP, `kbo-typo-${process.pid}.json`);
+  const typoOut = path.join(TMP, `kbo-typo-${process.pid}.kbo`);
+  fs.writeFileSync(typoParams, JSON.stringify({ sampleRatee: 48000 }));
+  const typoRun = kbRun(["write", "kbo", typoOut, typoParams]);
+  fs.rmSync(typoParams, { force: true });
+  fs.rmSync(typoOut, { force: true });
+  ok("a misspelled condition is refused by name instead of becoming its default",
+    typoRun.status !== 0 && typoRun.stderr.includes("sampleRatee is not a render condition") &&
+      typoRun.stderr.includes("sampleRate"),
+    JSON.stringify({ status: typoRun.status, stderr: typoRun.stderr.slice(0, 240) }));
+
+  // The other half of the same rule: a document may only state a value some writer in this tree
+  // produces. 24-bit audio is refused because the WAV and FLAC writers emit no other depth, and a
+  // document saying otherwise would describe a render this tree cannot perform.
+  const depthParams = path.join(TMP, `kbo-depth-${process.pid}.json`);
+  const depthOut = path.join(TMP, `kbo-depth-${process.pid}.kbo`);
+  fs.writeFileSync(depthParams, JSON.stringify({ bitDepth: 24 }));
+  const depthRun = kbRun(["write", "kbo", depthOut, depthParams]);
+  fs.rmSync(depthParams, { force: true });
+  fs.rmSync(depthOut, { force: true });
+  ok("and a depth no writer here emits is refused rather than written down",
+    depthRun.status !== 0 && depthRun.stderr.includes("the WAV and FLAC writers emit no other depth"),
+    JSON.stringify({ status: depthRun.status, stderr: depthRun.stderr.slice(0, 240) }));
 }
 
 section("the plugin host measures a wav");
