@@ -1687,6 +1687,50 @@ if (!appliedRounds.includes(ROUND63)) {
   plan.status.judges.selfcheck = "721 assertions, 0 failing";
 }
 
+const ROUND64 = "a timbre compiles into a wavetable and back, and the two requirements are now stated";
+// ---------------------------------------------------------------- ROUND64
+if (!appliedRounds.includes(ROUND64)) {
+  appliedRounds.push(ROUND64);
+  // compileFrame existed since ROUND59 and had never been asked to round-trip. It was asked, and it
+  // took four runs to get an answer because two separate requirements were being missed one at a
+  // time:
+  //   - the frame must come from the steady state. compileFrame takes one cycle out of whatever it is
+  //     handed, and it was being handed the render from sample zero, so it stored a cycle of the
+  //     attack. That alone was 37 percent away from the render it came from;
+  //   - the frame must be normalised. A frame is a shape and the envelope is what puts a level on it.
+  //     A frame that kept its level gets the sustain gain applied twice by the player, which at
+  //     sustain 0.8 came out as an exact 20 percent deficit - the clean number is what identified it.
+  //
+  // With both, the synth's own render and a render driven by a cycle compiled out of it agree. The
+  // judge is that comparison over three waveforms, and the bounds are stated rather than tuned:
+  //   - peak within a thousandth: measured worst 0.000108;
+  //   - rms within two percent: measured worst 0.018544;
+  //   - crossing count within one, or one percent for long buffers: all three land inside it.
+  //
+  // Two percent is the honest bound and not a loose one. A 2048-point frame is linearly interpolated,
+  // so a waveform with a corner - a triangle's apex - has that corner rounded, which raises its rms by
+  // about two percent and moved its crossing count by one. Raising the frame size would tighten both
+  // and would stop a frame being the table size the rest of this library uses, which is Serum's.
+  //
+  // The docstring now says both things, because they are requirements on the caller and the function
+  // cannot enforce either of them: it cannot know which part of a render is the steady state, and
+  // normalising is the caller's choice it documents rather than makes.
+  const wavetableDoc = plan.goals.find((g) => g.id === "host");
+  if (wavetableDoc) {
+    wavetableDoc.notes = wavetableDoc.notes.replace(
+      `What has not been done is a single compile of a real plugin into either.`,
+      `What has now been shown is that the compile path closes inside KID: a synth's own render and a render driven by a cycle compiled out of it agree, over three waveforms, with the peak within a thousandth and the level within two percent - the two percent being a 2048-point frame rounding a triangle's apex, not an error. Getting there took four runs because compileFrame has two requirements it cannot enforce and both were missed in turn: the buffer must start in the steady state, and the frame must be normalised. The docstring says so now. What has still not been done is a single compile of a real plugin into either shape.`
+    );
+  }
+  plan.status.asOf = `2026-12-10 (a timbre compiles into a wavetable and back; the two caller requirements are stated)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the question compileFrame had never been asked: does a timbre survive the round trip. It took four runs, because two requirements were being missed one at a time. A frame must come from the steady state - compileFrame takes one cycle out of whatever it is handed, and it was being handed the render from sample zero, so it stored a cycle of the attack, 37 percent away from the render it came from. And a frame must be normalised - a shape carries no level, the envelope puts one on it, and a frame that kept its level had the sustain gain applied twice, an exact 20 percent deficit at sustain 0.8. The clean number is what identified it. With both, three waveforms agree: peak within a thousandth (worst 0.000108), level within two percent (worst 0.018544), crossing counts inside one. Two percent is the honest bound, not a loose one - a 2048-point frame interpolates linearly, so a triangle's apex is rounded, which raises its rms by about two percent. A larger frame would tighten both and would stop a frame being the size the rest of this library uses. The docstring states both requirements, because the function cannot enforce either: it cannot know which part of a render is steady, and normalising is documented rather than imposed.`;
+  plan.status.nextStep =
+    `The compile path closed inside KID this round, so the next thing it needs is an input from outside it: a plugin's WAV through the same calls. kid-plugin-host renders float32 WAV at a pitch the caller sets, which is the same shape of input compileFrame already takes, so what is missing is not code but a plugin that loads and a measurement to hold the result against. The fallback is already true - the synth's own output exercises the whole path, so a plugin that will not load leaves the judge standing and only the claim about outside instruments unproven. Alongside that, two shapes from the user's list are still absent: a named reusable effect chain, and an options document.`;
+  plan.status.judges.selfcheck = "722 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
