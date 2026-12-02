@@ -209,7 +209,15 @@ pub fn convert_sf2_to_kbb(file: &str, name: Option<String>, target_rate: u32, ti
     let Some(smpl_at) = font.smpl_at else {
         return Err(REFUSE_NO_SMPL.into());
     };
-    let target_rate = if target_rate > 0 { target_rate } else { 22050 };
+    // The second fallback, and the one a caller reaches when it names no rate: the number comes from
+    // the options table rather than being written again here, so a .kbo stating a different
+    // conversion rate moves the conversion and the document cannot describe a render this tree
+    // performs another way.
+    let target_rate = if target_rate > 0 {
+        target_rate
+    } else {
+        crate::kbo::default("kbbTargetRate") as u32
+    };
     let tier_num = match tier {
         "raw" => 0,
         "lossless" => 1,

@@ -1963,6 +1963,62 @@ if (!appliedRounds.includes(ROUND67)) {
   plan.status.judges.rustUnitTests = "132 in the decoder crate, and 5 in the FL host's wave library";
 }
 
+const ROUND68 = "the .kbo becomes a source, and its one declaration is named";
+// ---------------------------------------------------------------- ROUND68
+if (!appliedRounds.includes(ROUND68)) {
+  appliedRounds.push(ROUND68);
+  // ROUND67 made three of the six render conditions readable by the .kbw writer and said so. What it
+  // left was the harder half of the same sentence: a table is a source only when the thing that
+  // renders asks it, and two of the three remaining fields were not being asked by anything.
+  //
+  // The first obstacle was structural rather than arithmetic. A .kbo could be read from the command
+  // line (`kb read kbo <path>`) and by code inside the crate, but there was no op - and an op is the
+  // one shape the JS bridge can call. So the tool surface could not ask the container anything, and
+  // the JS side had no way to reach the number it needed. `library_format op=kbo` is that door now:
+  // with a path it reads the file, without one it answers with the table this tree falls back to,
+  // obtained by writing an empty document and reading it back - so a caller sees the file they would
+  // get rather than a second copy of the numbers kept in step by hand.
+  //
+  // Two fields found their reader through it. `kbbTargetRate` is read at both of the conversion's
+  // fallbacks (the dispatch that decides the rate, and convert_sf2_to_kbb's own defensive zero), so a
+  // document stating 11025 moves the conversion instead of describing a different one - and the Rust
+  // judge writes such a document, reads it back through the op, and checks that the fallback the
+  // conversion reaches for is the same number. `opnaSeconds` describes a renderer that lives on the
+  // JS side, so the reader is there: library_audio asks the op before it hands a duration to the
+  // borrowed OPNA emulation, and remembers the answer for the life of the process because it comes
+  // from a compiled table that cannot change under a running node.
+  //
+  // The sixth field does not get a reader, and the reason is the rule this container was built on: a
+  // field earns its place only if changing it changes the bytes a render writes. `bitDepth` fails that
+  // test today - the WAV and FLAC writers emit one depth, so changing this number would change no
+  // byte - and it is kept because it is the *name* of the depth this tree can produce, which is what
+  // the refusal of 24 rests on; the check now reads it from the table instead of restating 16 so the
+  // two cannot drift apart. It becomes a switch the moment a writer emits a second depth. Recording
+  // which field is a source, which is a declaration, and why is worth more than giving the third one a
+  // reader that would make "has a reader" untrue.
+  //
+  // The judge that keeps the schema honest is a different pair: a tool schema is a literal the model
+  // reads and cannot call a bridge, so the description saying "default 30" and the table saying 30 are
+  // two copies, and selfcheck extracts the number from the prose and compares it to the op's answer.
+  const optionsGoal = plan.goals.find((g) => g.id === "options");
+  if (optionsGoal) {
+    optionsGoal.notes = replaceOnce(
+      optionsGoal.notes,
+      "Three of the six fields have a reader now: write_kbw falls back to the table for the sample rate, the frames one envelope bucket covers and the channel count, so those numbers exist in one place instead of two, and a judge reaches the same value through two different entry points - the default a .kbo reports and the value an empty .kbw is actually written with. The other three fields have no reader yet, and saying which is which is the difference between a table that is a source and a table that is still a description of one.",
+      "Five of the six fields have a reader now. write_kbw falls back to the table for the sample rate, the frames one envelope bucket covers and the channel count; the .kbb conversion reads kbbTargetRate at both of its fallbacks; and the PC-98 duration is read on the JS side, where that renderer lives - library_audio asks the kbo op before handing a duration to the borrowed OPNA emulation. What made the last two possible was structural: a .kbo could be read from the command line and by code inside the crate, but there was no op, and an op is the only shape the JS bridge can call. library_format op=kbo is that door now, and without a path it answers with the table a render falls back to by writing an empty document and reading it back. The sixth field does not get a reader on purpose: bitDepth fails this container's own test - changing it would change no byte, because the WAV and FLAC writers emit one depth - and it stays as the name of the depth this tree can produce, which is what the refusal of 24 rests on, read from the table rather than restated as 16. A reader invented for it would make the claim 'has a reader' untrue, which is worse than a short list.",
+      "options note: five readers and one declaration",
+    );
+  }
+  plan.status.asOf = `2026-12-11 (the .kbo becomes a source: an op entry, two more readers, and one declaration named)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the half of the .kbo it had not reached. ROUND67 made three of the six render conditions readable by the .kbw writer; two of the three left were not being asked by anything, and the first obstacle was structural rather than arithmetic. A .kbo could be read from the command line (kb read kbo) and by code inside the crate, but there was no op - and an op is the one shape the JS bridge can call, so the tool surface could not ask the container anything. library_format op=kbo is that door now: with a path it reads the file, without one it answers with the table a render falls back to, obtained by writing an empty document and reading it back, so a caller sees the file they would get rather than a second copy of the numbers kept in step by hand. Two fields found their reader through it. kbbTargetRate is read at both of the conversion's fallbacks, so a document stating 11025 moves the conversion instead of describing a different one - and the Rust judge writes such a document, reads it back through the op, and checks the fallback the conversion reaches for is the same number. opnaSeconds describes a renderer that lives on the JS side, so its reader is there: library_audio asks the op before handing a duration to the borrowed OPNA emulation, and remembers the answer for the life of the process because it comes from a compiled table. The sixth field does not get a reader, and the reason is the rule the container was built on: a field earns its place only if changing it changes the bytes a render writes. bitDepth fails that test today, since the writers emit one depth, and it stays as the name of the depth this tree can produce - the fact the refusal of 24 rests on - with the check now reading it from the table instead of restating 16. A reader invented for it would make the claim "has a reader" untrue. The last pair that cannot be held together by code is the tool schema, which is a literal the model reads and cannot call a bridge: it says "default 30" and the table says 30, so selfcheck extracts the number from the prose and compares it to the op's answer.`;
+  plan.status.nextStep =
+    `Five of the six render conditions are read now, so the .kbo no longer needs work. Three things remain, in the order their cost rises. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. The kbb conversion's rate has two implementations that do not share a table: the Rust side reads kbo, and deps/decoders/kbb.mjs still types 22050, so a .kbo that moved the rate would move the Rust engine and leave the JS one behind - a cross-engine judge or a retirement is the honest fix, and the retirement is the one this tree keeps choosing. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+  plan.status.judges.selfcheck = "739 assertions, 0 failing";
+  plan.status.judges.rustUnitTests = "134 in the decoder crate, and 5 in the FL host's wave library";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

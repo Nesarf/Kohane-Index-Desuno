@@ -40,6 +40,17 @@ export const library_format =   {
         const bridged = rustBridgeOp("library_format", op, args);
         if (bridged !== null && bridged.handled !== false) return bridged;
       }
+      // The sixth container has no JS implementation on purpose: it was added in Rust, and writing a
+      // JS copy first would create the second implementation this tree keeps retiring. So when the
+      // bridge cannot answer, this branch says that instead of falling through to the unknown-op
+      // list at the end of this function, which would report a real op as a misspelled one.
+      if (op === "kbo") {
+        return {
+          ok: false,
+          op,
+          note: "op=kbo reads the .kbo render conditions, which have no JS copy - the container was added in Rust, and the rust binary is either not on this machine or did not answer",
+        };
+      }
       const packFile = localFormatsFile();
       const builtin = { signatures: FILE_SIGNATURES.length, textExtensions: TEXT_EXTENSIONS.length, zipPackages: Object.keys(ZIP_PACKAGE_FORMATS).length, dshArtifacts: DSH_ARTIFACTS.length };
       const summary = (p) => ({
@@ -837,6 +848,6 @@ export const library_format =   {
         return { ok: true, op, file: packFile, removed: before - next.analyzers.length, local: summary(loadLocalFormats()), note: `removed ${before - next.analyzers.length} local analyzer(s)` };
       }
 
-      return { ok: false, op, note: `unknown op "${args.op}", allowed: kb, list, scan, learn, add, remove, analyzer-add, analyzer-remove, draft, deps, report, deliver, unseal, kpb-install, kpb-list, kpb-verify, kpb-remove, kpb-build` };
+      return { ok: false, op, note: `unknown op "${args.op}", allowed: kbo, kb, list, scan, learn, add, remove, analyzer-add, analyzer-remove, draft, deps, report, deliver, unseal, kpb-install, kpb-list, kpb-verify, kpb-remove, kpb-build` };
     }
   };

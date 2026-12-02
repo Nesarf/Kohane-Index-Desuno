@@ -2282,6 +2282,43 @@ section("the piece's containers");
         channelCount: kbwDefaults.channelCount,
       },
     }));
+
+  // The op entry, which is not the same door as `kb read kbo`: the command line is for tools and for
+  // this test, while an op is the one shape the JS bridge can call. Until this round the container
+  // could be read by anything that already knew its path, and by nothing that wanted to ask what
+  // conditions a render here falls back to.
+  const opParams = path.join(TMP, `kbo-op-${process.pid}.json`);
+  const opRun = (params) => {
+    fs.writeFileSync(opParams, JSON.stringify(params));
+    const r = spawnSync(RUST_BIN, ["op", "library_format", "kbo", opParams], { encoding: "utf8", windowsHide: true });
+    fs.rmSync(opParams, { force: true });
+    let doc = null;
+    try { doc = JSON.parse(String(r.stdout || "")); } catch { doc = null; }
+    return { status: r.status, doc, stderr: String(r.stderr || "") };
+  };
+  const opOf = (doc, key) => (doc && Array.isArray(doc.fields) ? doc.fields.find((f) => f.key === key) : null) || {};
+  const opDefaults = opRun({});
+  ok("the options container answers through an op, not only through the command line",
+    opDefaults.status === 0 && opDefaults.doc !== null && opDefaults.doc.ok === true &&
+      opDefaults.doc.source === "defaults" && Array.isArray(opDefaults.doc.fields) &&
+      opDefaults.doc.fields.length === 6 && opOf(opDefaults.doc, "opnaSeconds").value === 30,
+    JSON.stringify({ status: opDefaults.status, source: opDefaults.doc && opDefaults.doc.source, fields: opDefaults.doc && opDefaults.doc.fields && opDefaults.doc.fields.length, stderr: opDefaults.stderr.slice(0, 200) }));
+
+  const opFile = opRun({ path: path.join(dir, "tranche.kbo") });
+  ok("and reading the piece's file through the op lands on the conditions it states",
+    opFile.status === 0 && opFile.doc !== null && opFile.doc.ok === true && opFile.doc.source === "file" &&
+      opOf(opFile.doc, "waveBucketFrames").value === 288246 && opOf(opFile.doc, "waveBucketFrames").changed === true,
+    JSON.stringify({ status: opFile.status, source: opFile.doc && opFile.doc.source, bucket: opOf(opFile.doc, "waveBucketFrames") }));
+
+  // The one number that cannot be read out of the table where it is documented: a tool schema is a
+  // literal the model reads, and it cannot call a bridge. So the prose says 30 and the table says 30,
+  // and this judge is the one that keeps those two sentences equal. The runtime fallback in
+  // library_audio asks the op, so the prose is the only copy left to check by hand.
+  const opnaProse = String((m.TOOL_INPUT_SCHEMAS.library_audio.properties.seconds || {}).description || "");
+  const opnaStated = /default (\d+)/.exec(opnaProse);
+  ok("the duration the tool description states is the duration the table holds",
+    opnaStated !== null && Number(opnaStated[1]) === opOf(opDefaults.doc, "opnaSeconds").value,
+    JSON.stringify({ description: opnaProse, table: opOf(opDefaults.doc, "opnaSeconds").value }));
 }
 
 section("the plugin host measures a wav");

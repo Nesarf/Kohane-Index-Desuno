@@ -6,7 +6,7 @@
 use crate::json::Json;
 use crate::parsers::fxp::parse_fpch;
 use crate::parsers::kbmedia;
-use crate::{export, kba, kbb, kbi, kpb, mix, peaks, roles, sweep, synth, ztdw};
+use crate::{export, kba, kbb, kbi, kbo, kpb, mix, peaks, roles, sweep, synth, ztdw};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -57,6 +57,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "peaks") => dispatch_peaks(params),
         ("library_audio", "sweep") => dispatch_sweep(params),
         ("library_audio", "export") => dispatch_export(params),
+        ("library_format", "kbo") => dispatch_kbo(params),
         ("library_format", "kpb-build") => dispatch_kpb_build(params),
         ("library_format", "kpb-verify") => dispatch_kpb_verify(params),
         ("library_audio", "kbi") => dispatch_kbi(params),
@@ -259,7 +260,9 @@ fn dispatch_kbb(params: &Json) -> Json {
         }
         let name = str_arg(params, "title");
         let name_opt = if name.is_empty() { None } else { Some(name) };
-        let rate = num_arg(params, "targetRate").map(|n| n as u32).unwrap_or(22050);
+        let rate = num_arg(params, "targetRate")
+            .map(|n| n as u32)
+            .unwrap_or(kbo::default("kbbTargetRate") as u32);
         let tier = str_arg(params, "tier");
         let tier = if tier.is_empty() { "adpcm".to_string() } else { tier };
         return match kbb::convert_sf2_to_kbb(&source, name_opt, rate, &tier) {
@@ -1084,6 +1087,50 @@ fn num_arg_value(value: &Json) -> Option<f64> {
     match value {
         Json::Num(n) => Some(*n),
         _ => None,
+    }
+}
+
+// op=kbo: the sixth container's op entry. A .kbo could already be read from the command line
+// (`kb read kbo <path>`) and by code inside the crate, but not through an op - and an op is the one
+// shape the JS bridge can call, so a page had no way to ask what conditions this tree renders under.
+// `path` names a file to read; without one the answer is the table a render falls back to, obtained
+// by writing an empty document and reading it back, so a caller sees the file they would get rather
+// than a second copy of the same numbers kept in step by hand.
+fn dispatch_kbo(params: &Json) -> Json {
+    let fail = |note: String| {
+        Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbo")),
+            ("note", Json::str(note)),
+        ])
+    };
+    let path = str_arg(params, "path");
+    let bytes = if path.is_empty() {
+        match kbo::write_kbo(&Json::obj(Vec::<(&str, Json)>::new())) {
+            Ok(b) => b,
+            Err(e) => return fail(e),
+        }
+    } else {
+        match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => return fail(format!("cannot read {path}: {e}")),
+        }
+    };
+    match kbo::read_kbo(&bytes) {
+        Ok(table) => {
+            let mut fields = vec![("ok", Json::Bool(true)), ("op", Json::str("kbo"))];
+            if path.is_empty() {
+                fields.push(("source", Json::str("defaults")));
+                fields.push(("note", Json::str("no path: these are the conditions a render falls back to here, written out as the file that states them")));
+            } else {
+                fields.push(("source", Json::str("file")));
+                fields.push(("path", Json::str(&path)));
+                fields.push(("bytes", Json::int(bytes.len() as i64)));
+            }
+            fields.push(("fields", table.get("fields").cloned().unwrap_or(Json::Null)));
+            Json::obj(fields)
+        }
+        Err(e) => fail(e),
     }
 }
 
@@ -2008,6 +2055,61 @@ mod tests {
         let r = dispatch("library_audio", "kbb", &parse("{}"));
         assert_eq!(r.get("ok").unwrap().render(), "false");
         assert_eq!(r.get("note").unwrap().render(), "\"kbb needs a .kbb path to read, or --out with --source to convert a SoundFont\"");
+    }
+
+    #[test]
+    fn the_options_container_answers_without_a_file() {
+        // The .kbo had no op at all until this round: it could be read by code inside the crate and
+        // by nothing outside it, which is what a description with no reader looks like from the
+        // outside. So this judge is not the round trip - kbo.rs holds those - but that the dispatch
+        // reaches the container and says where its numbers came from.
+        let r = dispatch("library_format", "kbo", &parse("{}"));
+        assert_eq!(r.get("ok").unwrap().render(), "true");
+        assert_eq!(r.get("source").unwrap().render(), "\"defaults\"");
+        let Json::Arr(fields) = r.get("fields").unwrap() else {
+            panic!("fields is not a list");
+        };
+        assert_eq!(fields.len(), 6);
+        let pick = |key: &str| -> String {
+            let wanted = format!("\"{key}\"");
+            fields
+                .iter()
+                .find(|f| f.get("key").unwrap().render() == wanted)
+                .map(|f| f.get("value").unwrap().render())
+                .unwrap_or_default()
+        };
+        assert_eq!(pick("sampleRate"), "44100");
+        assert_eq!(pick("kbbTargetRate"), "22050");
+        assert_eq!(pick("opnaSeconds"), "30");
+    }
+
+    #[test]
+    fn a_stated_conversion_rate_moves_the_conversion() {
+        // The claim worth judging: the .kbb conversion's fallback is this table's number rather than
+        // a second 22050 typed into another file, so a document that states 11025 can move it. The
+        // conversion itself needs a SoundFont, so what is checked here is that the two ends of that
+        // channel are one number - the op reports what the file says, and the fallback the conversion
+        // reaches for is the table's.
+        let path = std::env::temp_dir().join(format!("kbo-rate-{}.kbo", std::process::id()));
+        let bytes = kbo::write_kbo(&parse(r#"{"kbbTargetRate":11025}"#)).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let shown = path.to_string_lossy().to_string();
+        let params = Json::obj(vec![("path", Json::str(&shown))]);
+        let r = dispatch("library_format", "kbo", &params);
+        assert_eq!(r.get("ok").unwrap().render(), "true");
+        assert_eq!(r.get("source").unwrap().render(), "\"file\"");
+        assert_eq!(r.get("bytes").unwrap().render(), format!("{}", bytes.len()));
+        let Json::Arr(fields) = r.get("fields").unwrap() else {
+            panic!("fields is not a list");
+        };
+        let rate = fields
+            .iter()
+            .find(|f| f.get("key").unwrap().render() == "\"kbbTargetRate\"")
+            .expect("kbbTargetRate is in the table");
+        assert_eq!(rate.get("value").unwrap().render(), "11025");
+        assert_eq!(rate.get("changed").unwrap().render(), "true");
+        assert_eq!(kbo::default("kbbTargetRate"), 22050.0);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

@@ -52,7 +52,12 @@ pub fn tools() -> Vec<ToolSurface> {
         // are real and the wasm surface exports three of them, but rust-core and wasm are the goals
         // that record that, not this map. A registry that lists an op the tool does not have is
         // worse than a short one: it is what a later round reads before deciding nothing is left.
-        ToolSurface { name: "library_format", rust_ops: &["kpb-build", "kpb-verify"], dispatched: &["kpb-build", "kpb-verify"] },
+        // kbo is the first name added to this list since the three parsers left it, and it arrives
+        // the other way round: a real op that answers from the sixth container, rather than a
+        // capability listed in a field that names operations. The container could be read from the
+        // command line already; what it lacked was an op, which is the only shape the JS bridge can
+        // call, so a page could not ask it anything.
+        ToolSurface { name: "library_format", rust_ops: &["kbo", "kpb-build", "kpb-verify"], dispatched: &["kbo", "kpb-build", "kpb-verify"] },
         ToolSurface { name: "library_plugin", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_sessions", rust_ops: &[], dispatched: &[] },
         ToolSurface { name: "library_decrypt", rust_ops: &[], dispatched: &[] },
@@ -121,8 +126,8 @@ mod tests {
         // This used to read `fmt.rust_ops.len() == 5`, and it passed for three rounds while three
         // of those five names were parsers that no op of this tool could reach. A count says
         // nothing about what the names mean; the assertion is about the names now.
-        assert_eq!(fmt.rust_ops, &["kpb-build", "kpb-verify"]);
-        assert_eq!(fmt.dispatched, &["kpb-build", "kpb-verify"]);
+        assert_eq!(fmt.rust_ops, &["kbo", "kpb-build", "kpb-verify"]);
+        assert_eq!(fmt.dispatched, &["kbo", "kpb-build", "kpb-verify"]);
     }
 
     #[test]

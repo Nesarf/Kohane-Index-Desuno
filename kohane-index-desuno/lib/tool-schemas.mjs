@@ -264,7 +264,7 @@ export const TOOL_INPUT_SCHEMAS = {
       "properties": {
           "op": {
               "type": "string",
-              "description": "kb | list | scan | learn | add | remove | analyzer-add | analyzer-remove | draft | deps | report | deliver | unseal | kpb-install | kpb-list | kpb-verify | kpb-remove | kpb-build"
+              "description": "kbo | kb | list | scan | learn | add | remove | analyzer-add | analyzer-remove | draft | deps | report | deliver | unseal | kpb-install | kpb-list | kpb-verify | kpb-remove | kpb-build"
           },
           "dir": {
               "type": "string",

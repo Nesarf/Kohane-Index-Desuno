@@ -35,6 +35,24 @@ import { renderOpna } from "../../deps/external.mjs";
 import { spawn } from "node:child_process";
 import { synthesize } from "../../deps/decoders/synth.mjs";
 
+// The PC-98 duration is a render condition, and this tree keeps its conditions in one table. Asking
+// the `kbo` op for the fallback instead of typing 30 again is what makes that table a source on this
+// path rather than a description of it: change the table and this follows. The answer is remembered
+// for the life of the process because it comes from the compiled table, which cannot change under a
+// running node. A bridge that cannot answer leaves the literal as the last resort, and the tool
+// schema - which cannot call a bridge - states the same number, which is the one pair a judge has to
+// hold together by hand.
+let opnaSecondsFromTable = 0;
+function opnaFallbackSeconds() {
+  if (opnaSecondsFromTable > 0) return opnaSecondsFromTable;
+  const table = rustBridgeOp("library_format", "kbo", {});
+  const fields = table && Array.isArray(table.fields) ? table.fields : [];
+  const entry = fields.find((f) => f && f.key === "opnaSeconds");
+  const value = entry ? Number(entry.value) : NaN;
+  opnaSecondsFromTable = Number.isFinite(value) && value > 0 ? value : 30;
+  return opnaSecondsFromTable;
+}
+
 export const library_audio =   {
     name: "library_audio",
     description: "Measure audio the way a waveform display needs it, and spread the work over the machine's cores instead of leaving one of them to sweat. op=peaks reads one PCM WAV or AIFF and returns a min/max envelope (the shape a waveform viewer draws) plus the format facts: channels, sample rate, bit depth, frame count. op=sweep walks a directory and measures every audio file it finds through a worker pool, one repository-sized batch at a time, reporting how many cores it actually used and, with compare:true, what the same work costs on a single core. op=info reports the cores available, the pool's task table and the containers this reader decodes. Compressed formats are not decoded here - the answer says so rather than guessing. Local read only: nothing is written and nothing is uploaded.",
@@ -569,7 +587,8 @@ export const library_audio =   {
         if ([".m", ".m2", ".pmd", ".m26", ".s98"].includes(ext)) {
           try {
             const staged = path.join(os.tmpdir(), `kohane-opna-${Date.now()}.wav`);
-            const rendered = renderOpna(String(args.path), { out: staged, seconds: Number(args.seconds) || 30 });
+            const seconds = Number(args.seconds) || opnaFallbackSeconds();
+            const rendered = renderOpna(String(args.path), { out: staged, seconds });
             return Object.assign({ ok: true, op, path: args.path, borrowed: true }, rendered);
           } catch (e) {
             return { ok: false, op, note: String((e && e.message) || e) };

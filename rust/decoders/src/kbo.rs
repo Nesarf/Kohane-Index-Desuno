@@ -22,13 +22,22 @@ use crate::parsers::kbmedia::{open, seal};
 /// One render condition: the name written into the document, the value this tree falls back to,
 /// and why the field exists at all.
 ///
-/// The defaults are the same numbers the renderers reach for - synth and kbs and the mix dispatch
-/// chain all settle on 44100, the writers emit 16 bits and no other depth, a .kbw takes 512
-/// buckets over one channel, a .kbb conversion lands on 22050, and the PC-98 path stops at 30
-/// seconds. They are restated here rather than imported because the renderers take them as inline
-/// literals; a later round that makes the renderers read this table is what turns the restatement
-/// into the single source, and until then this table is a description that the judges below hold
-/// to the numbers, not a switch the renderers obey.
+/// The defaults are the numbers the renderers fall back to: 44100 Hz, 16 bits, 512 frames per
+/// envelope bucket over one channel, 22050 Hz for a .kbb conversion, and 30 seconds for the PC-98
+/// path. Four of the six are read rather than restated - the .kbw writer takes the rate, the bucket
+/// size and the channel count, and the .kbb conversion takes its rate at both of its fallbacks - so
+/// changing a number here changes what a render produces, and a document stating another value moves
+/// the render instead of describing a different one.
+///
+/// Two of the six do not move bytes today, and each for a reason worth stating rather than hiding.
+/// `bitDepth` is read by `check` and by nothing else: the writers emit one depth, so this field is
+/// the name of the depth this tree can produce, and the check that refuses the others asks this table
+/// which that is. It becomes a switch the moment a writer emits a second depth; until then a .kbo
+/// saying 24 would describe a render that cannot happen, which is why that value is refused by name.
+/// `opnaSeconds` describes a renderer that lives on the JS side, so its reader is there: library_audio
+/// asks for it through the `kbo` op before it hands a duration to the borrowed OPNA emulation, and the
+/// default written into the tool schema has to be the same number because a schema cannot call a
+/// bridge. Those two copies are the only remaining pair that a judge has to hold together by hand.
 const FIELDS: [(&str, f64, &str); 6] = [
     (
         "sampleRate",
@@ -108,9 +117,13 @@ fn check(key: &str, value: &Json) -> Result<f64, String> {
             }
         }
         "bitDepth" => {
-            if n != 16.0 {
+            // The bound is read from the table rather than restated: the point of this field is that
+            // one number says which depths this tree can produce, and the check that refuses the
+            // others has to be the same number or the two can drift apart.
+            if n != default("bitDepth") {
                 return Err(format!(
-                    "not a kohane options (bitDepth {n} is not 16 - the WAV and FLAC writers emit no other depth)"
+                    "not a kohane options (bitDepth {n} is not {} - the WAV and FLAC writers emit no other depth)",
+                    default("bitDepth")
                 ));
             }
         }
