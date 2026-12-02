@@ -1731,6 +1731,89 @@ if (!appliedRounds.includes(ROUND64)) {
   plan.status.judges.selfcheck = "722 assertions, 0 failing";
 }
 
+const ROUND65 = "the render conditions are a document now, and the sixth container is the first one added rather than ported";
+// ---------------------------------------------------------------- ROUND65
+if (!appliedRounds.includes(ROUND65)) {
+  appliedRounds.push(ROUND65);
+  // The list from the user has five shapes in it - plugins, instruments, wavetables, arrangement,
+  // options - and four of them already existed. Options did not, and it was the vaguest of the five,
+  // so the round started by measuring rather than by designing: a survey found eleven KOHANE_*
+  // environment variables read across the tree, plus nine kinds of hardcoded render parameter.
+  //
+  // The survey produced the one distinction that made the container narrow enough to be honest. Some
+  // of those numbers change the bytes a render writes - the sample rate every fallback settles on,
+  // the only bit depth the writers emit, the frames one envelope bucket covers, the rate a .kbb
+  // conversion resamples to, the duration the PC-98 path stops at. Others change only how long a run
+  // takes or which files it finds: parallelism, plugin search roots, scan limits. The second group is
+  // a deployment fact that library_detect already reports, so it stays out. Six fields remain, and
+  // every one of them can be pointed at a call site that would write different bytes.
+  //
+  // Three decisions shaped the format itself:
+  //   - the file carries values and the code carries the reasons. Each field's one-line explanation
+  //     lives in the field table and is only ever read back from there, so a reason cannot fall out of
+  //     date inside a document written last year. read_kbo merges both, which is what finally answers
+  //     "what conditions does this tree render under, and why" - a question nothing could answer
+  //     before this round.
+  //   - a field may only hold a value some writer here produces. 24-bit audio is refused by name
+  //     because the WAV and FLAC writers have no other depth; a document claiming it would describe a
+  //     render this tree cannot perform.
+  //   - a misspelled key is refused on both the write and the read path. Every other writer in this
+  //     family drops what it does not recognise, which is right for a score whose instruments map
+  //     grows; here a dropped key is a typo silently becoming its default while the document claims to
+  //     say what happened.
+  //
+  // This is the first container in the family with no JS original, and that changes what can be
+  // judged. The other five are held byte-exact against deps/decoders/kb-media.mjs; there is nothing
+  // to hold this one against, and writing a JS copy first would create the second implementation this
+  // tree keeps retiring. So its judges are internal - a round trip, the defaults, four refusals - and
+  // the file header says so rather than letting a reader assume the usual contract.
+  //
+  // One field name and one bound were wrong on the first attempt and both were caught by the piece
+  // rather than by a test. The sketch called the field waveBucketSize with a limit of 20,000, copied
+  // from the bucket COUNT limit; in a .kbw the number is frames per bucket, and this repository's own
+  // envelope covers 288,246 of them. A limit borrowed from the neighbouring concept would have
+  // refused the piece's own file. It is waveBucketFrames now, with no upper bound worth writing.
+  //
+  // What makes the document worth reading is that its claims can be checked from the other side:
+  // design/tranche/tranche.kbo says 44,100 Hz, 288,246 frames per bucket and one channel, and
+  // design/tranche/tranche.kbw is where those three numbers actually landed. Four judges hold it -
+  // the six fields, that cross-check, a misspelled key refused by name, and a depth no writer emits
+  // refused rather than written down.
+  if (!plan.goals.some((g) => g.id === "options")) {
+    plan.goals.push({
+      id: "options",
+      title: "The render conditions are a document: a .kbo states what a render writes, and why each condition is what it is",
+      scope: "capability",
+      status: "done",
+      parent: "standalone",
+      after: [],
+      source: "rust/decoders/src/kbo.rs header comment",
+      notes: "The sixth container in the kb family, and the first one this repository added rather than ported from deps/decoders/kb-media.mjs - which is why its judges are internal (a round trip, the defaults, four refusals) instead of byte-equality against a JS original that does not exist. It holds six render conditions and the rule for what may be a field is narrow: a field earns its place only if changing it changes the bytes a render writes, so the sample rate, the only bit depth the writers emit, the frames per envelope bucket, the .kbw channel count, the .kbb conversion rate and the PC-98 duration are in, while parallelism and plugin search roots stay out where library_detect reports them as deployment facts. The file carries values and the code carries the reasons, and read_kbo merges both, so the one-line explanation of a field cannot fall out of date inside a file written last year - and a single command now answers what conditions this tree renders under and why each is what it is. A value outside what some writer here produces is refused by name, and so is a misspelled key on both the write and the read path, because every other writer in this family drops what it does not recognise and here a dropped key is a typo silently becoming a default. design/tranche/tranche.kbo is the piece's own statement of its conditions - 44,100 Hz, 16-bit, 288,246 frames per bucket, one channel, 22050 Hz conversion, 30 seconds - and three of those are checked against the values tranche.kbw actually carries, so the document is held by the thing it describes rather than by itself. Nothing reads a .kbo yet: the renderers still reach for inline literals, and making them read this table is the step that turns a description into a source.",
+      touches: [
+        "design/tranche/README.md",
+        "design/tranche/tranche.kbo",
+        "rust/decoders/src/kbo.rs",
+        "rust/decoders/src/lib.rs",
+        "rust/decoders/src/main.rs",
+        "rust/decoders/src/parsers/kbmedia.rs",
+        "tools/selfcheck.mjs",
+        "tools/update-plan.mjs",
+      ],
+      verifiedBy: ["rust/decoders/src/kbo.rs tests", "tools/selfcheck.mjs"],
+    });
+  }
+  plan.status.goals = { total: 14, done: 13, open: 1 };
+  plan.status.openIds = ["host"];
+  plan.status.asOf = `2026-12-11 (the render conditions are a document, and the piece's own .kbo is checked against its envelope)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the last empty square on the user's list, and the round started by measuring rather than by designing. Options were the vaguest of the five shapes, so a survey came first: eleven KOHANE_* environment variables read across the tree and nine kinds of hardcoded render parameter, none of them listed anywhere a caller could see. The survey produced the distinction that kept the container honest - some of those numbers change the bytes a render writes, and others only change how long a run takes or which files it finds. Parallelism and plugin search roots are deployment facts library_detect already reports, so they stay out and six fields remain. Three decisions shaped the format. The file carries values and the code carries the reasons, and read_kbo merges both, because a field's explanation copied into a file written last year goes stale while the same explanation in a field table cannot - and that merge is what finally answers which conditions this tree renders under and why each is what it is. A field may only hold a value some writer here produces, so 24-bit audio is refused by name rather than written into a document claiming a render this tree cannot perform. And a misspelled key is refused on both paths, because every other writer in this family drops what it does not recognise and here a dropped key is a typo silently becoming a default. This is the first container with no JS original, which changes what can be judged: the other five are held byte-exact against deps/decoders/kb-media.mjs, there is nothing to hold this one against, and writing a JS copy first would create the second implementation this tree keeps retiring - so its judges are internal and its header says so. The piece caught two mistakes the tests would not have: the field was going to be called waveBucketSize with a 20,000 limit copied from the bucket COUNT, while in a .kbw the number is frames per bucket and this repository's own envelope covers 288,246 of them, so a limit borrowed from the neighbouring concept would have refused the piece's own file. It is waveBucketFrames now with no upper bound worth writing. design/tranche/tranche.kbo is the piece's statement of its own conditions, 158 bytes, and three of its values are checked against tranche.kbw rather than against the table that produced them. Nothing reads a .kbo yet - the renderers still reach for inline literals - and that is what the next round is for.`;
+  plan.status.nextStep =
+    `The .kbo exists and nothing consumes it, which is the one thing to fix before adding another shape. Nine call sites still reach for inline literals where the table now names them, and the honest order is to make one of them read the table and let a judge prove the value moved with it - the sample rate is the largest and the .kbw path is the smallest, so start with the .kbw writer and its 512 frames per bucket. Two other things stay open and neither blocks that: a named reusable effect chain (bus effects are still declared inline in a .kbm and cannot be described once and reused), and the plugin input that host has been waiting for, where a real plugin renders a WAV through kid-plugin-host and that WAV goes into compileFrame - this machine has ten VST3 plugins and a rendered TDR Nova file measured at 0.5 peak and 439.5 Hz, so the code path is not the missing piece.`;
+  plan.status.judges.selfcheck = "726 assertions, 0 failing";
+  plan.status.judges.rustUnitTests = "130 in the decoder crate, and 5 in the FL host's wave library";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
