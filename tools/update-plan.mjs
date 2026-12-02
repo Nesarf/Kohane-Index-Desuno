@@ -2080,6 +2080,33 @@ if (!appliedRounds.includes(ROUND68F)) {
   plan.status.asOf = `2026-12-11 (the .kbo becomes a source: an op entry, two more readers, and one declaration named)`;
 }
 
+const ROUND69 = "the todo list was rewritten against the disk, and it is not in the repository at all";
+// ---------------------------------------------------------------- ROUND69
+if (!appliedRounds.includes(ROUND69)) {
+  appliedRounds.push(ROUND69);
+  // TODO.md claimed selfcheck 333/333, 16 tools and E: as the project root - a year behind, and
+  // self-contradicting: one paragraph said CHANGELOG.md had been added, the next listed it as a todo.
+  // Three agents rechecked every entry against code or a read-only command on disjoint sections, and
+  // what came back is in the file: five entries had finished, three had their premises change.
+  //
+  // The mechanism is worth recording more than the rewrite: TODO.md sits on line 46 of .gitignore and
+  // has never been tracked, so no checker reads it and no run can fail because of it. A document
+  // nobody checks is a document that drifts, and this one drifted for a whole year while telling a
+  // reader to look for the project on a drive it had not been on since.
+  //
+  // The rewrite also corrected two things in itself. It first reported that CHANGELOG.md does not
+  // exist, having looked only at the repository root - it exists inside the package, and a single
+  // check that stops at the first place it looked is how this document got its wrong numbers in the
+  // first place. And the .kbb entry was wrong in both directions: the JS write path was already
+  // retired, so there was nothing to retire, while the actual defect is narrower - deps/decoders/
+  // kbb.mjs still types 22050 where the Rust side reads kbo.
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the todo list itself, which turned out to be the largest drift in the repository. It claimed selfcheck 333/333, 16 tools and E: as the project root - a year behind - and it contradicted itself: one paragraph said CHANGELOG.md had been added, the next listed it as a todo. Three agents rechecked every entry against code or a read-only command, on disjoint sections, and the file was rewritten around what came back. Five entries had finished (long-tail borrowing, kohaneName self-reporting, decode: none on the video side, the memory daemon probe, CHANGELOG/CONTRIBUTING) and are now listed with the evidence for why they left. Three had their premises change: library_adb has a device attached now, so the log shows devices and info-cpu succeeding and install failing once while pull/launch/screenshot were never tried; sha256File already samples large files by size plus head and tail rather than reading them whole; and .fxb does exist here - 2,212 of them under D:\\Sylenth1 as CcnK + FBCh - so "no sample on this machine" was only true of the research corpus. The very mechanism is worth more than the rewrite: TODO.md sits on line 46 of .gitignore and has never been tracked, so no checker reads it and no run can fail because of it, which is exactly how a document drifts for a year while telling a reader to look for the project on a drive it had not been on since. The rewrite also caught two of its own mistakes, both worth keeping: it first reported CHANGELOG.md missing because it looked only at the repository root (it is inside the package), and it called the .kbb converter a duplicate awaiting retirement when the JS write path had already been retired and the converter's only remaining caller is three selfcheck judges where it serves as the second implementation - so the real defect is narrower, deps/decoders/kbb.mjs still typing 22050 where the Rust side reads kbo. Two dead imports fell out of that check (core.mjs imported four kbb names and called none; library_audio.mjs imported two more), and the tranche-build header was still saying 150 BPM / 409.6 s against const BPM = 148.`;
+  plan.status.nextStep =
+    `The todo list is accurate again, so the next step is one of its entries rather than a survey. Three in the order their cost rises. The .kbb converter: deps/decoders/kbb.mjs types 22050 where the Rust side now reads kbo, and its only caller is the cross-engine judges - so either it reads the table too, or the judges say out loud that one side is pinned and why. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
