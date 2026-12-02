@@ -1597,6 +1597,61 @@ if (!appliedRounds.includes(ROUND61)) {
   plan.status.judges.selfcheck = "715 assertions, 0 failing";
 }
 
+const ROUND62 = "a rendered buffer compiles into one cycle, which is what a plugin has to become";
+// ---------------------------------------------------------------- ROUND62
+if (!appliedRounds.includes(ROUND62)) {
+  appliedRounds.push(ROUND62);
+  // The user settled COMPILE on the first reading and gave the shape it belongs to: KID should have
+  // its own plugins, instruments, wavetables, arrangement and options - the things every DAW has -
+  // and should also be able to take plugins and instruments from outside.
+  //
+  // Measured against the tree, most of that list is already there, and the part that is not is the
+  // one COMPILE is about. Arrangement is deps/decoders/daw.mjs (.kbd: tracks, clips in bars, gain,
+  // pan, cutoff and morph automation) with the mixer's routing beside it in .kbm. Instruments are
+  // synth.mjs (four oscillators, four modulated modes, filter, pitch ramp, samples) with .kbi for a
+  // converted instrument and .kbb for a sampled bank, and LM4's kits read directly. Wavetables are
+  // 373 catalogue shapes over eight layers plus nine 64-frame scan tables. What is missing is the
+  // effect as a loadable node - mix.mjs carries `implementedEffectKinds = new Set(["reverb",
+  // "delay"])`, two strings, because an effect is a branch rather than a thing - and an options
+  // document. Those are the next two shapes, and this round is neither.
+  //
+  // What it is: the verb that makes COMPILE possible at all. Everything a plugin produces is a
+  // buffer - any length, any pitch, any starting phase - and everything KID stores is a cycle. So
+  // wavetable.compileFrame takes a rendered buffer and returns one frame of FRAME_SIZE points, with
+  // two steps that make it a compilation rather than a crop:
+  //   - the frame starts at a rising zero crossing, so two frames of the same shape taken at
+  //     different moments are comparable;
+  //   - the frame is resampled to hold exactly one period of the measured frequency, so the pitch is
+  //     gone and only the shape remains. The frequency is measured by the module's own
+  //     measureFrequency when the caller does not know what pitch a plugin was driven at.
+  //
+  // Three judges, and the first is the one that says the pitch was actually removed rather than
+  // cropped: the same sine rendered an octave apart compiles to the same 2048-point frame, worst
+  // difference 0.0373 - which is the difference between resampling at 168.6 samples per period and
+  // at 84.3, not a difference in shape. The second counts rising zero crossings with the count
+  // wrapped, because the frame starts on the crossing and seeding from zero would count the start
+  // twice; it reads 1. The third compiles silence and is refused with the question that failed.
+  //
+  // The second judge was wrong on its first run and the number is worth keeping: it read 2, and the
+  // code was right - a frame that begins just above zero passes through the negative half once and
+  // comes back, so a naive count sees the start and that return as two crossings. Wrapping the count
+  // is what makes one period read as one.
+  const hostGoal2 = plan.goals.find((g) => g.id === "host");
+  if (hostGoal2) {
+    hostGoal2.notes = hostGoal2.notes.replace(
+      `COMPILE is still the open question and still the user's.`,
+      `COMPILE was settled by the user, and the shape it belongs to was given at the same time: KID should have its own plugins, instruments, wavetables, arrangement and options, the things every DAW has, and take plugins and instruments from outside as well. Measured against the tree, most of that list exists - arrangement is deps/decoders/daw.mjs with the mixer's routing in .kbm, instruments are synth.mjs plus .kbi and .kbb, wavetables are 373 catalogue shapes and nine scan tables - and what is missing is the effect as a loadable node (mix.mjs still carries two strings in a Set) and an options document. COMPILE's first reading needs neither to start: everything a plugin produces is a buffer and everything KID stores is a cycle, so wavetable.compileFrame takes a rendered buffer and returns one frame of 2048 points, aligned to a rising zero crossing and resampled to hold exactly one period. The frequency is measured from the buffer when the caller does not know what pitch a plugin was driven at. Three judges hold it, and the first is the one that matters: the same sine rendered an octave apart compiles to the same frame, worst difference 0.0373, which is the difference between two resampling densities rather than a difference in shape.`
+    );
+  }
+  plan.status.asOf = `2026-12-08 (COMPILE is settled on compiling externally-rendered sound into KID's own data, and one cycle is the first of it)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the round after the user answered COMPILE, and the answer came with the shape it sits in. KID should have its own plugins, instruments, wavetables, arrangement and options, and take outside plugins and instruments too. Measured against the tree, that list is mostly built: arrangement is daw.mjs with clips in bars and four automation lanes, the mixer's routing lives in .kbm, instruments are synth.mjs over .kbi and .kbb, wavetables are 373 catalogue shapes across eight layers plus nine scan tables. Two things are missing and neither is this round: an effect that is a loadable node rather than a branch (mix.mjs holds two strings in a Set), and an options document. This round is the verb COMPILE needs first. Everything a plugin renders is a buffer of any length at any pitch; everything KID stores is one cycle. compileFrame takes that buffer and returns 2048 points, aligned to a rising zero crossing so frames of one shape are comparable, and resampled to hold exactly one period so the pitch is gone - with the frequency measured from the buffer when the caller does not know what pitch a plugin was driven at. Three judges: the same sine an octave apart compiles to the same frame at a worst difference of 0.0373, which is two resampling densities rather than two shapes; the frame crosses zero upward once; and silence is refused by name. The crossing judge read 2 on its first run and the code was right - a frame starting just above zero passes through the negative half once and returns, so a naive count sees two; wrapping the count makes one period read as one.`;
+  plan.status.nextStep =
+    `The two shapes COMPILE's first reading needs before an outside plugin can become KID data are now named: an effect that is a loadable node rather than two strings in a Set, and an options document. The node comes first, because it is the one the mixer already almost has - a bus already declares an effects list of kind and params, and what it cannot do is accept a kind it had not compiled in. The piece to judge is narrow: a node description loaded from a document must execute through the mixer and produce the same samples as the same effect driven directly, and an unregistered kind must be refused with the kinds that are registered. That is a container question before it is a DSP question, which is the same order .kbi and .kbb arrived in.`;
+  plan.status.judges.selfcheck = "718 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
