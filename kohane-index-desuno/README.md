@@ -42,7 +42,7 @@ node tools/check-portability.mjs  # no Windows-only assumptions, no shell string
 node tools/check-isolation.mjs    # this checkout and the sibling build may read, never write, each other
 ```
 
-`npm run verify` runs the four checks and then the regression harness. The sibling build is declared
+`npm run verify` runs the seven checks and then the regression harness. The sibling build is declared
 locally (`KOHANE_SIBLING` or `.isolation.local.json` beside the checkout) so no shipped file has to
 name a machine-specific path; `check-isolation.mjs snapshot` / `verify` additionally hash the
 checkout, the sibling tree and the Library index, so a session can prove that running the tests
