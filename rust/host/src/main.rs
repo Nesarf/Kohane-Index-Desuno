@@ -87,8 +87,29 @@ fn measure_wav(path: &str) -> Option<(f32, f64, usize, usize, u32)> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let plugin_path = args
-        .next()
+    // A mode that takes no plugin at all. The goal's own rule is that a render is judged by the file
+    // it produced rather than by the host that produced it, and that rule is only worth something if
+    // the measurement can run without a plugin beside it - which is also the only half of this
+    // program a suite without FL's DLLs could ever hold.
+    let first = args.next();
+    if first.as_deref() == Some("--measure") {
+        let Some(wav) = args.next() else {
+            eprintln!("usage: kohane-plugin-host --measure <wav>");
+            std::process::exit(2);
+        };
+        let Some((peak, rms, crossings, frames, rate)) = measure_wav(&wav) else {
+            eprintln!("no readable float32 WAV at {wav}");
+            std::process::exit(4);
+        };
+        let seconds = if rate > 0 { frames as f64 / rate as f64 } else { 0.0 };
+        let crest = if rms > 0.0 { peak as f64 / rms } else { 0.0 };
+        let hz = if seconds > 0.0 { crossings as f64 / seconds } else { 0.0 };
+        println!(
+            "{{\"peak\":{peak:.9},\"rms\":{rms:.9},\"crest\":{crest:.9},\"crossings\":{crossings},\"frames\":{frames},\"sampleRate\":{rate},\"seconds\":{seconds:.9},\"hz\":{hz:.6}}}"
+        );
+        return;
+    }
+    let plugin_path = first
         .unwrap_or_else(|| r"C:\Program Files\Common Files\VST3\TDR Nova.vst3".to_string());
     let out_path = args
         .next()

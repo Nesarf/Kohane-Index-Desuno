@@ -37,6 +37,14 @@ jobs:
         working-directory: rust/decoders
         run: cargo build --release
 
+      # The plugin host's measurement half is judged by selfcheck, so the binary has to exist on the
+      # runner. Only the measurement runs there: loading a plugin needs FL's own DLLs, which a runner
+      # does not have, and measuring a produced file is the half the goal itself says a render must be
+      # judged by anyway.
+      - name: build the plugin host
+        working-directory: rust/host
+        run: cargo build --release
+
       # The workstation is a WinUI project, and until this step existed nothing on CI compiled it.
       # The entry point matters more than the project does: `dotnet build` does not carry Visual
       # Studio's WindowsAppSDK targets, so it dies in MarkupCompilePass1 with zero-byte .g.cs files

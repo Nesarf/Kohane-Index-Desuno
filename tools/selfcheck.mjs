@@ -32,6 +32,11 @@ const TMP = process.env.KOHANE_HARNESS_TMP
 // in a CI checkout, with KOHANE_RUST_BIN still able to override it.
 const RUST_BIN = process.env.KOHANE_RUST_BIN ||
   path.join(ROOT, "rust", "decoders", "target", "release", "kohane-decoder.exe");
+// The plugin host's measurement half, built by its own step in the workflow. Loading a plugin needs
+// FL's own DLLs, which a runner does not have; measuring a WAV needs nothing beside it, and that is
+// the half the goal itself says a render must be judged by - so it is the half a suite can hold.
+const HOST_BIN = process.env.KOHANE_HOST_BIN ||
+  path.join(ROOT, "rust", "host", "target", "release", "kid-plugin-host.exe");
 
 function rustOp(tool, op, params) {
   const bin = RUST_BIN;
@@ -2188,6 +2193,121 @@ section("the piece's containers");
       kbwRead.doc.frames === 18447746 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
       kbwRead.doc.coverage === 18447744 && kbwRead.doc.bucketSize === 288246,
     JSON.stringify({ status: kbwRead.status, frames: kbwRead.doc && kbwRead.doc.frames, buckets: kbwRead.doc && kbwRead.doc.buckets && kbwRead.doc.buckets.length, coverage: kbwRead.doc && kbwRead.doc.coverage, coversAll: kbwRead.doc && kbwRead.doc.coversAll, stderr: kbwRead.stderr }));
+}
+
+section("the plugin host measures a wav");
+{
+  // host's own rule is that a render is judged by the file it produced rather than by the host that
+  // produced it. That rule is only worth something if the measurement runs without a plugin beside
+  // it - loading needs FL's own DLLs, which a runner does not have - so the measurement is the half
+  // a suite can hold. The fixture is written here so the judge does not depend on a render.
+  const dir = path.join(TMP, "plugin-measure");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+
+  const writeFloatWav = (file, interleaved, channels, rate) => {
+    const data = Buffer.alloc(interleaved.length * 4);
+    for (let i = 0; i < interleaved.length; i += 1) data.writeFloatLE(interleaved[i], i * 4);
+    const head = Buffer.alloc(44);
+    head.write("RIFF", 0, "latin1");
+    head.writeUInt32LE(36 + data.length, 4);
+    head.write("WAVE", 8, "latin1");
+    head.write("fmt ", 12, "latin1");
+    head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(3, 20);            // IEEE float, which is what the host reads
+    head.writeUInt16LE(channels, 22);
+    head.writeUInt32LE(rate, 24);
+    head.writeUInt32LE(rate * channels * 4, 28);
+    head.writeUInt16LE(channels * 4, 32);
+    head.writeUInt16LE(32, 34);
+    head.write("data", 36, "latin1");
+    head.writeUInt32LE(data.length, 40);
+    fs.writeFileSync(file, Buffer.concat([head, data]));
+  };
+
+  // The same three statistics the host reports, computed here from the samples rather than from the
+  // host's answer, so the judge compares two implementations instead of repeating one.
+  const analyse = (interleaved, channels) => {
+    let peak = 0;
+    let energy = 0;
+    for (let i = 0; i < interleaved.length; i += 1) {
+      const s = interleaved[i];
+      const a = Math.abs(s);
+      if (a > peak) peak = a;
+      energy += s * s;
+    }
+    const rms = interleaved.length ? Math.sqrt(energy / interleaved.length) : 0;
+    const frames = Math.floor(interleaved.length / channels);
+    let crossings = 0;
+    let previous = 0;
+    for (let i = 0; i < frames; i += 1) {
+      const left = interleaved[i * channels];
+      if (previous <= 0 && left > 0) crossings += 1;
+      previous = left;
+    }
+    return { peak, rms, crossings, frames, crest: rms > 0 ? peak / rms : 0 };
+  };
+
+  const mkWave = (kind, frames, channels) => {
+    const out = new Float32Array(frames * channels);
+    for (let i = 0; i < frames; i += 1) {
+      const phase = (i * 440) / 44100;
+      const frac = phase - Math.floor(phase);
+      let v;
+      if (kind === "sine") v = 0.5 * Math.sin(2 * Math.PI * frac);
+      else if (kind === "square") v = frac < 0.5 ? 0.5 : -0.5;
+      else v = 0.5 * (2 * Math.abs(2 * frac - 1) - 1);
+      v = Math.fround(v);
+      for (let c = 0; c < channels; c += 1) out[i * channels + c] = c === 0 ? v : -v;
+    }
+    return out;
+  };
+
+  const cases = [
+    { name: "sine", kind: "sine", frames: 4410, channels: 1 },
+    { name: "square-stereo", kind: "square", frames: 2205, channels: 2 },
+    { name: "triangle", kind: "triangle", frames: 6615, channels: 1 },
+  ];
+  const measured = cases.map((c) => {
+    const interleaved = mkWave(c.kind, c.frames, c.channels);
+    const file = path.join(dir, `${c.name}.wav`);
+    writeFloatWav(file, interleaved, c.channels, 44100);
+    const own = analyse(interleaved, c.channels);
+    const r = spawnSync(HOST_BIN, ["--measure", file], { encoding: "utf8" });
+    let doc = null;
+    try { doc = JSON.parse(String(r.stdout || "")); } catch { doc = null; }
+    return { name: c.name, status: r.status, doc, own, stderr: String(r.stderr || "").slice(0, 160) };
+  });
+
+  ok("the measurement runs with no plugin beside it",
+    fs.existsSync(HOST_BIN) && measured.every((m) => m.status === 0 && m.doc !== null),
+    JSON.stringify({ bin: HOST_BIN, results: measured.map((m) => ({ name: m.name, status: m.status, stderr: m.stderr })) }));
+
+  // Two implementations, one answer: peak and rms to a millionth, the crossing count exactly. The
+  // count is integer-valued, so "close" would be the wrong standard for it.
+  const worst = measured.reduce((acc, m) => {
+    if (m.doc === null) return Math.max(acc, 1);
+    return Math.max(
+      acc,
+      Math.abs(m.doc.peak - m.own.peak),
+      Math.abs(m.doc.rms - m.own.rms),
+      Math.abs(m.doc.crest - m.own.crest),
+      Math.abs(m.doc.frames - m.own.frames) / Math.max(1, m.own.frames),
+      m.doc.crossings === m.own.crossings ? 0 : 1,
+    );
+  }, 0);
+  ok("and it agrees with the samples themselves about all three",
+    worst < 1e-6,
+    JSON.stringify({ worst, measured: measured.map((m) => ({ name: m.name, host: m.doc && { peak: m.doc.peak, rms: m.doc.rms, crossings: m.doc.crossings }, own: m.own })) }));
+
+  // The one closed-form number worth asserting: a 440 Hz tone over exactly 100 ms crosses zero
+  // upward 44 times, and crest is the square root of two for a sine. Both follow from the fixture
+  // rather than from the host, which is what makes them usable as a judge of it.
+  const sine = measured.find((m) => m.name === "sine");
+  ok("a 440 Hz tone over 100 ms reads as 44 crossings and 440 Hz, with a sine's crest",
+    sine.doc !== null && sine.doc.crossings === 44 &&
+      Math.abs(sine.doc.hz - 440) < 0.01 && Math.abs(sine.doc.crest - Math.SQRT2) < 1e-4,
+    JSON.stringify({ crossings: sine.doc && sine.doc.crossings, hz: sine.doc && sine.doc.hz, crest: sine.doc && sine.doc.crest }));
 }
 
 section("wasm module");
