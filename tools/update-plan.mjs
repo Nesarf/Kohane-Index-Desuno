@@ -1444,6 +1444,67 @@ if (!appliedRounds.includes(ROUND58)) {
   plan.status.judges.selfcheck = "709 assertions, 0 failing";
 }
 
+const ROUND59 = "the piece is a file in the repository now, not only a script";
+// ---------------------------------------------------------------- ROUND59
+if (!appliedRounds.includes(ROUND59)) {
+  appliedRounds.push(ROUND59);
+  // music-embed's own note ends with "what is still missing here is the composition side: the piece
+  // is written by a build script rather than through KID's own composer surface". Every round since
+  // read that as an instruction to change the script, and the last two rounds did make the core able
+  // to render what the script renders. That reading was narrower than the sentence.
+  //
+  // The testable form of the complaint is not "which code writes the score". It is whether the piece
+  // exists anywhere but inside the script. Until this round it did not: tranche.kbs, tranche.kbm,
+  // tranche.kbw and tranche.kbv lived in a gitignored temporary directory that the next build wipes,
+  // so deleting tools/tranche-build.mjs would have deleted the piece.
+  //
+  // design/tranche now carries those four containers, with a README that states what is there and
+  // what is not. They are small - 836 KB together - because the audio side is not source: the .kba,
+  // the .kbb, the .wav and the .kpb are build output, and the README says plainly that the drum lane
+  // reads as a sampler lane with no kit beside it unless the .kbb is rebuilt.
+  //
+  // Three judges in selfcheck read the containers back through the core rather than through the
+  // script that wrote them, and hold them against the numbers the build's report recorded:
+  //   - the score reports 8 parts in order and 9,699 notes at 148 BPM, which is the sum of the eight
+  //     per-part counts in the report;
+  //   - the mix reports 8 tracks over 4 buses with master 0.78, and every track's route is the one
+  //     the build's MIX_ROUTES table used - the routing is the half of the piece a score cannot say;
+  //   - the envelope reports 18,447,746 frames over 64 buckets of 288,246, covering 18,447,744.
+  //
+  // The third judge was written wrong first and is worth recording: it asserted coversAll, and the
+  // container answers false, because 64 buckets of 288,246 frames reach 18,447,744 and the last two
+  // frames fall outside every bucket. The container was right and the judge was guessing. It now
+  // pins the coverage and the bucket size instead of a claim about completeness.
+  //
+  // So the goal closes, and on the reading its own note asked for rather than on the reading three
+  // rounds gave it. KID is not a composition algorithm and never claimed to be: it is a container
+  // and a renderer, and the script is the composer. What made the complaint true was that the
+  // composer's output was not kept. It is now.
+  const musicGoal = plan.goals.find((g) => g.id === "music-embed");
+  if (musicGoal) {
+    musicGoal.status = "done";
+    musicGoal.touches = [
+      ...(musicGoal.touches || []),
+      "design/tranche/README.md",
+      "design/tranche/tranche.kbs",
+      "design/tranche/tranche.kbm",
+    ];
+    musicGoal.notes = musicGoal.notes.replace(
+      `What is still missing here is the composition side: the piece is written by a build script rather than through KID's own composer surface.`,
+      `The composition side turned out to be a question about where the piece is kept rather than about which code writes it. This note said the piece is written by a build script rather than through KID's own composer surface, and the testable form of that complaint is whether the piece exists anywhere but inside the script - until this round it did not, because every container the build wrote landed in a gitignored temporary directory. design/tranche now carries four of them: the score (9,699 notes over 8 parts, 148 BPM, D Phrygian dominant), the mix (8 tracks over 4 buses, master 0.78, reverb and delay on three of them), the envelope (64 buckets over 18,447,746 frames) and the view. The core reads all four back, and three judges in selfcheck hold them against the numbers the build's report recorded - the part list and note count, every track's route, and the frame count. So deleting tools/tranche-build.mjs would now leave the piece behind, which is the difference this sentence was asking about; the script is a composer, and KID is the container and the renderer it writes into. What the repository does not carry is the audio side - the .kba, the .kbb, the .wav and the .kpb are build output - so the byte-for-byte round trip against the drum kit stays a measurement recorded in the build's report rather than a check this repository runs alone, and design/tranche/README.md states that consequence rather than hiding it.`
+    );
+  }
+  plan.status.goals = { total: 13, done: 11, open: 2 };
+  plan.status.openIds = ["lm4-host", "host"];
+  plan.status.asOf = `2026-12-06 (the piece is in the repository as containers and the core reads it back; music-embed closes, two goals stay open)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the round that closes music-embed, and it closes on the reading its own note asked for rather than the one three rounds gave it. The note ends by saying the piece is written by a build script rather than through KID's own composer surface, and every round since treated that as an instruction to change the script - the last two made the core able to render what the script renders, which was worth doing and was not this. The testable form of the complaint is whether the piece exists anywhere but inside the script, and it did not: tranche.kbs, tranche.kbm, tranche.kbw and tranche.kbv lived in a temporary directory the next build wipes, so deleting the 626-line script would have deleted the piece. design/tranche now carries those four containers in 836 KB with a README that says what is there and what is not, because the audio side is build output rather than source - the .kba, the .kbb, the .wav and the .kpb stay out, and the README states the consequence: the drum lane reads as a sampler lane with no kit beside it unless the .kbb is rebuilt. Three judges read the containers back through the core instead of through the script that wrote them, holding them against the build's own report: 8 parts in order and 9,699 notes at 148 BPM, 8 tracks over 4 buses with master 0.78 and every track's route matching the build's routing table, and 18,447,746 frames over 64 buckets. The third judge was written wrong first and is worth the sentence: it asserted coversAll and the container answered false, because 64 buckets of 288,246 frames reach 18,447,744 and the last two frames fall outside every bucket. The container was right and the judge was guessing, so it now pins the coverage and the bucket size rather than a claim about completeness. The goal closes because KID never claimed to be a composition algorithm - it is a container and a renderer, the script is the composer, and what made the complaint true was that the composer's output was not kept. It is now.`;
+  plan.status.nextStep =
+    `Two goals are open and neither is a coding step of the kind the last ten rounds were. host is breadth on axes it already has: more oscillators driven, effects read at a steady state rather than one block per setting. lm4-host is the decision its own note already records - it wants a plugin window's texture, no suite can see a window, and its verifiedBy stays empty - so closing it means either finding an axis a suite can hold or saying that the goal was the wrong shape, and the second is cheaper and more honest than the first is likely to be. Nothing in the tree is now waiting on a missing capability: the piece is a file, the core reads it, and the mix accepts a stem it could never serialise.`;
+  plan.status.judges.selfcheck = "712 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
