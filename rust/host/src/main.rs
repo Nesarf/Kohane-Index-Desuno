@@ -7,6 +7,7 @@
 // usage: kid-plugin-host <plugin.vst3|.dll> [out.wav] [seconds]
 use std::path::Path;
 use vst3_host::audio::SignalSource;
+use vst3_host::midi::{MidiChannel, MidiEvent};
 use vst3_host::simple;
 
 /// Does this DLL export FL's private plugin entry?  Loading the module is the only honest test:
@@ -208,13 +209,34 @@ fn main() {
     let param_count = plugin.get_parameters().map(|p| p.len()).unwrap_or(0);
     println!("params  : {param_count}");
 
-    // An effect with inputs is driven with a test tone; a generator gets an empty note list.
-    // Either way the result is a file the caller can measure, which is the only claim this makes.
+    // An effect with inputs is driven with a test tone; a generator is driven with a note, because a
+    // generator handed an empty note list renders silence - which is what this program measured the
+    // first time it was pointed at a real instrument. The pitch is a variable so a caller can hold
+    // the measured frequency against the note it asked for, and the note it asked for is stated.
     let in_channels = info.audio_inputs;
+    let note_number: u8 = std::env::var("KID_NOTE")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(60);
+    let velocity: u8 = std::env::var("KID_VELOCITY")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(100);
     let rendered = if in_channels > 0 {
         let mut src = SignalSource::sine(440.0, 0.5);
         println!("input   : sine 440 Hz at 0.5 on {in_channels} channel(s)");
         simple::render_to_wav_with_input(&mut plugin, seconds, &[], &mut src, &out_path)
+    } else if info.has_midi_input {
+        // Note on and no note off: what is wanted here is the steady state of one voice, which is
+        // the same part of a render compileFrame needs to be handed.
+        let hz = 440.0 * 2f64.powf((note_number as f64 - 69.0) / 12.0);
+        println!("input   : note {note_number} at velocity {velocity} ({hz:.2} Hz if equal-tempered)");
+        let note = MidiEvent::NoteOn {
+            channel: MidiChannel::Ch1,
+            note: note_number,
+            velocity,
+        };
+        simple::render_to_wav(&mut plugin, seconds, &[note], &out_path)
     } else {
         simple::render_to_wav(&mut plugin, seconds, &[], &out_path)
     };

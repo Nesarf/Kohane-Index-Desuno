@@ -2538,6 +2538,88 @@ section("a timbre compiles into a wavetable and back");
     }));
 }
 
+section("a plugin's render compiles into a cycle");
+{
+  // Everything above this point compiles a buffer KID's own synth produced. The sentence that was
+  // missing behind "a plugin's buffer compiles too" is now held by a file: design/plugins holds 2,048
+  // frames of a Serum render, and design/plugins/README.md says which instrument, which note, which
+  // instant of the render and what it measured. This section reads that file, so it needs no plugin
+  // installed - the plugin was needed once, on the machine that made it.
+  //
+  // Two limits are measured here rather than assumed, and both are about the window:
+  //
+  //   - the frame loops. The jump from the last point back to the first is 12.7% of the largest step
+  //     inside the frame, which is what "aligned to a cycle" means numerically: a frame taken from
+  //     the wrong place would show a discontinuity at the seam of the same size as the waveform's
+  //     own steepest slope;
+  //   - the measured pitch is wrong on this window, and predictably so. 2,048 frames hold 20.43
+  //     periods of 440 Hz, and the measure counts rising zero crossings and divides by the window -
+  //     so it reads 21 crossings as 21 periods and answers 21 * 44100 / 2048 = 452.197 Hz. The
+  //     formula, not the instrument, is what that number is: a caller that knows the pitch passes it.
+  const wt = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "wavetable.mjs")).href);
+  const fixture = path.join(ROOT, "design", "plugins", "serum-a4-2048.wav");
+  const bytes = fs.readFileSync(fixture);
+  const channels = bytes.readUInt16LE(22);
+  const rate = bytes.readUInt32LE(24);
+  const frames = (bytes.length - 44) / 4 / channels;
+  const samples = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) samples[i] = bytes.readFloatLE(44 + i * 4 * channels);
+
+  const crossingsOf = (frame) => {
+    // Wrapped, for the reason the octave judge learned the hard way: a frame that starts just above
+    // zero passes through its negative half once and returns, so a naive count sees two.
+    let counted = 0;
+    let previous = frame[frame.length - 1];
+    for (const v of frame) {
+      if (previous <= 0 && v > 0) counted += 1;
+      previous = v;
+    }
+    return counted;
+  };
+
+  const given = wt.compileFrame(samples, { sampleRate: rate, hz: 440 }).frame;
+  let peak = 0;
+  let inner = 0;
+  for (let i = 0; i < given.length; i += 1) peak = Math.max(peak, Math.abs(given[i]));
+  for (let i = 1; i < given.length; i += 1) inner = Math.max(inner, Math.abs(given[i] - given[i - 1]));
+  const seam = Math.abs(given[0] - given[given.length - 1]);
+
+  // The digest pins the evidence. A fixture replaced by a synthetic tone would still pass every
+  // numeric judge below and would stop being a plugin's output, so identity is judged separately.
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  ok("the fixture is the plugin render its README describes",
+    digest === "5fc0826ae957fc6874adcb85ba90119fbe1c9c9c8faadd55b78686c22622a6fe" &&
+      frames === 2048 && channels === 1 && rate === 44100,
+    JSON.stringify({ digest, frames, channels, rate }));
+
+  ok("with the pitch supplied, the plugin's 2048 frames become one cycle that loops",
+    given.length === 2048 && Math.abs(peak - 1) < 1e-6 && crossingsOf(given) === 1 && seam < inner * 0.5,
+    JSON.stringify({
+      length: given.length,
+      peak: Number(peak.toFixed(6)),
+      crossings: crossingsOf(given),
+      seam: Number(seam.toFixed(6)),
+      largestStep: Number(inner.toFixed(6)),
+      seamOverLargestStep: Number((seam / inner).toFixed(4)),
+    }));
+
+  // The limit, pinned as a formula so that changing how the pitch is measured changes this judge:
+  // 21 rising crossings over 2,048 frames at 44,100 Hz is 452.197 Hz, and the true period count in
+  // that window is 20.43. The error is 2.77 percent and it belongs to the window, not to Serum.
+  const auto = wt.compileFrame(samples, { sampleRate: rate });
+  const fromCrossings = 21 * rate / frames;
+  const errorAgainst440 = Math.abs(auto.hz - 440) / 440;
+  ok("and the pitch it measures is the window's answer, not the instrument's",
+    Math.abs(auto.hz - fromCrossings) < 1e-6 && errorAgainst440 > 0.02 && errorAgainst440 < 0.04 &&
+      crossingsOf(auto.frame) === crossingsOf(given),
+    JSON.stringify({
+      measuredHz: Number(auto.hz.toFixed(6)),
+      crossingsTimesRateOverFrames: Number(fromCrossings.toFixed(6)),
+      errorAgainst440: Number(errorAgainst440.toFixed(5)),
+      truePeriodsInWindow: Number((frames * 440 / rate).toFixed(3)),
+    }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;
