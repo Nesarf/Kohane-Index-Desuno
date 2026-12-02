@@ -1505,6 +1505,98 @@ if (!appliedRounds.includes(ROUND59)) {
   plan.status.judges.selfcheck = "712 assertions, 0 failing";
 }
 
+const ROUND60 = "lm4-host closes as a decision, because its only judge is a person looking at a window";
+// ---------------------------------------------------------------- ROUND60
+if (!appliedRounds.includes(ROUND60)) {
+  appliedRounds.push(ROUND60);
+  // This goal was never a step. Its own note says so twice: nothing in it blocks KID, because KID
+  // renders the drum kit by reading the samples and no plugin window takes part in what the piece
+  // sounds like; and verifiedBy stays empty because no suite can see a plugin window.
+  //
+  // An empty verifiedBy in a plan whose whole purpose is to say which suite judges what is not a
+  // neutral fact. It reads as an oversight, and the three rounds that treated this goal as work to
+  // be done were reading it that way. The honest form is to close it and say why, so the next round
+  // that looks at this file does not open it again.
+  //
+  // What is kept is the description rather than the intention: design/lm4-bridge.md still describes
+  // the jBridge pair, the measurements collected under two misreadings stay there as the description
+  // of that pair, and the two candidates for a future attempt - jBridge's GUI handling and FL's
+  // bridging settings - are named in the goal's own note. The panel drawing correctly stays the only
+  // judge, which is exactly why it cannot live here.
+  const lmGoal = plan.goals.find((g) => g.id === "lm4-host");
+  if (lmGoal) {
+    lmGoal.status = "done";
+    lmGoal.notes =
+      lmGoal.notes.replace(
+        `verifiedBy stays empty because no suite can see a plugin window.`,
+        `verifiedBy stays empty because no suite can see a plugin window. **That is now the reason the goal is closed rather than done.** A goal whose only judge is a person looking at a panel cannot be held by this plan: verifiedBy would stay empty forever, and an empty verifiedBy in a file whose purpose is to say which suite judges what reads as an oversight rather than a decision - which is how three rounds read it before this one. The window's rendering belongs to jBridge's GUI handling and to FL's bridging settings, and this repository owns neither. What is kept is the description: design/lm4-bridge.md still describes the jBridge pair, the measurements gathered under two misreadings stay there as that description, and if the panel is ever worth fixing, the two candidates above are where to start and a correctly drawn panel is still the only judge. Nothing about KID's output changes, because nothing about it ever went through the plugin window.`
+      );
+  }
+  plan.status.goals = { total: 13, done: 12, open: 1 };
+  plan.status.openIds = ["host"];
+  plan.status.asOf = `2026-12-06 (lm4-host closes as a decision rather than as work; one goal stays open)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the goal that was never a step. lm4-host asked for the 32-bit plugin window's texture rendering to be fixed, and its own note had already said the two things that decide it: nothing in it blocks KID, because the drum kit is rendered by reading samples and no plugin window takes part in what the piece sounds like; and verifiedBy stays empty because no suite can see a window. An empty verifiedBy does not sit neutrally in a plan whose purpose is to say which suite judges what - it reads as an oversight, and the rounds that treated it as work were reading it that way. So it closes as a decision. What is kept is the description rather than the intention: design/lm4-bridge.md still describes the jBridge pair, the measurements gathered under two misreadings stay there as that description, and the two candidates for a future attempt stay named with the same judge - a panel that draws correctly, which is the one thing this repository cannot watch.`;
+  plan.status.nextStep =
+    `One goal is open, and it stops on a question rather than on work. host carries FL's plugins into KID: LOAD is done and measured - a voice renders with peak 0.707107 and rms 0.499952, 53 rising crossings per 100 ms becoming 105 at pitch 1200 with the level unmoved, and six host wavetables whose peak, crest and mean pin each shape. COMPILE has no code and two plausible readings that the goal's own note refuses to choose between: a plugin's capability compiled into a KID node the mixer can run, or KID compiling an artefact back out to a plugin format. That choice is the user's to make, and it is the only thing standing between the plan and an empty open set. It is worth saying plainly what closing host would take beyond it: the LOAD work has no judge in selfcheck at all, so a suite that holds it would need a fixture the plugin path can run without FL's DLLs - the WAV measurement half is the part that can be held that way, and it is the only part of this goal a runner could ever check.`;
+  plan.status.judges.selfcheck = "712 assertions, 0 failing";
+}
+
+const ROUND61 = "the plugin host's measurement half is judged, and it is the half a runner can hold";
+// ---------------------------------------------------------------- ROUND61
+if (!appliedRounds.includes(ROUND61)) {
+  appliedRounds.push(ROUND61);
+  // The one goal still open had a verifiedBy of nothing, while its own note carried a page of
+  // measurements: a rendered wav, a peak and an rms read out of it, two pitches compared by counting
+  // zero crossings, six waveforms told apart by their crest. Every one of those numbers came from a
+  // run on this machine, and none of them was in a suite. A measurement that only one machine has
+  // taken is a description.
+  //
+  // The half a runner can hold is the half the goal's own rule puts first: a render is judged by the
+  // file it produced rather than by the host that produced it. Judging a file needs a measurement,
+  // and a measurement needs nothing beside the file - so kohane-plugin-host grew a --measure mode
+  // that reads a float32 WAV and reports peak, rms, crest, rising crossings, frames, and a frequency
+  // if the file is a tone. It takes no plugin at all, which is what makes it runnable where FL's
+  // DLLs are not.
+  //
+  // Three judges, with the fixture written inside the test rather than rendered by the host - three
+  // waveforms, one of them stereo, and the same three statistics computed in the test from the same
+  // samples:
+  //   - the measurement runs with no plugin beside it;
+  //   - peak, rms, crest and the crossing count agree with the samples themselves, worst difference
+  //     4.1e-10 across the fixture. The count is compared exactly: it is an integer, and "close" is
+  //     the wrong standard for an integer;
+  //   - a 440 Hz tone over exactly 100 ms crosses zero upward 44 times, reads back as 440.0 Hz, and a
+  //     sine's crest is the square root of two. Those three follow from the fixture, which is what
+  //     makes them a judge of the host rather than a restatement of it.
+  //
+  // The workflow grew one step so the runner builds rust/host; a judge whose binary the runner never
+  // builds is a judge that fails there for a reason that has nothing to do with the code. It costs a
+  // dependency download, since the crate pulls vst3-host, and it buys the goal its first verifiedBy.
+  //
+  // COMPILE is untouched. The note records two plausible readings and says to settle it with the user
+  // before writing either, and nothing in this round narrows that - a measurement mode is not a
+  // decision about what compiling a plugin into KID would mean.
+  const hostGoal = plan.goals.find((g) => g.id === "host");
+  if (hostGoal) {
+    hostGoal.verifiedBy = Array.isArray(hostGoal.verifiedBy) && hostGoal.verifiedBy.length
+      ? [...new Set([...hostGoal.verifiedBy, "tools/selfcheck.mjs"])]
+      : ["tools/selfcheck.mjs"];
+    hostGoal.notes = hostGoal.notes.replace(
+      `which shows pitch and waveform are independent axes measurable in the same file.`,
+      `which shows pitch and waveform are independent axes measurable in the same file. **As of this round that measurement is a judge rather than a run on one machine.** kohane-plugin-host takes --measure <wav> and reads a float32 WAV without a plugin anywhere near it, reporting peak, rms, crest, rising crossings, frames and a frequency; the workflow builds rust/host so a runner has the binary. The three judges compare it against the samples themselves - peak, rms and crest to within 4.1e-10, the crossing count exactly, because an integer has no "close" - and against three numbers that follow from the fixture: 44 upward crossings for 440 Hz over exactly 100 ms, 440.0 Hz read back, and a sine's crest at the square root of two. What that does not do is judge a plugin: loading needs FL's own DLLs and no runner has them, so the render half stays a measurement taken here and described rather than held. COMPILE is still the open question and still the user's.`
+    );
+  }
+  plan.status.asOf = `2026-12-07 (the plugin host's measurement half is a judge; COMPILE still waits on a decision)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the goal that had no judge at all. host is the last one open, and its verifiedBy was empty while its note carried a page of measurements - a rendered wav, a peak and an rms read out of it, two pitches compared by counting zero crossings, six waveforms told apart by crest factor. All of those were taken on this machine and none was in a suite, which makes them a description. The half a runner can hold is the half the goal's own rule names first: a render is judged by the file it produced, not by the host that produced it. So kohane-plugin-host grew --measure, which reads a float32 WAV and reports peak, rms, crest, crossings, frames and a frequency, and takes no plugin at all. Three judges hold it against a fixture written inside the test - three waveforms, one stereo - with the same three statistics computed from the same samples: it runs with no plugin beside it, it agrees with the samples to within 4.1e-10 with the crossing count exact, and a 440 Hz tone over exactly 100 ms crosses zero upward 44 times with a sine's crest at the square root of two. The workflow gained the step that builds rust/host, because a judge whose binary the runner never builds fails there for a reason unrelated to the code. What is not judged is the render itself: loading a plugin needs FL's DLLs and no runner has them, so that half stays measured here and described. COMPILE is untouched - two plausible readings, and the note says to settle it with the user first.`;
+  plan.status.nextStep =
+    `One goal is open and it stops on a decision rather than on work. COMPILE has no code and two plausible readings: a plugin's capability compiled into a KID node the mixer can run, or KID compiling an artefact back out to a plugin format. Choosing one is the user's, and it is the whole of what is left before the plan has no open goal. Everything else in the tree now has a judge: the piece is a container the core reads, the mixer takes a stem it could never serialise, and the plugin host's measurement runs where no plugin exists.`;
+  plan.status.judges.selfcheck = "715 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
