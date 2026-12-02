@@ -6955,19 +6955,28 @@ section("rust cross-check");
               fellBack && fellBack.ok === false && typeof fellBack.note === "string" &&
               fellBack.note.includes("rust core"),
               JSON.stringify({ note: fellBack && fellBack.note }));
-            // The .kbo is the one container with no JS copy on purpose, so with no binary the honest
-            // answer is the refusal that names that reason. The failure this replaces is the answer
-            // an unlisted op gets - a real op reported as a misspelled one, which a reader would act
-            // on by hunting for a typo that is not there.
-            const formatTool = m.TOOLS.find((t) => t.name === "library_format");
-            const kboNoBin = formatTool ? await formatTool.execute({ op: "kbo" }) : null;
-            ok("and the one container with no JS copy refuses by name rather than as a typo",
-              kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
-              JSON.stringify({ note: kboNoBin && kboNoBin.note }));
             delete process.env.KOHANE_RUST_BIN;
             delete process.env.KOHANE_RUST_BRIDGE;
           } else {
             ok("the rust bridge (skipped: no fixture container)", true, "skipped");
+          }
+          // The .kbo is the one container with no JS copy on purpose, so with no binary the honest
+          // answer is the refusal that names that reason. This judge sat inside the fixture branch
+          // above when it was written, and a runner without that .kba fixture therefore never ran it -
+          // the count on CI did not move when it was added, which is what exposed the placement. A
+          // judge's address decides where it runs, so this one stands outside and brings its own
+          // missing binary instead of borrowing the state the branch above leaves behind. The failure
+          // it is written against is the one that would have been easy to ship: the unknown-op
+          // refusal, which reports a real op as a misspelled one and sends a reader hunting for a
+          // typo that is not there.
+          {
+            const formatTool = m.TOOLS.find((t) => t.name === "library_format");
+            process.env.KOHANE_RUST_BIN = path.join(TMP, "no-such-rust-binary.exe");
+            const kboNoBin = formatTool ? await formatTool.execute({ op: "kbo" }) : null;
+            delete process.env.KOHANE_RUST_BIN;
+            ok("the one container with no JS copy refuses by name rather than as a typo",
+              kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
+              JSON.stringify({ note: kboNoBin && kboNoBin.note }));
           }
           const regRun = spawnSync(rustBin, ["registry"], { encoding: "utf8", windowsHide: true });
           let reg = null;
