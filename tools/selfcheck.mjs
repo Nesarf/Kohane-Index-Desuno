@@ -2054,6 +2054,84 @@ section("lm4 drum render");
     JSON.stringify({ status: missingRun.status, voices: missingReceipt && missingReceipt.voices, missing: missingReceipt && missingReceipt.missing }));
 }
 
+section("mix stereo and file stems");
+{
+  // The two pieces that let a build render its voices with the core. Without the stereo stage, the
+  // JS original still widens every mono voice; without the file form, a stem of the real piece - 18.4M
+  // frames - cannot cross a process boundary as JSON. The fixture is a mono channel shaped like a
+  // synth's dump (f64, values that are not exactly representable), so a difference in where the
+  // rounding happens shows up as a difference in the samples.
+  const dir = path.join(TMP, "mix-stereo");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+
+  const mono = new Float64Array([0.1, -0.3, 0.7, -0.999, 0.0, 0.42]);
+  const monoSrc = path.join(dir, "mono.f64");
+  fs.writeFileSync(monoSrc, Buffer.from(mono.buffer, mono.byteOffset, mono.byteLength));
+
+  const mixModule = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "mix.mjs")).href);
+  const pan = 0.22;
+  const gain = 0.4;
+  // The build's own toStereo, transcribed: the product goes through f64 and rounds once on the way
+  // into the Float32Array.
+  const { panL, panR } = mixModule.panCoeffs(pan);
+  const jsL = new Float32Array(mono.length);
+  const jsR = new Float32Array(mono.length);
+  for (let i = 0; i < mono.length; i += 1) {
+    const v = mono[i] * gain;
+    jsL[i] = v * panL;
+    jsR[i] = v * panR;
+  }
+
+  const prefix = path.join(dir, "rust");
+  const stereoRun = spawnSync(RUST_BIN, ["mix", "stereo", monoSrc, String(pan), String(gain), prefix], { encoding: "utf8" });
+  const rustL = stereoRun.status === 0 ? fs.readFileSync(`${prefix}.l.f32`) : Buffer.alloc(0);
+  const rustR = stereoRun.status === 0 ? fs.readFileSync(`${prefix}.r.f32`) : Buffer.alloc(0);
+  const stFrames = Math.min(jsL.length, Math.floor(rustL.length / 4), Math.floor(rustR.length / 4));
+  let stWorst = 0;
+  for (let i = 0; i < stFrames; i += 1) {
+    const d = Math.abs(jsL[i] - rustL.readFloatLE(i * 4));
+    if (d > stWorst) stWorst = d;
+    const e = Math.abs(jsR[i] - rustR.readFloatLE(i * 4));
+    if (e > stWorst) stWorst = e;
+  }
+  ok("the core's stereo stage and the build's place a voice on the same samples",
+    stereoRun.status === 0 && stFrames === mono.length && stWorst === 0,
+    JSON.stringify({ status: stereoRun.status, frames: stFrames, jsFrames: mono.length, worst: stWorst, stderr: String(stereoRun.stderr || "").slice(0, 200) }));
+
+  // The chain a build actually walks: the stage's two files are the stem's two channels. Comparing
+  // this mix against the same samples inline is what says the file form is equivalent, and the
+  // receipt's digest is strict enough to say it without the samples leaving the process.
+  const mixDoc = { master: { gain: 1 } };
+  const mixPath = path.join(dir, "mix.json");
+  fs.writeFileSync(mixPath, JSON.stringify(mixDoc));
+  const inlinePath = path.join(dir, "inline.json");
+  fs.writeFileSync(inlinePath, JSON.stringify([{ frames: mono.length, l: Array.from(jsL), r: Array.from(jsR), route: "master" }]));
+  const filesPath = path.join(dir, "files.json");
+  fs.writeFileSync(filesPath, JSON.stringify([{ frames: mono.length, l: { path: "rust.l.f32" }, r: { path: "rust.r.f32" }, route: "master" }]));
+  const inlineRun = spawnSync(RUST_BIN, ["mix", inlinePath, mixPath], { encoding: "utf8" });
+  const filesRun = spawnSync(RUST_BIN, ["mix", filesPath, mixPath], { encoding: "utf8" });
+  const readJson = (r) => { try { return JSON.parse(String(r.stdout || "")); } catch { return null; } };
+  const inlineReceipt = readJson(inlineRun);
+  const filesReceipt = readJson(filesRun);
+  ok("a stem may name its channels as files and mix to the same samples",
+    inlineRun.status === 0 && filesRun.status === 0 && inlineReceipt !== null && filesReceipt !== null &&
+      inlineReceipt.samplesMd5 === filesReceipt.samplesMd5 && inlineReceipt.frames === filesReceipt.frames,
+    JSON.stringify({ inline: inlineReceipt && inlineReceipt.samplesMd5, files: filesReceipt && filesReceipt.samplesMd5, stderr: String(filesRun.stderr || "").slice(0, 200) }));
+
+  // A truncated channel file has no inline equivalent - an array's length is visible, a file's is
+  // declared twice - so the failure to check is that the disagreement is named rather than padded.
+  const shortL = Buffer.alloc(2 * 4);
+  fs.writeFileSync(path.join(dir, "short.l.f32"), shortL);
+  fs.writeFileSync(path.join(dir, "short.r.f32"), shortL);
+  const shortPath = path.join(dir, "short.json");
+  fs.writeFileSync(shortPath, JSON.stringify([{ frames: 4, l: { path: "short.l.f32" }, r: { path: "short.r.f32" }, route: "master" }]));
+  const shortRun = spawnSync(RUST_BIN, ["mix", shortPath, mixPath], { encoding: "utf8" });
+  ok("a channel file shorter than the stem declares is refused, and the sentence names both numbers",
+    shortRun.status !== 0 && /holds 2 frames but the stem declares 4/.test(String(shortRun.stderr || "")),
+    JSON.stringify({ status: shortRun.status, stderr: String(shortRun.stderr || "").slice(0, 200) }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;

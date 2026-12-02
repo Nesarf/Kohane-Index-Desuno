@@ -753,6 +753,7 @@ fn cmd_mix(args: &[String]) -> ExitCode {
     let Some(verb) = args.get(2).map(String::as_str) else {
         eprintln!("usage: kohane-decoder mix <stems.json> <mix.json> [sampleRate]");
         eprintln!("       kohane-decoder mix pan <value>");
+        eprintln!("       kohane-decoder mix stereo <mono> <pan> <gain> <outPrefix> [f64le|f32le]");
         return ExitCode::from(2);
     };
     match verb {
@@ -767,6 +768,65 @@ fn cmd_mix(args: &[String]) -> ExitCode {
                 kohane_decoder::json::Json::obj(vec![
                     ("panL", kohane_decoder::json::Json::num(l)),
                     ("panR", kohane_decoder::json::Json::num(r)),
+                ])
+                .render()
+            );
+            ExitCode::SUCCESS
+        }
+        // mix stereo <mono> <pan> <gain> <outPrefix> [f64le|f32le]
+        //
+        // The build's stereo stage: one mono channel placed at a pan and a gain, written as the two
+        // raw f32 channels a stem reads back. Its own subcommand because the alternative is the
+        // build widening the core's voices with the JS original it was replacing.
+        "stereo" => {
+            let (Some(mono_file), Some(pan), Some(gain), Some(prefix)) = (
+                args.get(3),
+                args.get(4).and_then(|s| s.parse::<f64>().ok()),
+                args.get(5).and_then(|s| s.parse::<f64>().ok()),
+                args.get(6),
+            ) else {
+                eprintln!(
+                    "usage: kohane-decoder mix stereo <mono> <pan> <gain> <outPrefix> [f64le|f32le]"
+                );
+                return ExitCode::from(2);
+            };
+            let format = args.get(7).map(String::as_str).unwrap_or("");
+            let mono = match mix::read_mono(Path::new(mono_file), format) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let (l, r) = mix::stereo_from_mono(&mono, pan, gain);
+            let mut lb = Vec::with_capacity(l.len() * 4);
+            for v in &l {
+                lb.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut rb = Vec::with_capacity(r.len() * 4);
+            for v in &r {
+                rb.extend_from_slice(&v.to_le_bytes());
+            }
+            let lpath = format!("{prefix}.l.f32");
+            let rpath = format!("{prefix}.r.f32");
+            if let Err(e) = fs::write(&lpath, &lb) {
+                eprintln!("cannot write {lpath}: {e}");
+                return ExitCode::from(1);
+            }
+            if let Err(e) = fs::write(&rpath, &rb) {
+                eprintln!("cannot write {rpath}: {e}");
+                return ExitCode::from(1);
+            }
+            let (pan_l, pan_r) = mix::pan_coeffs(pan);
+            println!(
+                "{}",
+                kohane_decoder::json::Json::obj(vec![
+                    ("frames", kohane_decoder::json::Json::int(mono.len() as i64)),
+                    ("panL", kohane_decoder::json::Json::num(pan_l)),
+                    ("panR", kohane_decoder::json::Json::num(pan_r)),
+                    ("gain", kohane_decoder::json::Json::num(gain)),
+                    ("left", kohane_decoder::json::Json::str(&lpath)),
+                    ("right", kohane_decoder::json::Json::str(&rpath)),
                 ])
                 .render()
             );
@@ -800,7 +860,10 @@ fn cmd_mix(args: &[String]) -> ExitCode {
                 eprintln!("{e}");
                 return ExitCode::from(1);
             }
-            match mix::mix_stems(&stems, &mix_doc, rate) {
+            // A stem may name its channels as files beside the stems document. The base is that
+            // document's own directory, so a set of stems and the files they read move together.
+            let base = Path::new(stems_file).parent().map(|p| p.to_path_buf());
+            match mix::mix_stems_in(&stems, &mix_doc, rate, base.as_deref()) {
                 Ok(r) => {
                     println!("{}", r.render());
                     ExitCode::SUCCESS

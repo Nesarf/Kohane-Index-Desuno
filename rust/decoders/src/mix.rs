@@ -12,6 +12,7 @@
 // audible, and the grid constant is the part that matches.
 use crate::json::Json;
 use crate::md5;
+use std::path::{Path, PathBuf};
 
 pub fn pan_coeffs(pan: f64) -> (f64, f64) {
     let p = if pan.is_finite() { pan } else { 0.0 };
@@ -451,10 +452,156 @@ fn num_of(j: &Json, key: &str) -> Option<f64> {
     }
 }
 
+/// One channel of a stem: either an inline array of numbers, or a reference to a raw sample file.
+///
+/// The file form exists because of the size the build actually renders. A stem of the piece is
+/// 18.4M frames, and 18.4M numbers written as JSON text is around a gigabyte per channel - the
+/// shape that is convenient for a four-voice fixture is the shape that stops the real mix from
+/// crossing a process boundary. `f32le` is the default because kitStem and the build's stereo
+/// stage both produce Float32Array data; `f64le` is there for a synth's dumped mono channel,
+/// which is written as f64.
+///
+/// A file shorter than the stem's declared `frames` is refused rather than padded with silence:
+/// the length is declared twice, so a disagreement means one of the two is wrong, and the wrong
+/// one may be a truncated write. An inline array is not held to that standard, because its length
+/// is visible in the file itself - a short one is a short one, not a claim that failed.
+fn channel_of(stem: &Json, side: &str, base: Option<&Path>, declared: usize) -> Result<Vec<f32>, String> {
+    match stem.get(side) {
+        Some(Json::Arr(items)) => Ok(items
+            .iter()
+            .map(|v| match v {
+                Json::Num(n) => *n as f32,
+                _ => 0.0,
+            })
+            .collect()),
+        Some(Json::Obj(_)) => {
+            let holder = stem.get(side).expect("matched above");
+            let name = str_of(holder, "path");
+            if name.is_empty() {
+                return Err(format!("a stem's {side} channel names no path"));
+            }
+            let format = {
+                let f = str_of(holder, "format");
+                if f.is_empty() {
+                    "f32le".to_string()
+                } else {
+                    f
+                }
+            };
+            let resolved = match base {
+                Some(dir) if !Path::new(&name).is_absolute() => dir.join(&name),
+                _ => PathBuf::from(&name),
+            };
+            let bytes = std::fs::read(&resolved)
+                .map_err(|e| format!("cannot read the {side} channel {}: {e}", resolved.display()))?;
+            let width = match format.as_str() {
+                "f32le" => 4,
+                "f64le" => 8,
+                other => {
+                    return Err(format!(
+                        "the {side} channel {} of {} asks for format \"{other}\" (only f32le and f64le are read)",
+                        resolved.display(),
+                        stem.get("route").map(|_| "a stem").unwrap_or("a stem")
+                    ))
+                }
+            };
+            if bytes.len() % width != 0 {
+                return Err(format!(
+                    "the {side} channel {} is {} bytes, which is not a whole number of {format} samples",
+                    resolved.display(),
+                    bytes.len()
+                ));
+            }
+            let got = bytes.len() / width;
+            if got < declared {
+                return Err(format!(
+                    "the {side} channel {} holds {got} frames but the stem declares {declared}",
+                    resolved.display()
+                ));
+            }
+            let mut out = Vec::with_capacity(got);
+            for chunk in bytes.chunks_exact(width) {
+                out.push(if width == 4 {
+                    f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                } else {
+                    f64::from_le_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                    ]) as f32
+                });
+            }
+            Ok(out)
+        }
+        _ => Err(format!("a stem carries no {side} channel")),
+    }
+}
+
+/// A mono file read back as f64: the shape a synth dumps, and the shape the stereo stage wants
+/// before it applies gain and pan. `format` is f64le by default, matching what `synth --dump`
+/// writes.
+pub fn read_mono(path: &Path, format: &str) -> Result<Vec<f64>, String> {
+    let format = if format.is_empty() { "f64le" } else { format };
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let width = match format {
+        "f32le" => 4,
+        "f64le" => 8,
+        other => {
+            return Err(format!(
+                "{} is asked for as \"{other}\" (only f32le and f64le are read)",
+                path.display()
+            ))
+        }
+    };
+    if bytes.len() % width != 0 {
+        return Err(format!(
+            "{} is {} bytes, which is not a whole number of {format} samples",
+            path.display(),
+            bytes.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / width);
+    for chunk in bytes.chunks_exact(width) {
+        out.push(if width == 4 {
+            f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64
+        } else {
+            f64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ])
+        });
+    }
+    Ok(out)
+}
+
+/// The build's stereo stage: one mono channel at a gain, placed at a pan. The product is computed
+/// in f64 and rounded once on the way into f32, which is what assigning to a Float32Array does -
+/// rounding the gain in first and the pan after would land on different samples.
+///
+/// It lives here rather than in the build script because a build that renders its voices with the
+/// core and then widens them with the JS original is still a build that cannot run without the JS
+/// original.
+pub fn stereo_from_mono(mono: &[f64], pan: f64, gain: f64) -> (Vec<f32>, Vec<f32>) {
+    let (pan_l, pan_r) = pan_coeffs(pan);
+    let mut l = Vec::with_capacity(mono.len());
+    let mut r = Vec::with_capacity(mono.len());
+    for m in mono {
+        let v = m * gain;
+        l.push((v * pan_l) as f32);
+        r.push((v * pan_r) as f32);
+    }
+    (l, r)
+}
+
 /// Mix rendered stems into one interleaved stereo buffer. stems: [{frames, l, r, route}];
 /// mix: {buses: [{name, gain, effects}], master: {gain, effects}}. The receipt carries the sample
 /// digest instead of the sample array, like the kba receipt.
-fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, usize, u32), String> {
+///
+/// `base` is the directory a relative channel path resolves against - the stems document's own
+/// directory, so a set of stems and the files beside them move together.
+fn render_mix_in(
+    stems: &Json,
+    mix: &Json,
+    sample_rate: u32,
+    base: Option<&Path>,
+) -> Result<(Vec<f32>, usize, u32), String> {
     let stems = match stems {
         Json::Arr(items) => items,
         _ => return Err("stems must be a list".into()),
@@ -504,24 +651,13 @@ fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, u
         let n = (num_of(s, "frames").unwrap_or(0.0) as usize).min(stem_frames);
         let route = str_of(s, "route");
         let route = if route.is_empty() { "master".to_string() } else { route };
-        let l_items = match s.get("l") {
-            Some(Json::Arr(items)) => items,
-            _ => return Err("a stem carries no l channel".into()),
-        };
-        let r_items = match s.get("r") {
-            Some(Json::Arr(items)) => items,
-            _ => return Err("a stem carries no r channel".into()),
-        };
+        let declared = num_of(s, "frames").unwrap_or(0.0) as usize;
+        let l_items = channel_of(s, "l", base, declared)?;
+        let r_items = channel_of(s, "r", base, declared)?;
         if route == "master" {
             for i in 0..n {
-                let lv = match l_items.get(i) {
-                    Some(Json::Num(v)) => *v as f32,
-                    _ => 0.0,
-                };
-                let rv = match r_items.get(i) {
-                    Some(Json::Num(v)) => *v as f32,
-                    _ => 0.0,
-                };
+                let lv = l_items.get(i).copied().unwrap_or(0.0);
+                let rv = r_items.get(i).copied().unwrap_or(0.0);
                 out_l[i] = (out_l[i] as f64 + lv as f64) as f32;
                 out_r[i] = (out_r[i] as f64 + rv as f64) as f32;
             }
@@ -535,14 +671,8 @@ fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, u
             }
         };
         for i in 0..n {
-            let lv = match l_items.get(i) {
-                Some(Json::Num(v)) => *v as f32,
-                _ => 0.0,
-            };
-            let rv = match r_items.get(i) {
-                Some(Json::Num(v)) => *v as f32,
-                _ => 0.0,
-            };
+            let lv = l_items.get(i).copied().unwrap_or(0.0);
+            let rv = r_items.get(i).copied().unwrap_or(0.0);
             bus_l[bi][i] = (bus_l[bi][i] as f64 + lv as f64) as f32;
             bus_r[bi][i] = (bus_r[bi][i] as f64 + rv as f64) as f32;
         }
@@ -575,9 +705,25 @@ fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, u
     Ok((samples, fin_frames, sample_rate))
 }
 
+/// The inline-only entry point: every stem carries its channels as arrays, so nothing is read from
+/// disk and a caller that has no directory to resolve against needs to know nothing.
+fn render_mix(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, usize, u32), String> {
+    render_mix_in(stems, mix, sample_rate, None)
+}
+
 /// The mix as a receipt: frames, rate, channels and a digest of the samples.
 pub fn mix_stems(stems: &Json, mix: &Json, sample_rate: u32) -> Result<Json, String> {
-    let (samples, frames, rate) = render_mix(stems, mix, sample_rate)?;
+    mix_stems_in(stems, mix, sample_rate, None)
+}
+
+/// The receipt for a stems document whose channels may name files beside it.
+pub fn mix_stems_in(
+    stems: &Json,
+    mix: &Json,
+    sample_rate: u32,
+    base: Option<&Path>,
+) -> Result<Json, String> {
+    let (samples, frames, rate) = render_mix_in(stems, mix, sample_rate, base)?;
     let mut bytes = Vec::with_capacity(samples.len() * 4);
     for s in &samples {
         bytes.extend_from_slice(&s.to_le_bytes());
@@ -597,6 +743,17 @@ pub fn mix_stems(stems: &Json, mix: &Json, sample_rate: u32) -> Result<Json, Str
 /// stayed on the JS side with a reason that had stopped being true.
 pub fn mix_stems_pcm(stems: &Json, mix: &Json, sample_rate: u32) -> Result<(Vec<f32>, usize, u32), String> {
     render_mix(stems, mix, sample_rate)
+}
+
+/// The PCM for a stems document whose channels may name files beside it - the entry point a build
+/// uses for a piece far too large to serialise into one JSON document.
+pub fn mix_stems_pcm_in(
+    stems: &Json,
+    mix: &Json,
+    sample_rate: u32,
+    base: Option<&Path>,
+) -> Result<(Vec<f32>, usize, u32), String> {
+    render_mix_in(stems, mix, sample_rate, base)
 }
 
 #[cfg(test)]
@@ -677,5 +834,63 @@ mod tests {
         let r = mix_stems(&stems, &mix, 48000).unwrap();
         let frames: usize = r.get("frames").unwrap().render().parse().unwrap();
         assert!(frames > 4, "frames was {frames}");
+    }
+
+    // A stem's channels may point at files instead of carrying arrays. The form exists for the size
+    // the real build renders, so the judge has to show that the two forms mix to the same samples -
+    // that the file is read at all is not the interesting part.
+    #[test]
+    fn a_stem_may_carry_its_channels_as_files() {
+        let dir = std::env::temp_dir().join("kid-mix-file-stems");
+        std::fs::create_dir_all(&dir).unwrap();
+        let l: [f32; 3] = [0.5, -0.25, 0.125];
+        let r: [f32; 3] = [-0.5, 0.25, -0.125];
+        let mut lb: Vec<u8> = Vec::new();
+        let mut rb: Vec<u8> = Vec::new();
+        for v in l {
+            lb.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in r {
+            rb.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(dir.join("a.l.f32"), &lb).unwrap();
+        std::fs::write(dir.join("a.r.f32"), &rb).unwrap();
+
+        let inline = crate::json::parse(
+            r#"[{"frames":3,"l":[0.5,-0.25,0.125],"r":[-0.5,0.25,-0.125],"route":"master"}]"#,
+        )
+        .unwrap();
+        let by_file = crate::json::parse(
+            r#"[{"frames":3,"l":{"path":"a.l.f32"},"r":{"path":"a.r.f32"},"route":"master"}]"#,
+        )
+        .unwrap();
+        let mix = crate::json::parse(r#"{"master":{"gain":1}}"#).unwrap();
+
+        let (a, af, _) = mix_stems_pcm(&inline, &mix, 44100).unwrap();
+        let (b, bf, _) = mix_stems_pcm_in(&by_file, &mix, 44100, Some(&dir)).unwrap();
+        assert_eq!(af, bf);
+        assert_eq!(a, b);
+        // The path is relative, so without a base it resolves against the working directory, where
+        // nothing by that name exists. That failure is what says the base was used rather than
+        // ignored.
+        assert!(mix_stems_pcm_in(&by_file, &mix, 44100, None).is_err());
+    }
+
+    // A truncated channel file is the failure this form can produce and an inline array cannot: the
+    // length is declared twice, so a disagreement has to be reported rather than padded with
+    // silence.
+    #[test]
+    fn a_channel_file_that_is_short_is_refused() {
+        let dir = std::env::temp_dir().join("kid-mix-short-stem");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.l.f32"), 0f32.to_le_bytes()).unwrap();
+        std::fs::write(dir.join("b.r.f32"), 0f32.to_le_bytes()).unwrap();
+        let stems = crate::json::parse(
+            r#"[{"frames":4,"l":{"path":"b.l.f32"},"r":{"path":"b.r.f32"},"route":"master"}]"#,
+        )
+        .unwrap();
+        let mix = crate::json::parse(r#"{"master":{"gain":1}}"#).unwrap();
+        let e = mix_stems_pcm_in(&stems, &mix, 44100, Some(&dir)).unwrap_err();
+        assert!(e.contains("holds 1 frames but the stem declares 4"), "{e}");
     }
 }
