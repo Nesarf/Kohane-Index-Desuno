@@ -643,4 +643,34 @@ mod tests {
             facts.failed_names[0]
         );
     }
+
+    /// Not a judge: a measurement. Runs the whole batch over a real library so the crate's own cost
+    /// can be read without the CLI's process start counted in, and times the role lookup separately
+    /// because the batch classifies every file whether or not the answer is used.
+    ///
+    /// Ignored by default and pointed at this machine's corpus through KBI_BENCH_DIR, because it
+    /// needs a library the repository does not carry. The numbers it prints belong in
+    /// design/batch-scale.md; nothing here asserts on a duration, since a slow machine is not a bug.
+    #[test]
+    #[ignore]
+    fn bench_a_real_corpus() {
+        let dir = std::env::var("KBI_BENCH_DIR").unwrap_or_else(|_| "D:\\Sylenth1".to_string());
+        let t0 = std::time::Instant::now();
+        let facts = convert_preset_batch(&dir, ".fxp", 200_000);
+        let walk = t0.elapsed();
+
+        let runs = facts.ok.max(1);
+        let t1 = std::time::Instant::now();
+        let mut sink = 0usize;
+        for _ in 0..runs {
+            sink += crate::roles::classify_plugin_role("syl1", "").len();
+        }
+        let roles = t1.elapsed();
+
+        println!(
+            "bench: {} files in {:?} ({:?} per file); {} role lookups in {:?} ({:?} per file)",
+            facts.ok, walk, walk / runs as u32, runs, roles, roles / runs as u32
+        );
+        assert!(sink > 0, "the lookup loop must not be optimised away");
+    }
 }
