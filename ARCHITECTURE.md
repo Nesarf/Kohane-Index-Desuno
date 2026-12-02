@@ -21,7 +21,7 @@ tools/                        检查器族（不发布）
 ├─ check-portability.mjs      平台分支对称
 ├─ check-isolation.mjs        交付包与邻居、厂商名隔离
 ├─ check-contract.mjs         工具契约（键集、op 面、拒绝行为）
-├─ selfcheck.mjs              端到端回归（357 断言）
+├─ selfcheck.mjs              端到端回归（断言数每轮在变，跑它看当下那一个）
 ├─ reference-check.mjs        对兄弟项目的只读差异核对（永不写回）
 └─ .isolation-manifest.json   隔离基线哈希
 
@@ -36,7 +36,7 @@ the local evidence area/                     证据与设计（可提交，但�
 ```
 
 **为什么核心是单文件**：跨 harness 复用时，「一个文件 + 零依赖」是最省事的形态；
-代价是文件大（350 KB 级），所以约束靠不变量与自检来守，而不是靠目录结构。
+代价是文件大（230 KB 级），所以约束靠不变量与自检来守，而不是靠目录结构。
 
 ---
 
@@ -49,7 +49,7 @@ the local evidence area/                     证据与设计（可提交，但�
    ↑
 探测层 content probes        魔数表之后、文本启发之前的「内容探针」（.map 色带 / .vfpatch / .mms …）
    ↑
-签名层 FILE_SIGNATURES       109 条魔数签名 + 文本扩展名表 + ZIP 包内格式
+签名层 FILE_SIGNATURES       113 条魔数签名 + 文本扩展名表 + ZIP 包内格式
    ↑
 文件与系统层                 fs / path / os / child_process / crypto / zlib / worker_threads
 ```
@@ -132,7 +132,7 @@ HKDF 派生 + AES-256-GCM。敏感对象封存；**复审**是显式的：`clear
 | portability | 不是只在一种平台上能跑 | 只写 win32 分支 |
 | isolation | 包是自洽的 | 引用兄弟项目、把厂商名带进结果 |
 | contract | 工具名副其实 | 未知 op 照做、键集敞开、探针不应答 |
-| selfcheck | 行为没退步 | 语义回归（357 项断言） |
+| selfcheck | 行为没退步 | 语义回归（数字不写死，跑它看当下断言数） |
 
 **为什么这么多种检查而不是一个大的**：每一种失败模式对应一种读法，坏了能一眼看出坏在哪一类。
 
@@ -142,10 +142,10 @@ HKDF 派生 + AES-256-GCM。敏感对象封存；**复审**是显式的：`clear
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 本体 | 17 工具、七道检查、自检、顶层文档 | **进行中**（本文即其中一件） |
-| 发布 | 元数据、`CHANGELOG`、干净机器安装、CI | 待做 |
-| 界面 | 工作站余下观感、状态能力的界面深化 | 待做 |
-| **KPB** | 作编混作为**封存式 DLC**：`.kbb/.kbi/.kba/.kbs/.kbm/.kbw/.kbv`，体积窗口 800 MB–2 GB，离开 KID 打不开 | 设计稿已成，实现待排 |
+| 本体 | 17 工具、七道检查、自检、顶层文档 | **已成型** |
+| 发布 | 元数据、`CHANGELOG`、干净机器安装、CI | **已做** |
+| 界面 | 工作站余下观感、状态能力的界面深化 | 部分完成（见本机待办清单） |
+| **KPB** | 作编混作为**封存式 DLC**：`.kbb/.kbi/.kba/.kbs/.kbm/.kbw/.kbv`，体积窗口 800 MB–2 GB，离开 KID 打不开 | **已实现**（build / verify / install 三个 op 在 `library_format` 上） |
 
 KPB 的两条硬约束（体积比例、束内不用第三方容器）与素材转换范围，见
 `the local design notes (kept outside the published tree)`。

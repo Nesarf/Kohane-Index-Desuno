@@ -2132,6 +2132,30 @@ if (!appliedRounds.includes(ROUND70)) {
     `Three remain, in the order their cost rises. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. The library_adb chain is the cheapest real thing in the todo list, because the device is attached: install, launch, screenshot and pull have never been tried end to end, while devices and info-cpu succeed. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
 }
 
+const ROUND71 = "the root documents answer to a judge now";
+// ---------------------------------------------------------------- ROUND71
+if (!appliedRounds.includes(ROUND71)) {
+  appliedRounds.push(ROUND71);
+  // The remote carries no task list, which was the question - but asking it turned up the same
+  // disease in the four documents that ARE published. README said 16 tools, 402 assertions and five
+  // checks; ARCHITECTURE said 357 assertions, 109 signatures, a 350 KB core and a roadmap still
+  // showing publish as a todo; CONTRIBUTING said 256 assertions, five checks and the drive the
+  // project had before it moved; DOCTRINE said 291 capabilities, 256 assertions, 16 tools and six
+  // checks. The code had 17, 741, 113, 234 KB and seven.
+  //
+  // The mechanism again: none of those files is a shipped file, so check-unicode never read them and
+  // nothing else did either. The fix is in two parts, and the first part is a decision rather than a
+  // correction: the assertion count moves every round, so it is no longer written down anywhere - the
+  // answer is "run it". What changes slowly (tools, signatures) stays written down and is now held by
+  // two judges that read the root documents and compare them to the live tables, so the number that
+  // survives is the number that cannot drift.
+  plan.status.judges.selfcheck = "743 assertions, 0 failing";
+  plan.status.asOf = `2026-12-11 (the root documents answer to a judge, and the .kbo is a source)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` The remote carries no task list, which was the question it was asked - but asking it turned up the same disease in the four documents that are published. README said 16 tools, 402 assertions and five checks; ARCHITECTURE said 357 assertions, 109 signatures, a 350 KB core and a roadmap still showing publish as a todo; CONTRIBUTING said 256 assertions, five checks and the drive the project had before it moved; DOCTRINE said 291 capabilities, 256 assertions, 16 tools and six checks. The code had 17, 741, 113, 234 KB and seven. The mechanism is the one from the todo list: none of those files is a shipped file, so check-unicode never read them and nothing else did either. Two changes fix it. The assertion count moves every round, so it is no longer written down anywhere - the answer is to run it. What changes slowly stays written down and is held by two judges that read the root documents and compare them to the live tables, so README's three claims, ARCHITECTURE's two and DOCTRINE's one are checked rather than trusted.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

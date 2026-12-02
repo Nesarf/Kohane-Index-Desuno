@@ -9,10 +9,10 @@
 
 ```bash
 cd kohane-index-desuno
-npm run verify      # = npm run check（五道不变量）+ npm run selfcheck（端到端）
+npm run verify      # = npm run check（七道不变量）+ npm run selfcheck（端到端）
 ```
 
-任何一道不过都不要提交。这五道各有分工，别把它们当重复劳动：
+任何一道不过都不要提交。这七道各有分工，别把它们当重复劳动：
 
 | 检查 | 它拦什么 |
 |---|---|
@@ -21,7 +21,7 @@ npm run verify      # = npm run check（五道不变量）+ npm run selfcheck（
 | `check-portability` | 只写了一边的平台分支 |
 | `check-isolation` | 交付包引用了外部参考源、把厂商名带进输出 |
 | `check-contract` | 工具名不副实：键集敞开、未知 op 照做、只读探针不应答 |
-| `selfcheck` | 行为回归（256 项断言） |
+| `selfcheck` | 行为回归（端到端；断言数每轮在变，跑它看当下那一个） |
 
 **新增工具时**：清单（README 的工具行与计数）、`TOOL_INPUT_SCHEMAS`、CLI 头的工具列表、
 以及 `check-contract` 的探针表，四处都要跟上；少一处检查会替你说出来。
@@ -36,7 +36,7 @@ npm run verify      # = npm run check（五道不变量）+ npm run selfcheck（
 
 ## 3. 纪律
 
-- **磁盘**：下载 / 缓存 / 临时文件一律 `E:\DaShaoHuo\{downloads,cache,cache\tmp}`，不落 C 盘。
+- **磁盘**：下载 / 缓存 / 临时文件一律 `D:\DaShaoHuo\{downloads,cache,cache\tmp}`，不落 C 盘。
   中间产物用完即清。
 - **路径用时再解析**：本机的 D:/F:/G: 是虚拟分区，盘符会在会话之间变化；不要把绝对路径记进下一步。
 - **写前看 mtime**：本仓库可能被并发编辑，改文件前先看修改时间，改完留备份。

@@ -2353,6 +2353,34 @@ section("the piece's containers");
       kboNoBin !== null && kboNoBin.ok === false && String(kboNoBin.note).includes("no JS copy"),
       JSON.stringify({ note: kboNoBin && kboNoBin.note }));
   }
+
+  // The repository's own documents are not shipped files: check-unicode reads the six files inside
+  // the package, and nothing else reads the root documents at all. So they drifted for a year -
+  // README said 16 tools, 402 assertions and five checks, ARCHITECTURE said 357 assertions and 109
+  // signatures, CONTRIBUTING said 256 assertions and the wrong drive - while the code had 17, 741,
+  // 113 and seven. The assertion count changes every round and is no longer written down anywhere
+  // (the answer is "run it"); the tool and signature counts are held here so they cannot drift again.
+  // It sits in this section because this is where a .kbo is read off the disk, and a document is the
+  // same kind of thing: a statement that has to agree with what it describes.
+  const statedCounts = (file, pattern) => {
+    const text = fs.readFileSync(path.join(ROOT, file), "utf8");
+    return [...text.matchAll(pattern)].map((hit) => ({ file, value: Number(hit[1]) }));
+  };
+  const toolClaims = [
+    ...statedCounts("README.md", /(\d+)\s*个?\s*工具/g),
+    ...statedCounts("ARCHITECTURE.md", /(\d+)\s*个?\s*工具/g),
+  ];
+  ok("the tool count the root documents state is the count that exists",
+    toolClaims.length >= 2 && toolClaims.every((hit) => hit.value === m.TOOLS.length),
+    JSON.stringify({ stated: toolClaims, actual: m.TOOLS.length }));
+  const sigClaims = [
+    ...statedCounts("README.md", /(\d+)\s*签名/g),
+    ...statedCounts("ARCHITECTURE.md", /(\d+)\s*条魔数签名/g),
+    ...statedCounts("DOCTRINE.md", /(\d+)\s*条魔数签名/g),
+  ];
+  ok("and the signature count they state is the number of signatures that exist",
+    sigClaims.length >= 3 && sigClaims.every((hit) => hit.value === m.FILE_SIGNATURES.length),
+    JSON.stringify({ stated: sigClaims, actual: m.FILE_SIGNATURES.length }));
 }
 
 section("the plugin host measures a wav");
