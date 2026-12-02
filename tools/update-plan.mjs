@@ -2019,6 +2019,23 @@ if (!appliedRounds.includes(ROUND68)) {
   plan.status.judges.rustUnitTests = "134 in the decoder crate, and 5 in the FL host's wave library";
 }
 
+const ROUND68B = "the CI number this round produced, and the dead code the compiler had been reporting";
+// ---------------------------------------------------------------- ROUND68B
+if (!appliedRounds.includes(ROUND68B)) {
+  appliedRounds.push(ROUND68B);
+  // The three judges added this round read RUST_BIN and design/tranche/tranche.kbo, both of which a
+  // checkout has, so they ran on the runner rather than skipping: CI went 665 to 668 while this
+  // machine went 736 to 739 - the same three, which is what a judge that needs no local corpus looks
+  // like.
+  plan.status.judges.ci = `green as of 9de145c (run 46810859761), 668 assertions on the runner. The three judges added this round all ran there rather than skipping, because what they need - the release binary and design/tranche/tranche.kbo - is in a checkout.`;
+  plan.status.judges.ciCoverage = `668 assertions on CI against 739 locally, and the difference is the honest limit of a green run rather than a rounding: the 71 that do not run there need a corpus this repository does not carry - the real SoundFont, the preset libraries, the ztdw corpus, the LM4 content, and this machine's own project files. Those judges report skipped on CI where they are reached, and the corpus-dependent sections are not entered at all. So green means the portable surface holds, not that every claim in this plan was exercised.`;
+  // Then the compiler's own report, which had been printing five warnings for several rounds and
+  // which nothing in the suite could have noticed - the lastRound sentence below names each one.
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the compiler's own report, which had been printing five warnings for several rounds while the suite stayed green. One was note_of in kbo.rs: a helper that read a field's reason out of the table and was never called, because read_kbo takes the note from the same loop iteration that takes the value. Two were in read_ztdw_pcm, which computed a gain ratio and an MD5 of its samples and then dropped both - read_ztdw_sample computes them for itself from that struct, so the copy was a recomputation for nothing, and deleting it changed no answer. The last two were \`mut\` bindings the compiler could see were unnecessary. The crate builds with no code warnings now, and that is worth recording because 134 tests could not have noticed: a warning is the one review that runs on every build, which is also what makes it the easiest to stop reading.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

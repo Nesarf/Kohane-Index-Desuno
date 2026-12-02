@@ -273,20 +273,12 @@ fn read_ztdw_pcm(merge_file: &str, source: &Json, base_override: Option<usize>) 
     } else {
         samples.iter().map(|x| x.unsigned_abs() as f64).fold(0.0f64, f64::max) / (2f64.powi(bit_depth as i32 - 1))
     };
-    let gain_ratio = if observed_peak > 0.0 {
-        Some(((declared_peak / observed_peak) * 1e6 + 0.5).floor() / 1e6)
-    } else {
-        None
-    };
-    let mut pcm_bytes = Vec::with_capacity(samples.len() * 4);
-    for s in &samples {
-        pcm_bytes.extend_from_slice(&s.to_le_bytes());
-    }
-    let digest = {
-        let d = md5::Md5::digest(&pcm_bytes);
-        d.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
-        Ok(ZtdwPcm {
+    // Two blocks used to sit here that computed a gain ratio and an MD5 of the samples and then
+    // dropped both: they are what read_ztdw_sample below needs, and it computes them from this
+    // struct's fields. Keeping a copy here meant recomputing them for nothing, and the compiler said
+    // so every build. The report and the staging path take what they need from this read; this read
+    // does not need those two numbers to answer.
+    Ok(ZtdwPcm {
         name,
         base,
         channels,

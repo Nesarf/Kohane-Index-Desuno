@@ -433,7 +433,7 @@ fn dispatch_ztdw(params: &Json) -> Json {
                 Some(Json::Str(s)) => s.clone(),
                 _ => String::new(),
             };
-            let mut receipt = Json::obj(vec![
+            let receipt = Json::obj(vec![
                 ("ok", Json::Bool(true)),
                 ("op", Json::str("ztdw")),
                 ("merge", Json::str(&merge)),
@@ -1872,7 +1872,7 @@ fn dispatch_mix(params: &Json) -> Json {
     };
     let ms = started.elapsed().as_millis() as i64;
     let duration_sec = ((frames as f64 / sample_rate as f64 * 1000.0) + 0.5).floor() / 1000.0;
-    let mut receipt = Json::obj(vec![
+    let receipt = Json::obj(vec![
         ("ok", Json::Bool(true)),
         ("op", Json::str("mix")),
         ("score", Json::str(&score_path)),

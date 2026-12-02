@@ -87,14 +87,6 @@ pub(crate) fn default(key: &str) -> f64 {
     }
 }
 
-fn note_of(key: &str) -> &'static str {
-    FIELDS
-        .iter()
-        .find(|(k, _, _)| *k == key)
-        .map(|(_, _, n)| *n)
-        .unwrap_or("")
-}
-
 /// The values this installation can actually produce, not a wish list. A bit depth of 24 is
 /// refused because no writer here emits one - a document claiming it would describe a render this
 /// tree cannot perform, which is the one thing an options file must never do.
