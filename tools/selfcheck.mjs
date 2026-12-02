@@ -2310,6 +2310,92 @@ section("the plugin host measures a wav");
     JSON.stringify({ crossings: sine.doc && sine.doc.crossings, hz: sine.doc && sine.doc.hz, crest: sine.doc && sine.doc.crest }));
 }
 
+section("the effect table is data");
+{
+  // An effect used to be a kind string and three switches on it. It is one entry now, and the point
+  // of the change is that a third one can be an entry rather than an edit in three places - which is
+  // the shape a plugin has to have before a capability compiled from outside can land anywhere.
+  const mixModule = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "mix.mjs")).href);
+
+  // The refactor had to change no samples. This digest was taken from the code as it stood before the
+  // effects became entries, on a fixture that runs a reverb into a delay on one bus and sums a second
+  // stem straight to the master: 99,981 frames at 44.1 kHz. If the dispatch changed anything, this is
+  // where it shows.
+  const mk = (n, f) => {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = Math.fround(f(i));
+    return out;
+  };
+  const baselineStems = [
+    { frames: 64, l: mk(64, (i) => Math.sin(i * 0.3) * 0.4), r: mk(64, (i) => Math.cos(i * 0.17) * 0.35), route: "fx" },
+    { frames: 48, l: mk(48, (i) => (i % 7) * 0.05), r: mk(48, (i) => (i % 5) * 0.07), route: "master" },
+  ];
+  const baselineMix = {
+    buses: [{
+      name: "fx",
+      gain: 0.9,
+      effects: [
+        { kind: "reverb", params: { roomSize: 0.4, damping: 0.5, width: 0.8, preDelay: 0.01, mix: 0.3 } },
+        { kind: "delay", params: { time: 0.5, feedback: 0.3, mix: 0.25 } },
+      ],
+    }],
+    master: { gain: 0.8 },
+  };
+  const base = mixModule.mixStems(baselineStems, baselineMix, { sampleRate: 44100 });
+  const baseBuf = Buffer.from(base.samples.buffer, base.samples.byteOffset, base.samples.byteLength);
+  const { createHash } = await import("node:crypto");
+  const baseMd5 = createHash("md5").update(baseBuf).digest("hex");
+  ok("the effects became entries without moving a sample",
+    base.frames === 99981 && baseMd5 === "de92b355cbd9084ad44d5d555208ba47",
+    JSON.stringify({ frames: base.frames, md5: baseMd5 }));
+
+  // A kind that did not exist goes in, is enumerable at once, and cannot go in twice. The rendering
+  // function is the identity, so what the mix produces is exactly what it was handed and nothing else
+  // can explain the result.
+  const refusedAgain = (() => {
+    try {
+      mixModule.defineEffect("delay", { params: [], tail: () => 0, apply: (l, r, len, p, sr, n) => ({ l, r, frames: n }) });
+      return null;
+    } catch (e) {
+      return String((e && e.message) || e);
+    }
+  })();
+  let registered = null;
+  try {
+    registered = mixModule.defineEffect("probe", {
+      params: [],
+      tail: () => 0,
+      apply: (l, r, len, p, sampleRate, outLen) => ({ l, r, frames: outLen }),
+    });
+  } catch (e) {
+    registered = String((e && e.message) || e);
+  }
+  ok("a new kind registers as an entry, and the same name twice is refused",
+    registered === "probe" &&
+      mixModule.implementedEffectKinds.has("probe") &&
+      mixModule.implementedEffectKinds.has("reverb") &&
+      mixModule.implementedEffectKinds.has("delay") &&
+      refusedAgain !== null && /already registered/.test(refusedAgain),
+    JSON.stringify({ registered, refusedAgain, kinds: [...mixModule.implementedEffectKinds] }));
+
+  // And the registered kind actually runs: a bus that declares it produces its output, not a refusal
+  // and not silence. The identity function makes the expected samples the input samples.
+  const probeStems = [{ frames: 3, l: new Float32Array([1, 0.5, -1]), r: new Float32Array([-0.25, 0.75, 0]), route: "fx" }];
+  const probeMix = { buses: [{ name: "fx", gain: 1, effects: [{ kind: "probe", params: {} }] }], master: { gain: 1 } };
+  let probeOut = null;
+  let probeErr = null;
+  try {
+    probeOut = mixModule.mixStems(probeStems, probeMix, { sampleRate: 44100 });
+  } catch (e) {
+    probeErr = String((e && e.message) || e);
+  }
+  const wanted = [1, -0.25, 0.5, 0.75, -1, 0];
+  ok("and it runs through the mixer's chain as a node",
+    probeOut !== null && probeOut.frames === 3 && probeOut.samples.length === 6 &&
+      wanted.every((v, i) => Math.abs(probeOut.samples[i] - v) < 1e-7),
+    JSON.stringify({ err: probeErr, frames: probeOut && probeOut.frames, samples: probeOut && [...probeOut.samples] }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;

@@ -28,9 +28,46 @@ export function panCoeffs(pan) {
 
 /** The effects this build executes. gain and pan are track fields rather than effects; reverb and
  *  delay are the two send-bus effects whose parameters are declared in param.mjs. */
-export const implementedEffectKinds = new Set(["reverb", "delay"]);
+const EFFECTS = new Map();
+/** The kinds this build executes. Kept as a Set because that is what assertRenderable asks first, and
+ *  it is filled by defineEffect rather than written out here. */
+export const implementedEffectKinds = new Set();
 
-const EFFECT_SPECS = { reverb: EFFECT_PARAMS.reverb, delay: EFFECT_PARAMS.delay };
+/**
+ * Register an effect: the parameter model, the tail it adds, and the function that renders it.
+ *
+ * An effect used to be a kind string and three separate switches on it - one in the parameter
+ * resolver, one in the tail calculation, one in the render loop - so adding one was an edit in three
+ * places plus a name in a Set. It is one entry now, and that is the shape a plugin has to have here:
+ * a capability that arrives from outside, whether compiled out of another instrument or declared in a
+ * document, has to land in one place rather than be threaded through three.
+ *
+ * `params` is the declared parameter list from param.mjs, `tail(physical)` returns the seconds the
+ * effect adds beyond its input, and `apply(l, r, len, physical, sampleRate, outLen)` returns
+ * `{ l, r, frames }` for a buffer already sized to `outLen`.
+ */
+export function defineEffect(kind, spec) {
+  const name = String(kind || "");
+  if (!name) throw new Error("an effect needs a kind name");
+  if (EFFECTS.has(name)) throw new Error(`effect "${name}" is already registered`);
+  if (!spec || typeof spec.apply !== "function") throw new Error(`effect "${name}" needs an apply function`);
+  if (!Array.isArray(spec.params)) throw new Error(`effect "${name}" needs a declared parameter list`);
+  if (typeof spec.tail !== "function") throw new Error(`effect "${name}" needs a tail function`);
+  EFFECTS.set(name, { ...spec, kind: name });
+  implementedEffectKinds.add(name);
+  return name;
+}
+
+/** The entry for one kind, or a sentence that names what is registered instead. */
+function specOf(kind) {
+  const name = String(kind);
+  const spec = EFFECTS.get(name);
+  if (!spec) {
+    const known = [...EFFECTS.keys()];
+    throw new Error(`effect "${name}" is not registered (registered: ${known.join(", ") || "none"})`);
+  }
+  return spec;
+}
 
 /** Freeverb's comb and allpass lengths at 44.1 kHz, and the stereo spread applied to the right
  *  channel. Other sample rates scale them and round; the round is the only inexact step. */
@@ -84,8 +121,7 @@ function snapQuantum(v) {
  *  parameter model does not declare, and on a stored value outside 0..1. */
 export function resolveEffectParams(fx) {
   const kind = String((fx && fx.kind) || "?");
-  const specs = EFFECT_SPECS[kind];
-  if (!specs) throw new Error(`effect "${kind}" has no parameter model`);
+  const { params: specs } = specOf(kind);
   const stored = fx && fx.params && typeof fx.params === "object" ? fx.params : {};
   const known = specs.map((s) => s.id);
   for (const key of Object.keys(stored)) {
@@ -124,19 +160,22 @@ function repeatsTo60db(g) {
 
 /** How many seconds of output an effect adds beyond its input. */
 export function effectTailSeconds(fx) {
-  const kind = String((fx && fx.kind) || "?");
   const p = resolveEffectParams(fx);
-  if (kind === "delay") {
-    const timeSec = p.time / 1000;
-    const repeats = repeatsTo60db(p.feedback);
-    return repeats === 0 ? timeSec : Math.min(MAX_TAIL_SECONDS, timeSec * repeats);
-  }
-  if (kind === "reverb") {
-    const feedback = REVERB_FEEDBACK_BASE + REVERB_FEEDBACK_RANGE * p.roomSize;
-    const decay = repeatsTo60db(feedback) * REVERB_LONGEST_COMB_SECONDS;
-    return Math.min(MAX_TAIL_SECONDS, p.preDelay / 1000 + decay);
-  }
-  return 0;
+  return specOf((fx && fx.kind) || "?").tail(p);
+}
+
+/** A delay's tail: its time, repeated until the feedback falls below -60 dB. */
+function delayTail(p) {
+  const timeSec = p.time / 1000;
+  const repeats = repeatsTo60db(p.feedback);
+  return repeats === 0 ? timeSec : Math.min(MAX_TAIL_SECONDS, timeSec * repeats);
+}
+
+/** A reverb's tail: the pre-delay plus the decay of the longest comb. */
+function reverbTail(p) {
+  const feedback = REVERB_FEEDBACK_BASE + REVERB_FEEDBACK_RANGE * p.roomSize;
+  const decay = repeatsTo60db(feedback) * REVERB_LONGEST_COMB_SECONDS;
+  return Math.min(MAX_TAIL_SECONDS, p.preDelay / 1000 + decay);
 }
 
 /** Seconds of tail a chain adds: each effect extends what the previous one handed it. */
@@ -179,14 +218,16 @@ export function assertRenderable(mix) {
  * reproduces the same rounding by widening to f64 for the arithmetic and narrowing on store.
  */
 function applyEffect(l, r, len, fx, sampleRate) {
-  const kind = String(fx.kind);
+  const spec = specOf(fx.kind);
   const p = resolveEffectParams(fx);
-  const tailFrames = Math.ceil(effectTailSeconds(fx) * sampleRate);
-  const outLen = len + tailFrames;
+  const outLen = len + Math.ceil(spec.tail(p) * sampleRate);
+  return spec.apply(l, r, len, p, sampleRate, outLen);
+}
+
+/** A delay: a feedback line with a fractional tap, mixed against the dry signal. */
+function applyDelay(l, r, len, p, sampleRate, outLen) {
   const outL = new Float32Array(outLen);
   const outR = new Float32Array(outLen);
-
-  if (kind === "delay") {
     const delayFrames = (p.time / 1000) * sampleRate;
     const whole = Math.floor(delayFrames);
     const frac = delayFrames - whole;
@@ -212,10 +253,13 @@ function applyEffect(l, r, len, fx, sampleRate) {
       if (idx >= bufLen) idx = 0;
     }
     return { l: outL, r: outR, frames: outLen };
-  }
+}
 
-  // reverb: Freeverb's four parallel damped combs into two series allpasses, per channel, with the
-  // right channel's delay lengths offset by the stereo spread.
+/** Reverb: Freeverb's four parallel damped combs into two series allpasses, per channel, with the
+ *  right channel's delay lengths offset by the stereo spread. */
+function applyReverb(l, r, len, p, sampleRate, outLen) {
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
   const scale = sampleRate / 44100;
   const feedback = REVERB_FEEDBACK_BASE + REVERB_FEEDBACK_RANGE * p.roomSize;
   const combNorm = Math.sqrt((1 - feedback * feedback) / REVERB_COMBS.length);
@@ -295,6 +339,11 @@ function applyEffect(l, r, len, fx, sampleRate) {
   }
   return { l: outL, r: outR, frames: outLen };
 }
+
+// The two effects this build ships. Registering them here rather than switching on their names is
+// what makes a third one an entry rather than an edit in three places.
+defineEffect("delay", { params: EFFECT_PARAMS.delay, tail: delayTail, apply: applyDelay });
+defineEffect("reverb", { params: EFFECT_PARAMS.reverb, tail: reverbTail, apply: applyReverb });
 
 /** Run a declared chain over a stereo buffer, in document order. */
 function applyChain(l, r, len, effects, sampleRate) {
