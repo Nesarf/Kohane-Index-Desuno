@@ -2250,6 +2250,38 @@ section("the piece's containers");
   ok("and a depth no writer here emits is refused rather than written down",
     depthRun.status !== 0 && depthRun.stderr.includes("the WAV and FLAC writers emit no other depth"),
     JSON.stringify({ status: depthRun.status, stderr: depthRun.stderr.slice(0, 240) }));
+
+  // A description that could drift from the thing it describes was the reason this container exists,
+  // so the .kbw writer now reads its fallbacks out of the table instead of restating them. The judge
+  // is that the same number is reached through two different entry points: the default a .kbo
+  // reports, and the value an empty .kbw is actually written with. If someone puts a literal back
+  // into either place, these two disagree.
+  const emptyParams = path.join(TMP, `kbo-consumer-${process.pid}.json`);
+  const emptyKbw = path.join(TMP, `kbo-consumer-${process.pid}.kbw`);
+  fs.writeFileSync(emptyParams, JSON.stringify({ buckets: [[-0.5, 0.5]], frames: 1 }));
+  const consumerWrite = kbRun(["write", "kbw", emptyKbw, emptyParams]);
+  const consumerRead = kbRun(["read", "kbw", emptyKbw]);
+  fs.rmSync(emptyParams, { force: true });
+  fs.rmSync(emptyKbw, { force: true });
+  let kbwDefaults = null;
+  try { kbwDefaults = JSON.parse(consumerRead.stdout); } catch { kbwDefaults = null; }
+  ok("the defaults a .kbo reports are the ones the .kbw writer actually uses",
+    consumerWrite.status === 0 && consumerRead.status === 0 && kbwDefaults !== null &&
+      field("waveBucketFrames").default === 512 && kbwDefaults.bucketSize === field("waveBucketFrames").default &&
+      field("sampleRate").default === 44100 && kbwDefaults.sampleRate === field("sampleRate").default &&
+      kbwDefaults.channelCount === field("waveChannelCount").default,
+    JSON.stringify({
+      tableDefaults: {
+        sampleRate: field("sampleRate").default,
+        waveBucketFrames: field("waveBucketFrames").default,
+        waveChannelCount: field("waveChannelCount").default,
+      },
+      written: kbwDefaults && {
+        sampleRate: kbwDefaults.sampleRate,
+        bucketSize: kbwDefaults.bucketSize,
+        channelCount: kbwDefaults.channelCount,
+      },
+    }));
 }
 
 section("the plugin host measures a wav");
@@ -2536,6 +2568,141 @@ section("a timbre compiles into a wavetable and back");
       badCrossings: badCrossings.map((r) => ({ wave: r.wave, direct: r.crossings, viaTable: r.viaTable.crossings })),
       rows: rows.map((r) => ({ wave: r.wave, peakRel: Number(r.peakRel.toFixed(6)), rmsRel: Number(r.rmsRel.toFixed(6)), crossingDelta: r.crossingDelta })),
     }));
+}
+
+section("a chain is a name for a list");
+{
+  // Bus effects used to be a list written in place, so a description could not be reused: three
+  // buses that wanted the same reverb-into-delay each carried their own copy, and a change had to be
+  // made in three places that could disagree. A .kbm now carries a top-level table of named chains
+  // and a holder points at one by name. The judge that makes this worth having is the dull one: a
+  // bus pointed at a chain must render exactly what the same effects written inline render.
+  //
+  // The container does not expand. readKbm hands back the table and the reference, the reference is
+  // refused when the table does not define it, and expansion happens where a render happens - which
+  // is what keeps a .kbm a record of what was written rather than a snapshot of what it meant.
+  const decoders = path.join(ROOT, "kohane-index-desuno", "deps", "decoders");
+  const kb = await import(pathToFileURL(path.join(decoders, "kb-media.mjs")).href);
+  const mixer = await import(pathToFileURL(path.join(decoders, "mix.mjs")).href);
+
+  const N = 2048;
+  const tone = (k) => {
+    const l = new Float32Array(N);
+    const r = new Float32Array(N);
+    for (let i = 0; i < N; i += 1) {
+      l[i] = Math.sin(i * 0.01 * k) * 0.5;
+      r[i] = Math.sin(i * 0.011 * k) * 0.4;
+    }
+    return { frames: N, l, r };
+  };
+  const A = tone(1);
+  const B = tone(1.7);
+  const stems = () => [
+    { frames: N, l: A.l, r: A.r, route: "fx" },
+    { frames: N, l: B.l, r: B.r, route: "master" },
+  ];
+  const chain = [
+    { kind: "reverb", params: { roomSize: 0.7, mix: 0.4 } },
+    { kind: "delay", params: { time: 0.5, feedback: 0.4, mix: 0.3 } },
+  ];
+  const render = (doc) => {
+    const read = kb.readKbm(kb.writeKbm(doc));
+    mixer.assertRenderable(read);
+    return { read, out: mixer.mixStems(stems(), read) };
+  };
+
+  const named = render({ chains: { space: chain }, buses: [{ name: "fx", chain: "space" }], master: { gain: 1 } });
+  const inlined = render({ buses: [{ name: "fx", effects: chain }], master: { gain: 1 } });
+  let worst = 0;
+  for (let i = 0; i < named.out.samples.length; i += 1) {
+    worst = Math.max(worst, Math.abs(named.out.samples[i] - inlined.out.samples[i]));
+  }
+  ok("a bus pointed at a chain renders exactly what the same effects inline render",
+    named.out.frames === inlined.out.frames && named.out.samples.length === inlined.out.samples.length &&
+      worst === 0 && named.read.buses[0].chain === "space" && Array.isArray(named.read.chains.space) && named.read.chains.space.length === 2,
+    JSON.stringify({
+      frames: [named.out.frames, inlined.out.frames],
+      samples: [named.out.samples.length, inlined.out.samples.length],
+      worstSampleDifference: worst,
+      chainKept: named.read.buses[0].chain,
+      tableEntries: named.read.chains && Object.keys(named.read.chains),
+    }));
+
+  // The order is stated rather than implied: the chain runs, then whatever the holder adds of its
+  // own. A holder that names a chain and writes effects inline gets both, in that order.
+  const both = kb.readKbm(kb.writeKbm({
+    chains: { only: [{ kind: "delay", params: { time: 0.2 } }] },
+    buses: [{ name: "fx", chain: "only", effects: [{ kind: "reverb" }] }],
+  }));
+  const order = mixer.effectsFor(both, both.buses[0], "bus 0").map((f) => f.kind);
+  ok("the chain runs before the holder's own list",
+    JSON.stringify(order) === JSON.stringify(["delay", "reverb"]),
+    JSON.stringify({ order }));
+
+  // A chain is not a way around the check that runs before rendering: an effect a chain names is
+  // resolved like any other, so a kind this build does not execute is refused inside a chain too.
+  let caught = null;
+  try {
+    mixer.assertRenderable(kb.readKbm(kb.writeKbm({
+      chains: { bad: [{ kind: "eq", note: "low shelf" }] },
+      buses: [{ name: "fx", chain: "bad" }],
+    })));
+  } catch (e) {
+    caught = String((e && e.message) || e);
+  }
+  ok("an effect inside a chain is refused before a sample is rendered",
+    !!caught && caught.includes('effect "eq"') && caught.includes("low shelf"),
+    JSON.stringify({ caught }));
+
+  // The two engines must agree about the bytes and about the sentence a broken document gets. Both
+  // are the same document written by the same rules, so a difference either way is a defect in one
+  // of them rather than a preference.
+  const doc = {
+    title: "chains",
+    chains: { space: chain },
+    tracks: [{ name: "a", route: "fx" }],
+    buses: [{ name: "fx", gain: 0.5, chain: "space" }],
+    master: { gain: 0.9 },
+  };
+  const jsBytes = Buffer.from(kb.writeKbm(doc));
+  const paramsFile = path.join(TMP, `chain-params-${process.pid}.json`);
+  const kbmFile = path.join(TMP, `chain-${process.pid}.kbm`);
+  fs.writeFileSync(paramsFile, JSON.stringify(doc));
+  fs.rmSync(kbmFile, { force: true });
+  const writeRun = spawnSync(RUST_BIN, ["kb", "write", "kbm", kbmFile, paramsFile], { encoding: "utf8", windowsHide: true });
+  const rustBytes = fs.existsSync(kbmFile) ? fs.readFileSync(kbmFile) : Buffer.alloc(0);
+  const sameBytes = rustBytes.length === jsBytes.length && Buffer.compare(rustBytes, jsBytes) === 0;
+  ok("both engines write the same bytes for a document with a named chain",
+    writeRun.status === 0 && sameBytes,
+    JSON.stringify({ status: writeRun.status, rustBytes: rustBytes.length, jsBytes: jsBytes.length, sameBytes, stderr: String(writeRun.stderr || "").slice(0, 200) }));
+
+  const ghost = { format: "kohane-mix", version: 1, tracks: [], buses: [{ name: "a", chain: "ghost" }], master: {} };
+  let jsErr = null;
+  try { kb.readKbm(JSON.stringify(ghost)); } catch (e) { jsErr = String((e && e.message) || e); }
+  const ghostFile = path.join(TMP, `chain-ghost-${process.pid}.kbm`);
+  fs.writeFileSync(ghostFile, JSON.stringify(ghost));
+  const readRun = spawnSync(RUST_BIN, ["kb", "read", "kbm", ghostFile], { encoding: "utf8", windowsHide: true });
+  const rustErr = String(readRun.stderr || "").trim();
+  fs.rmSync(paramsFile, { force: true });
+  fs.rmSync(kbmFile, { force: true });
+  fs.rmSync(ghostFile, { force: true });
+  ok("both engines refuse an undeclared chain word for word",
+    jsErr !== null && jsErr === rustErr && jsErr === 'not a kohane mix (bus 0 names unknown chain "ghost")',
+    JSON.stringify({ js: jsErr, rust: rustErr, status: readRun.status }));
+
+  // The engine checks for itself now. Only the tool used to call assertRenderable, so a caller that
+  // went straight to mixStems - the build script, this suite - got a render that dropped an effect it
+  // could not run instead of a refusal. Both paths reach the same function, so they get the same
+  // sentence.
+  let direct = null;
+  try {
+    mixer.mixStems(stems(), { buses: [{ name: "fx", effects: [{ kind: "eq" }] }], master: { gain: 1 } });
+  } catch (e) {
+    direct = String((e && e.message) || e);
+  }
+  ok("the engine refuses a mix it cannot render, even with no tool in the way",
+    !!direct && direct.includes('effect "eq"'),
+    JSON.stringify({ direct }));
 }
 
 section("a plugin's render compiles into a cycle");

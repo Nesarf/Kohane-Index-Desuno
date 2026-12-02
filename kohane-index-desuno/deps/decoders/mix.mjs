@@ -185,13 +185,34 @@ export function chainTailSeconds(effects) {
   return t;
 }
 
+/**
+ * The effects one holder runs: its named chain first, then its own inline list.
+ *
+ * A chain is a named list of the same effect objects an inline list holds, so naming one lets a
+ * bus reuse a description instead of copying it. Expanding here rather than in the container is
+ * what keeps a .kbm a record of what was written: readKbm hands back the chain table and the
+ * reference, and what a reference means is a render's business. The order is stated rather than
+ * implied - the chain runs, then whatever the holder adds of its own.
+ */
+export function effectsFor(mix, holder, label = "a holder") {
+  const inline = holder && Array.isArray(holder.effects) ? holder.effects : [];
+  const name = holder && typeof holder.chain === "string" && holder.chain ? holder.chain : null;
+  if (!name) return inline;
+  const chains = mix && mix.chains && typeof mix.chains === "object" && !Array.isArray(mix.chains) ? mix.chains : {};
+  const list = chains[name];
+  if (!Array.isArray(list)) {
+    throw new Error(`${label} names chain "${name}", which this mix does not declare`);
+  }
+  return [...list, ...inline];
+}
+
 /** Throw unless every declared effect is one this build executes, with parameters it can read, in a
  *  place it can execute them. A track may not carry an effect even when the kind is executable: the
  *  mixer runs chains on buses and on the master, and letting a track pass here would export audio
  *  that silently differs from the document - which is the one thing this module promises not to do. */
 export function assertRenderable(mix) {
   const walk = (label, holder, effectsAllowed) => {
-    const effects = holder && Array.isArray(holder.effects) ? holder.effects : [];
+    const effects = effectsFor(mix, holder, label);
     for (const fx of effects) {
       const kind = String((fx && fx.kind) || "?");
       if (!implementedEffectKinds.has(kind)) {
@@ -364,11 +385,17 @@ function applyChain(l, r, len, effects, sampleRate) {
  * callers build reports that length, so a duration mismatch is visible rather than surprising.
  */
 export function mixStems(stems, mix, options = {}) {
+  // Every public entry point reaches this one, so the check that a mix is renderable belongs here
+  // rather than only at the tool: a caller that comes straight to the engine - a build script, a
+  // test - gets the same refusal instead of a render that silently drops an effect it cannot run.
+  // The tool still checks before it renders stems, because failing before minutes of work is worth
+  // more than failing after it; the check itself is cheap and idempotent.
+  assertRenderable(mix);
   const sampleRate = Number(options.sampleRate) || 44100;
   const stemFrames = stems.reduce((m, s) => Math.max(m, s.frames || 0), 0);
   const busGain = new Map((mix.buses || []).map((b) => [String(b.name), Number.isFinite(b.gain) ? b.gain : 1]));
-  const busEffects = new Map((mix.buses || []).map((b) => [String(b.name), Array.isArray(b.effects) ? b.effects : []]));
-  const masterEffects = Array.isArray(mix.master && mix.master.effects) ? mix.master.effects : [];
+  const busEffects = new Map((mix.buses || []).map((b) => [String(b.name), effectsFor(mix, b, `bus "${b.name}"`)]));
+  const masterEffects = effectsFor(mix, mix.master, "master");
   const masterGain = mix.master && Number.isFinite(mix.master.gain) ? mix.master.gain : 1;
 
   let busTail = 0;

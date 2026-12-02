@@ -180,9 +180,9 @@
         "lib/core.mjs (library_audio op=kbs, op=kbw, op=kbm and op=mix, and the kpb-install/kpb-verify media self-proof)"
       ],
       "file": "deps/decoders/kb-media.mjs",
-      "sha256": "d30cb3bedd122b951b19d541e66db65fcea0f95a9590d8b0ea76b7a6bdec9c1c",
-      "bytes": 26388,
-      "note": "verified by the selfcheck kpb media (stage 3) section: each container round-trips field for field, the score replays through the synth with the same frame count as a direct render, malformed scores are refused with the container's own name, the bundle self-proof passes all four checks on verify (kbs, kbw, kbv, kbm), a bundle whose score was emptied fails verification, and install refuses the same bundle | hash updated deliberately on 2026-11-29 (three times): a .kbs note may name its part and the header's part list is completed from the notes on write and read; each part may declare its own sound in `instruments` as wave/adsr/gain/pan, renderKbs() plays one part at a time and sums them at their own gain and pan, an entry that is not a name and is not a parameter set is refused when the score is read, and a declared part with no notes is still reported as a silent lane; then a part may also be marked `sampler` - a drum kit is sampled voices keyed by MIDI number, so renderKbs reports that lane unrendered instead of playing it as a pitched noise burst, while the kit path stays in the .kbm where a path belongs. The Rust reader carries the same rules."
+      "sha256": "4bbf1ec7172096a9780b032bd48f537b0e1f5ae384158228cfe3b870f9cace31",
+      "bytes": 29576,
+      "note": "verified by the selfcheck kpb media (stage 3) section: each container round-trips field for field, the score replays through the synth with the same frame count as a direct render, malformed scores are refused with the container's own name, the bundle self-proof passes all four checks on verify (kbs, kbw, kbv, kbm), a bundle whose score was emptied fails verification, and install refuses the same bundle | hash updated deliberately on 2026-11-29 (three times): a .kbs note may name its part and the header's part list is completed from the notes on write and read; each part may declare its own sound in `instruments` as wave/adsr/gain/pan, renderKbs() plays one part at a time and sums them at their own gain and pan, an entry that is not a name and is not a parameter set is refused when the score is read, and a declared part with no notes is still reported as a silent lane; then a part may also be marked `sampler` - a drum kit is sampled voices keyed by MIDI number, so renderKbs reports that lane unrendered instead of playing it as a pitched noise burst, while the kit path stays in the .kbm where a path belongs. The Rust reader carries the same rules. | hash updated deliberately on 2026-12-11: a .kbm may carry a top-level `chains` map from a name to a list of effects, and a track, bus or master may point at one with `chain`. The reader refuses a reference the table does not define and refuses a chain that points at another chain, because a document that names nothing cannot say what it sounds like; the writer carries a `chain` key on an effect entry rather than dropping it, because dropping it would flatten a document it had rewritten. The Rust reader carries the same four rules."
     },
     {
       "id": "mixer",
@@ -196,9 +196,9 @@
         "lib/core.mjs (library_audio op=mix, the stems worker task)"
       ],
       "file": "deps/decoders/mix.mjs",
-      "sha256": "f85e5caab9bfc70698a31423bb8e63ad5f6d7ddccc94ab318af392e63dada6cb",
-      "bytes": 21370,
-      "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render"
+      "sha256": "bc08f7cf45434e8144cde8b74e857cebf7ce51af718df8f31b19d070a1c1134c",
+      "bytes": 22913,
+      "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render | hash updated deliberately on 2026-12-11: effectsFor expands a named chain before the holder's own inline list, and mixStems now calls assertRenderable itself - until then only the tool did, so a caller that came straight to the engine got a render that dropped an effect it could not run instead of a refusal."
     },
     {
       "id": "kba",

@@ -62,8 +62,20 @@ const FIELDS: [(&str, f64, &str); 6] = [
     ),
 ];
 
-fn default_of(key: &str) -> Option<f64> {
+pub(crate) fn default_of(key: &str) -> Option<f64> {
     FIELDS.iter().find(|(k, _, _)| *k == key).map(|(_, d, _)| *d)
+}
+
+/// The value a renderer falls back to, for a caller that knows the field name at compile time.
+///
+/// Panicking on an unknown name is deliberate: the names here are constants of this crate, so a miss
+/// is a mistake in the source rather than something a caller can cause. `default_of` is the shape a
+/// reader needs, because it asks about names a document supplied.
+pub(crate) fn default(key: &str) -> f64 {
+    match default_of(key) {
+        Some(v) => v,
+        None => unreachable!("{key} is not a render condition in this table"),
+    }
 }
 
 fn note_of(key: &str) -> &'static str {

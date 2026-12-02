@@ -209,11 +209,34 @@ fn chain_tail_seconds(effects: &[Json]) -> Result<f64, String> {
     Ok(t)
 }
 
-fn effects_of(holder: Option<&Json>) -> Vec<Json> {
-    match holder.and_then(|h| h.get("effects")) {
-        Some(Json::Arr(items)) => items.clone(),
-        _ => Vec::new(),
+/// The effects one holder runs: its named chain first, then its own inline list.
+///
+/// A chain is a named list of the same effect objects an inline list holds, so naming one lets a bus
+/// reuse a description instead of copying it. Expanding here rather than in the container is what
+/// keeps a .kbm a record of what was written: the container hands back the chain table and the
+/// reference, and what a reference means is a render's business. The order is stated rather than
+/// implied - the chain runs, then whatever the holder adds of its own.
+fn effects_of(mix: &Json, holder: Option<&Json>, label: &str) -> Result<Vec<Json>, String> {
+    let mut out: Vec<Json> = Vec::new();
+    let chain = match holder.and_then(|h| h.get("chain")) {
+        Some(Json::Str(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    };
+    if let Some(name) = chain {
+        let list = mix.get("chains").and_then(|c| c.get(name.as_str()));
+        match list {
+            Some(Json::Arr(items)) => out.extend(items.iter().cloned()),
+            _ => {
+                return Err(format!(
+                    "{label} names chain \"{name}\", which this mix does not declare"
+                ))
+            }
+        }
     }
+    if let Some(Json::Arr(items)) = holder.and_then(|h| h.get("effects")) {
+        out.extend(items.iter().cloned());
+    }
+    Ok(out)
 }
 
 /// Throw unless every declared effect is one this build executes, with parameters it can read, in a
@@ -222,7 +245,7 @@ fn effects_of(holder: Option<&Json>) -> Vec<Json> {
 /// that silently differs from the document.
 pub fn assert_renderable(mix: &Json) -> Result<(), String> {
     let walk = |label: &str, holder: Option<&Json>, effects_allowed: bool| -> Result<(), String> {
-        for fx in effects_of(holder) {
+        for fx in effects_of(mix, holder, label)? {
             let kind = match fx.get("kind") {
                 Some(Json::Str(s)) if !s.is_empty() => s.clone(),
                 _ => "?".to_string(),
@@ -602,6 +625,10 @@ fn render_mix_in(
     sample_rate: u32,
     base: Option<&Path>,
 ) -> Result<(Vec<f32>, usize, u32), String> {
+    // Every public entry point reaches this one, so the check that a mix is renderable belongs here
+    // rather than only at the tool: a caller that comes straight to the engine - a build script, a
+    // test - gets the same refusal instead of a render that silently drops an effect it cannot run.
+    assert_renderable(mix)?;
     let stems = match stems {
         Json::Arr(items) => items,
         _ => return Err("stems must be a list".into()),
@@ -624,10 +651,10 @@ fn render_mix_in(
                 Some(g) if g.is_finite() => g,
                 _ => 1.0,
             });
-            bus_effects.push(effects_of(Some(b)));
+            bus_effects.push(effects_of(mix, Some(b), &format!("bus \"{}\"", str_of(b, "name")))?);
         }
     }
-    let master_effects = effects_of(mix.get("master"));
+    let master_effects = effects_of(mix, mix.get("master"), "master")?;
     let master_gain = match mix.get("master").and_then(|m| num_of(m, "gain")) {
         Some(g) if g.is_finite() => g,
         _ => 1.0,
@@ -834,6 +861,32 @@ mod tests {
         let r = mix_stems(&stems, &mix, 48000).unwrap();
         let frames: usize = r.get("frames").unwrap().render().parse().unwrap();
         assert!(frames > 4, "frames was {frames}");
+    }
+
+    // Only the tool used to call assert_renderable, so a caller that came straight to mix_stems - the
+    // build script, a test - got a render that dropped an effect it could not run instead of a
+    // refusal. Every public entry point reaches render_mix_in, so the check lives there now and this
+    // judge asks the engine directly, with no tool in the way.
+    #[test]
+    fn the_engine_checks_for_itself() {
+        let stems = crate::json::parse(
+            r#"[{"frames":4,"l":[0,0,0,0],"r":[0,0,0,0],"route":"fx"}]"#,
+        )
+        .unwrap();
+        let mix = crate::json::parse(
+            r#"{"buses":[{"name":"fx","effects":[{"kind":"eq"}]}],"master":{"gain":1}}"#,
+        )
+        .unwrap();
+        let err = mix_stems(&stems, &mix, 44100).unwrap_err();
+        assert!(err.contains("effect \"eq\""), "{err}");
+
+        // And a mix that names a chain the table does not define is refused by the engine too.
+        let chained = crate::json::parse(
+            r#"{"buses":[{"name":"fx","chain":"ghost"}],"master":{"gain":1}}"#,
+        )
+        .unwrap();
+        let err = mix_stems(&stems, &chained, 44100).unwrap_err();
+        assert!(err.contains("chain \"ghost\""), "{err}");
     }
 
     // A stem's channels may point at files instead of carrying arrays. The form exists for the size

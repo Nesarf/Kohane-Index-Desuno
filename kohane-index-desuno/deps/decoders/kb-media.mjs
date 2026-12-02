@@ -411,9 +411,16 @@ export function writeKbm(mix = {}) {
       kind: String((f && f.kind) || "?"),
       note: isStr(f && f.note) ? f.note : undefined,
       params: Object.keys(params).length ? params : undefined,
+      // A `chain` key on an effect entry has no meaning, but it is carried rather than dropped:
+      // dropping it would turn a document that names a nested chain into one that names none, and
+      // the reader would then accept what the writer had silently rewritten.
+      chain: isStr(f && f.chain) && f.chain ? f.chain : undefined,
     };
   };
   const cleanEffects = (list) => (Array.isArray(list) ? list.map(cleanEffect) : []);
+  // A named chain runs before the holder's own inline list. The field is written only when it is
+  // declared, so a document written before chains existed keeps its exact bytes.
+  const chainRef = (h) => (isStr(h && h.chain) && h.chain ? h.chain : undefined);
   // A track may name a sampler instead of being synthesised. The field appears only when it is
   // declared, so every mix written before this existed keeps its exact bytes.
   const cleanSampler = (s) => {
@@ -428,28 +435,43 @@ export function writeKbm(mix = {}) {
       gain: isNum(t.gain) ? t.gain : 1,
       pan: isNum(t.pan) ? Math.max(-1, Math.min(1, t.pan)) : 0,
       route: isStr(t.route) && t.route ? t.route : "master",
-      effects: cleanEffects(t.effects),
     };
+    const chain = chainRef(t);
+    if (chain) out.chain = chain;
+    out.effects = cleanEffects(t.effects);
     const sampler = cleanSampler(t.sampler);
     if (sampler) out.sampler = sampler;
     return out;
   };
-  const cleanBus = (b) => ({
-    name: isStr(b.name) && b.name ? b.name : "bus",
-    gain: isNum(b.gain) ? b.gain : 1,
-    effects: cleanEffects(b.effects),
-  });
+  const cleanBus = (b) => {
+    const out = {
+      name: isStr(b.name) && b.name ? b.name : "bus",
+      gain: isNum(b.gain) ? b.gain : 1,
+    };
+    const chain = chainRef(b);
+    if (chain) out.chain = chain;
+    out.effects = cleanEffects(b.effects);
+    return out;
+  };
   const master = mix.master && typeof mix.master === "object" ? mix.master : {};
+  const cleanMaster = { gain: isNum(master.gain) ? master.gain : 1 };
+  const masterChain = chainRef(master);
+  if (masterChain) cleanMaster.chain = masterChain;
+  cleanMaster.effects = cleanEffects(master.effects);
+  // Named chains are a top-level map from a name to a list of the same effect objects an inline
+  // list holds. Nothing is expanded here: the container records what was written, and expanding is
+  // what a render does.
+  const chainsSrc = mix.chains && typeof mix.chains === "object" && !Array.isArray(mix.chains) ? mix.chains : {};
+  const chains = {};
+  for (const [name, list] of Object.entries(chainsSrc)) chains[name] = cleanEffects(list);
   const body = {
     title: isStr(mix.title) && mix.title ? mix.title : "untitled mix",
     sampleRate: isNum(mix.sampleRate) && mix.sampleRate > 0 ? mix.sampleRate : 44100,
     tracks: tracks.map(cleanTrack),
     buses: buses.map(cleanBus),
-    master: {
-      gain: isNum(master.gain) ? master.gain : 1,
-      effects: cleanEffects(master.effects),
-    },
+    master: cleanMaster,
   };
+  if (Object.keys(chains).length) body.chains = chains;
   return seal("kbm", body);
 }
 
@@ -458,6 +480,35 @@ export function readKbm(buf) {
   if (!Array.isArray(doc.tracks)) throw new Error("not a kohane mix (tracks is not a list)");
   if (!Array.isArray(doc.buses)) throw new Error("not a kohane mix (buses is not a list)");
   if (!doc.master || typeof doc.master !== "object") throw new Error("not a kohane mix (master is not an object)");
+  // Named chains: a reference has to resolve, and a chain may not point at another chain. Both
+  // refusals belong here rather than at render time because a document that names nothing is a
+  // document that cannot say what it sounds like, and the container is where that is knowable.
+  let chains;
+  if (doc.chains !== undefined) {
+    const src = doc.chains;
+    if (!src || typeof src !== "object" || Array.isArray(src)) {
+      throw new Error("not a kohane mix (chains is not a map of named effect lists)");
+    }
+    chains = {};
+    for (const [name, list] of Object.entries(src)) {
+      if (!Array.isArray(list)) throw new Error(`not a kohane mix (chain "${name}" is not a list of effects)`);
+      for (const fx of list) {
+        if (fx && typeof fx === "object" && fx.chain !== undefined) {
+          throw new Error(`not a kohane mix (chain "${name}" points at another chain - chains do not nest)`);
+        }
+      }
+      chains[name] = list.slice();
+    }
+  }
+  const chainOf = (holder, label) => {
+    const raw = holder && holder.chain;
+    if (raw === undefined || raw === "") return undefined;
+    if (!isStr(raw)) throw new Error(`not a kohane mix (${label} chain is not a name)`);
+    if (!chains || !Object.prototype.hasOwnProperty.call(chains, raw)) {
+      throw new Error(`not a kohane mix (${label} names unknown chain "${raw}")`);
+    }
+    return raw;
+  };
   const busNames = doc.buses.map((b) => String(b && b.name || ""));
   const tracks = doc.tracks.map((t, i) => {
     if (!t || typeof t !== "object") throw new Error(`not a kohane mix (track ${i} is not an object)`);
@@ -467,6 +518,7 @@ export function readKbm(buf) {
     if (pan !== undefined && (!isNum(pan) || pan < -1 || pan > 1)) throw new Error(`not a kohane mix (track ${i} pan is outside -1..1)`);
     const route = isStr(t.route) && t.route ? t.route : "master";
     if (route !== "master" && !busNames.includes(route)) throw new Error(`not a kohane mix (track ${i} routes to unknown bus "${route}")`);
+    const chain = chainOf(t, `track ${i}`);
     let sampler;
     if (t.sampler !== undefined) {
       if (!t.sampler || typeof t.sampler !== "object" || Array.isArray(t.sampler)) {
@@ -482,29 +534,39 @@ export function readKbm(buf) {
       gain: gain === undefined ? 1 : gain,
       pan: pan === undefined ? 0 : pan,
       route,
-      effects: Array.isArray(t.effects) ? t.effects : [],
     };
+    if (chain) track.chain = chain;
+    track.effects = Array.isArray(t.effects) ? t.effects : [];
     if (sampler) track.sampler = sampler;
     return track;
   });
   const buses = doc.buses.map((b, i) => {
     if (!b || typeof b !== "object") throw new Error(`not a kohane mix (bus ${i} is not an object)`);
     if (b.gain !== undefined && (!isNum(b.gain) || b.gain < 0)) throw new Error(`not a kohane mix (bus ${i} gain is not a level)`);
-    return {
+    const chain = chainOf(b, `bus ${i}`);
+    const bus = {
       name: isStr(b.name) ? b.name : "bus",
       gain: b.gain === undefined ? 1 : b.gain,
-      effects: Array.isArray(b.effects) ? b.effects : [],
     };
+    if (chain) bus.chain = chain;
+    bus.effects = Array.isArray(b.effects) ? b.effects : [];
+    return bus;
   });
   const master = doc.master;
   if (master.gain !== undefined && (!isNum(master.gain) || master.gain < 0)) throw new Error("not a kohane mix (master gain is not a level)");
-  return {
+  const masterChain = chainOf(master, "master");
+  const readMaster = { gain: master.gain === undefined ? 1 : master.gain };
+  if (masterChain) readMaster.chain = masterChain;
+  readMaster.effects = Array.isArray(master.effects) ? master.effects : [];
+  const out = {
     format: doc.format, version: doc.version,
     title: isStr(doc.title) ? doc.title : "untitled mix",
     sampleRate: isNum(doc.sampleRate) && doc.sampleRate > 0 ? doc.sampleRate : 44100,
     tracks, buses,
-    master: { gain: master.gain === undefined ? 1 : master.gain, effects: Array.isArray(master.effects) ? master.effects : [] },
+    master: readMaster,
   };
+  if (chains) out.chains = chains;
+  return out;
 }
 
 // ---------------------------------------------------------------- registry face

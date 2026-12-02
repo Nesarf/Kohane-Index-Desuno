@@ -195,6 +195,15 @@ pub(crate) fn seal(kind: &str, body: Vec<(&str, Json)>) -> Vec<u8> {
         .into_bytes()
 }
 
+// The name of a chain a track, bus or master points at. Empty and non-string values are not names,
+// so they leave no field behind rather than writing a reference nothing can resolve.
+fn chain_name(j: &Json) -> Option<String> {
+    match j.get("chain") {
+        Some(Json::Str(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
 // The input of a write is the score/wave/view/mix object as parsed JSON; array members that are
 // not the right type are dropped or defaulted exactly where the JS writer drops them.
 fn clean_effect(f: &Json) -> Vec<(&'static str, Json)> {
@@ -220,6 +229,15 @@ fn clean_effect(f: &Json) -> Vec<(&'static str, Json)> {
             .collect();
         if !kept.is_empty() {
             pairs.push(("params", Json::Obj(kept)));
+        }
+    }
+    // A `chain` key on an effect entry has no meaning - chains hold effects, not other chains - but
+    // it is carried rather than dropped, because dropping it would turn a document that names a
+    // nested chain into one that names none, and the reader would then accept what the writer had
+    // silently rewritten. Carried, the reader refuses it by name.
+    if let Some(Json::Str(c)) = f.get("chain") {
+        if !c.is_empty() {
+            pairs.push(("chain", Json::str(c.clone())));
         }
     }
     pairs
@@ -429,7 +447,9 @@ pub fn write_kbw(input: &Json) -> Vec<u8> {
     };
     let sample_rate = match input.get("sampleRate") {
         Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => *n,
-        _ => 44100.0,
+        // The table in kbo.rs is the source now, not a parallel statement of the same number. A
+        // description that could drift from the thing it describes was the reason the .kbo exists.
+        _ => crate::kbo::default("sampleRate"),
     };
     let frames = match input.get("frames") {
         Some(Json::Num(n)) if n.is_finite() && *n >= 0.0 => js_round(*n),
@@ -437,11 +457,11 @@ pub fn write_kbw(input: &Json) -> Vec<u8> {
     };
     let channel_count = match input.get("channelCount") {
         Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => js_round(*n),
-        _ => 1.0,
+        _ => crate::kbo::default("waveChannelCount"),
     };
     let bucket_size = match input.get("bucketSize") {
         Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => js_round(*n),
-        _ => 512.0,
+        _ => crate::kbo::default("waveBucketFrames"),
     };
     seal(
         "kbw",
@@ -629,8 +649,13 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
                 Some(Json::Str(s)) if !s.is_empty() => s.clone(),
                 _ => "master".into(),
             })),
-            ("effects", Json::arr(effects)),
         ];
+        // A named chain runs before the inline list, and the field is written only when it is
+        // declared - so a document written before chains existed keeps its bytes exactly.
+        if let Some(name) = chain_name(t) {
+            out.push(("chain", Json::str(name)));
+        }
+        out.push(("effects", Json::arr(effects)));
         // A sampler names the drumkit list the mixer plays instead of synthesising this track. The
         // field is written only when it is declared, so every mix that predates it keeps its bytes,
         // and it sits last for the same reason: JSON key order is the insertion order here.
@@ -661,7 +686,7 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
                 .collect(),
             _ => vec![],
         };
-        vec![
+        let mut out = vec![
             ("name", Json::str(match b.get("name") {
                 Some(Json::Str(s)) if !s.is_empty() => s.clone(),
                 _ => "bus".into(),
@@ -670,8 +695,12 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
                 Some(Json::Num(n)) if n.is_finite() => *n,
                 _ => 1.0,
             })),
-            ("effects", Json::arr(effects)),
-        ]
+        ];
+        if let Some(name) = chain_name(b) {
+            out.push(("chain", Json::str(name)));
+        }
+        out.push(("effects", Json::arr(effects)));
+        out
     };
     let tracks: Vec<Json> = match input.get("tracks") {
         Some(Json::Arr(a)) => a
@@ -702,6 +731,34 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
             .collect(),
         _ => vec![],
     };
+    // Named chains live at the top level and are written only when the document declares any, so a
+    // mix written before this field existed is byte for byte what it was. A chain is a list of the
+    // same effect objects an inline list holds - the point is that one description can be pointed at
+    // from several buses rather than copied into each.
+    let chains_json: Option<Json> = match input.get("chains") {
+        Some(Json::Obj(map)) if !map.is_empty() => {
+            let mut out: Vec<(String, Json)> = Vec::new();
+            for (name, list) in map {
+                let effects: Vec<Json> = match list {
+                    Json::Arr(a) => a
+                        .iter()
+                        .map(|f| {
+                            Json::Obj(
+                                clean_effect(f)
+                                    .into_iter()
+                                    .map(|(k, v)| (k.to_string(), v))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                    _ => vec![],
+                };
+                out.push((name.clone(), Json::arr(effects)));
+            }
+            Some(Json::Obj(out))
+        }
+        _ => None,
+    };
     let title = match input.get("title") {
         Some(Json::Str(s)) if !s.is_empty() => s.clone(),
         _ => "untitled mix".into(),
@@ -710,22 +767,28 @@ pub fn write_kbm(input: &Json) -> Vec<u8> {
         Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => *n,
         _ => 44100.0,
     };
-    seal(
-        "kbm",
-        vec![
-            ("title", Json::str(title)),
-            ("sampleRate", Json::num(sample_rate)),
-            ("tracks", Json::arr(tracks)),
-            ("buses", Json::arr(buses)),
-            ("master", Json::Obj(vec![
-                ("gain".to_string(), Json::num(match master.and_then(|m| m.get("gain")) {
-                    Some(Json::Num(n)) if n.is_finite() => *n,
-                    _ => 1.0,
-                })),
-                ("effects".to_string(), Json::arr(master_effects)),
-            ])),
-        ],
-    )
+    let mut master_fields: Vec<(String, Json)> = vec![(
+        "gain".to_string(),
+        Json::num(match master.and_then(|m| m.get("gain")) {
+            Some(Json::Num(n)) if n.is_finite() => *n,
+            _ => 1.0,
+        }),
+    )];
+    if let Some(name) = master.and_then(chain_name) {
+        master_fields.push(("chain".to_string(), Json::str(name)));
+    }
+    master_fields.push(("effects".to_string(), Json::arr(master_effects)));
+    let mut fields: Vec<(&str, Json)> = vec![
+        ("title", Json::str(title)),
+        ("sampleRate", Json::num(sample_rate)),
+        ("tracks", Json::arr(tracks)),
+        ("buses", Json::arr(buses)),
+        ("master", Json::Obj(master_fields)),
+    ];
+    if let Some(chains) = chains_json {
+        fields.push(("chains", chains));
+    }
+    seal("kbm", fields)
 }
 
 pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
@@ -740,6 +803,46 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
     let buses = match doc.get("buses") {
         Some(Json::Arr(a)) => a.clone(),
         _ => return Err("not a kohane mix (buses is not a list)".into()),
+    };
+    // Named chains: a reference has to resolve, and a chain may not point at another chain. Both
+    // refusals happen here rather than at render time because a document that names nothing is a
+    // document that cannot say what it sounds like, and the container is where that is knowable.
+    let chains_doc = doc.get("chains");
+    let chain_names: Vec<String> = match chains_doc {
+        None => vec![],
+        Some(Json::Obj(map)) => {
+            for (name, list) in map {
+                let Json::Arr(effects) = list else {
+                    return Err(format!(
+                        "not a kohane mix (chain \"{name}\" is not a list of effects)"
+                    ));
+                };
+                for fx in effects {
+                    if fx.get("chain").is_some() {
+                        return Err(format!(
+                            "not a kohane mix (chain \"{name}\" points at another chain - chains do not nest)"
+                        ));
+                    }
+                }
+            }
+            map.iter().map(|(k, _)| k.clone()).collect()
+        }
+        _ => return Err("not a kohane mix (chains is not a map of named effect lists)".into()),
+    };
+    let chain_of = |holder: Option<&Json>, label: &str| -> Result<Option<String>, String> {
+        match holder.and_then(|h| h.get("chain")) {
+            None => Ok(None),
+            Some(Json::Str(s)) if s.is_empty() => Ok(None),
+            Some(Json::Str(s)) => {
+                if !chain_names.contains(s) {
+                    return Err(format!(
+                        "not a kohane mix ({label} names unknown chain \"{s}\")"
+                    ));
+                }
+                Ok(Some(s.clone()))
+            }
+            Some(_) => Err(format!("not a kohane mix ({label} chain is not a name)")),
+        }
     };
     if !matches!(doc.get("master"), Some(Json::Obj(_))) {
         return Err("not a kohane mix (master is not an object)".into());
@@ -782,6 +885,7 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
                 "not a kohane mix (track {i} routes to unknown bus \"{route}\")"
             ));
         }
+        let chain = chain_of(Some(t), &format!("track {i}"))?;
         let effects = match t.get("effects") {
             Some(Json::Arr(a)) => a.clone(),
             _ => vec![],
@@ -804,8 +908,11 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
             ("gain".into(), Json::num(gain)),
             ("pan".into(), Json::num(pan)),
             ("route".into(), Json::str(route)),
-            ("effects".into(), Json::arr(effects)),
         ];
+        if let Some(name) = chain {
+            fields.push(("chain".into(), Json::str(name)));
+        }
+        fields.push(("effects".into(), Json::arr(effects)));
         if let Some(kit) = sampler {
             fields.push((
                 "sampler".into(),
@@ -820,18 +927,23 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
             return Err(format!("not a kohane mix (bus {i} is not an object)"));
         };
         let gain = read_gain(b.get("gain"), i, "bus")?;
+        let chain = chain_of(Some(b), &format!("bus {i}"))?;
         let effects = match b.get("effects") {
             Some(Json::Arr(a)) => a.clone(),
             _ => vec![],
         };
-        out_buses.push(Json::Obj(vec![
+        let mut fields: Vec<(String, Json)> = vec![
             ("name".into(), Json::str(match b.get("name") {
                 Some(Json::Str(s)) => s.clone(),
                 _ => "bus".into(),
             })),
             ("gain".into(), Json::num(gain)),
-            ("effects".into(), Json::arr(effects)),
-        ]));
+        ];
+        if let Some(name) = chain {
+            fields.push(("chain".into(), Json::str(name)));
+        }
+        fields.push(("effects".into(), Json::arr(effects)));
+        out_buses.push(Json::Obj(fields));
     }
     let master = doc.get("master").unwrap();
     let master_gain = match master.get("gain") {
@@ -839,11 +951,17 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
         Some(Json::Num(n)) if n.is_finite() && *n >= 0.0 => *n,
         _ => return Err("not a kohane mix (master gain is not a level)".into()),
     };
+    let master_chain = chain_of(Some(master), "master")?;
     let master_effects = match master.get("effects") {
         Some(Json::Arr(a)) => a.clone(),
         _ => vec![],
     };
-    Ok(Json::Obj(vec![
+    let mut master_fields: Vec<(String, Json)> = vec![("gain".to_string(), Json::num(master_gain))];
+    if let Some(name) = master_chain {
+        master_fields.push(("chain".to_string(), Json::str(name)));
+    }
+    master_fields.push(("effects".to_string(), Json::arr(master_effects)));
+    let mut fields: Vec<(String, Json)> = vec![
         ("format".into(), Json::str(marker("kbm"))),
         ("version".into(), Json::int(1)),
         ("title".into(), Json::str(match doc.get("title") {
@@ -856,11 +974,14 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
         })),
         ("tracks".into(), Json::arr(out_tracks)),
         ("buses".into(), Json::arr(out_buses)),
-        ("master".into(), Json::Obj(vec![
-            ("gain".to_string(), Json::num(master_gain)),
-            ("effects".to_string(), Json::arr(master_effects)),
-        ])),
-    ]))
+        ("master".into(), Json::Obj(master_fields)),
+    ];
+    // The table travels with the document: a reader that dropped it would hand back a mix whose
+    // buses point at names the answer no longer defines.
+    if let Some(Json::Obj(map)) = chains_doc {
+        fields.push(("chains".into(), Json::Obj(map.clone())));
+    }
+    Ok(Json::Obj(fields))
 }
 
 // ---------------------------------------------------------------- registry face
@@ -1129,6 +1250,98 @@ mod tests {
 
         let err2 = read_kbm(br#"{"format":"kohane-mix","version":2,"tracks":[],"buses":[],"master":{}}"#).unwrap_err();
         assert_eq!(err2, "not a kohane mix (unknown version 2)");
+    }
+
+    #[test]
+    fn kbm_named_chains() {
+        // A chain is written once and pointed at from two buses. The container records the table and
+        // the reference and expands neither: expansion is a render's business, and a document that
+        // expanded would no longer be the document that was written.
+        let mix = obj(vec![
+            (
+                "chains",
+                obj(vec![(
+                    "space",
+                    Json::arr(vec![
+                        obj(vec![
+                            ("kind", Json::str("reverb")),
+                            ("params", obj(vec![("roomSize", Json::num(0.7))])),
+                        ]),
+                        obj(vec![("kind", Json::str("delay"))]),
+                    ]),
+                )]),
+            ),
+            (
+                "buses",
+                Json::arr(vec![
+                    obj(vec![("name", Json::str("a")), ("chain", Json::str("space"))]),
+                    obj(vec![
+                        ("name", Json::str("b")),
+                        ("gain", Json::num(0.5)),
+                        ("chain", Json::str("space")),
+                    ]),
+                ]),
+            ),
+        ]);
+        let back = read_kbm(&write_kbm(&mix)).unwrap();
+        assert_eq!(
+            back.get("chains").unwrap().render(),
+            "{\"space\":[{\"kind\":\"reverb\",\"params\":{\"roomSize\":0.7}},{\"kind\":\"delay\"}]}"
+        );
+        assert_eq!(
+            back.get("buses").unwrap().render(),
+            "[{\"name\":\"a\",\"gain\":1,\"chain\":\"space\",\"effects\":[]},{\"name\":\"b\",\"gain\":0.5,\"chain\":\"space\",\"effects\":[]}]"
+        );
+
+        // A reference to a name the document does not declare is refused by name, with the holder.
+        let dangling = obj(vec![(
+            "buses",
+            Json::arr(vec![obj(vec![("name", Json::str("a")), ("chain", Json::str("ghost"))])]),
+        )]);
+        let err = read_kbm(&write_kbm(&dangling)).unwrap_err();
+        assert_eq!(err, "not a kohane mix (bus 0 names unknown chain \"ghost\")");
+
+        // A chain may not point at another chain, and the writer carries the key rather than
+        // dropping it - dropping it would flatten the document and the reader would then accept
+        // what the writer had silently rewritten.
+        let nested = obj(vec![(
+            "chains",
+            obj(vec![
+                (
+                    "outer",
+                    Json::arr(vec![obj(vec![
+                        ("kind", Json::str("reverb")),
+                        ("chain", Json::str("inner")),
+                    ])]),
+                ),
+                ("inner", Json::arr(vec![])),
+            ]),
+        )]);
+        let err = read_kbm(&write_kbm(&nested)).unwrap_err();
+        assert_eq!(
+            err,
+            "not a kohane mix (chain \"outer\" points at another chain - chains do not nest)"
+        );
+
+        // The master takes one too, and its reference sits before its own inline list.
+        let on_master = obj(vec![
+            (
+                "chains",
+                obj(vec![("glue", Json::arr(vec![obj(vec![("kind", Json::str("delay"))])]))]),
+            ),
+            ("master", obj(vec![("chain", Json::str("glue")), ("gain", Json::num(0.9))])),
+        ]);
+        let back = read_kbm(&write_kbm(&on_master)).unwrap();
+        assert_eq!(
+            back.get("master").unwrap().render(),
+            "{\"gain\":0.9,\"chain\":\"glue\",\"effects\":[]}"
+        );
+
+        // A document that declares no chain keeps its bytes: the field is absent, not empty.
+        let plain = obj(vec![("buses", Json::arr(vec![obj(vec![("name", Json::str("a"))])]))]);
+        let text = String::from_utf8(write_kbm(&plain)).unwrap();
+        assert!(!text.contains("chains"), "{text}");
+        assert!(!text.contains("\"chain\""), "{text}");
     }
 
     #[test]
