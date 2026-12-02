@@ -2071,6 +2071,15 @@ if (!appliedRounds.includes(ROUND68E)) {
     ` Then the judge that took three attempts to land. It was written to cover library_format's op=kbo branch - what answers when the bridge cannot - and it was written inside the rust cross-check's kbaFile branch first, then just outside it, and CI stayed at 668 through both: that the runner's count did not move was the only signal the judge was somewhere a runner does not reach. It lives in the .kbo section now, which CI does reach, and it brings its own missing binary rather than borrowing a fixture branch's state. Moving it exposed a second fault worth more than the first: the judge set KOHANE_RUST_BIN and KOHANE_RUST_BRIDGE and cleared them on the way out instead of restoring what it found, and three judges after it failed - the environment a judge leaves behind is part of what it asserts, and changing it can make the next judge lie about a different thing. It saves and restores both now.`;
 }
 
+const ROUND68F = "669 on the runner, which is what a judge landing where it can be reached looks like";
+// ---------------------------------------------------------------- ROUND68F
+if (!appliedRounds.includes(ROUND68F)) {
+  appliedRounds.push(ROUND68F);
+  plan.status.judges.ci = `green as of e23dde6 (run 46812633045), 669 assertions on the runner - one more than the run before it, and that single point is ROUND68E's lesson written as a number: the same judge had been written twice over two commits without moving the count, because where a judge sits is what decides whether it runs at all.`;
+  plan.status.judges.ciCoverage = `669 assertions on CI against 740 locally, and the difference is the honest limit of a green run rather than a rounding: the 71 that do not run there need a corpus this repository does not carry - the real SoundFont, the preset libraries, the ztdw corpus, the LM4 content, and this machine's own project files. Those judges report skipped on CI where they are reached, and the corpus-dependent sections are not entered at all. So green means the portable surface holds, not that every claim in this plan was exercised.`;
+  plan.status.asOf = `2026-12-11 (the .kbo becomes a source: an op entry, two more readers, and one declaration named)`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
