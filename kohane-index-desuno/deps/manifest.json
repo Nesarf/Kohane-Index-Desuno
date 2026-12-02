@@ -196,8 +196,8 @@
         "lib/core.mjs (library_audio op=mix, the stems worker task)"
       ],
       "file": "deps/decoders/mix.mjs",
-      "sha256": "f98a0da5fed4c5eae10486077753b1020ee4b7f2f63eecb68d6a3756690fb5a4",
-      "bytes": 18760,
+      "sha256": "f85e5caab9bfc70698a31423bb8e63ad5f6d7ddccc94ab318af392e63dada6cb",
+      "bytes": 21370,
       "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render"
     },
     {

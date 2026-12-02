@@ -1652,6 +1652,41 @@ if (!appliedRounds.includes(ROUND62)) {
   plan.status.judges.selfcheck = "718 assertions, 0 failing";
 }
 
+const ROUND63 = "an effect is an entry in a table now, which is the shape a plugin has to have";
+// ---------------------------------------------------------------- ROUND63
+if (!appliedRounds.includes(ROUND63)) {
+  appliedRounds.push(ROUND63);
+  // The previous round named the two shapes COMPILE needs and put the node first. What "node" meant
+  // in the way was concrete: mix.mjs carried an effect as a kind string with three separate switches
+  // on it - the parameter model in one table, the tail in a second function, the render loop in a
+  // third - plus a name in a Set. Adding an effect was an edit in three places that could disagree,
+  // and a capability arriving from outside had no single place to land.
+  //
+  // It is one entry now. defineEffect takes the declared parameter list, the tail function and the
+  // render function, and fills both the Map that dispatches and the Set that assertRenderable asks
+  // first. The delay and the reverb are registered at the bottom of the file rather than switched on
+  // in three places, and their bodies were moved out whole - applyDelay and applyReverb take the
+  // physical parameters and an output length the caller has already sized.
+  //
+  // The first judge is the one that makes the rest trustworthy: the same fixture rendered by the code
+  // before the refactor and after it produces the same samples. The digest was taken first, from the
+  // unreconstructed module, and is pinned in selfcheck as a constant - 99,981 frames at 44.1 kHz over
+  // a bus carrying a reverb into a delay plus a second stem summed straight to the master. A refactor
+  // that reordered a multiply would show there and nowhere else.
+  //
+  // The other two ask the table what it now is rather than what it computes: a kind that did not
+  // exist registers as an entry and is enumerable at once, the same name twice is refused by name,
+  // and the new kind - an identity function, so nothing else can explain the output - runs through
+  // the mixer's chain and comes back as itself.
+  plan.status.asOf = `2026-12-09 (an effect is a registered entry rather than three switches on a string; the samples did not move)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the node itself, which the previous round named and this one built. An effect in mix.mjs was a kind string with three switches on it - the parameter model in one table, the tail in a second function, the render loop in a third - plus a name in a Set, so adding one was an edit in three places that could disagree and an outside capability had no single place to land. defineEffect takes the declared parameters, the tail and the render function, fills the Map that dispatches and the Set that assertRenderable asks first, and the delay and the reverb are now registered at the bottom of the file with their bodies moved out whole into applyDelay and applyReverb. The judge that makes this worth doing is the dull one: the digest of a fixture - 99,981 frames over a bus carrying a reverb into a delay plus a second stem summed to the master - was taken from the unreconstructed module, pinned in selfcheck as a constant, and the refactor has to reproduce it. It does. The other two judges ask the table what it is rather than what it computes: a kind that did not exist registers and is enumerable at once, the same name twice is refused by name, and that new kind runs through the mixer's chain and comes back as itself.`;
+  plan.status.nextStep =
+    `The node exists as a shape; what it does not yet have is a document. A bus declares its effects inline in the .kbm, so a chain can be described once and then rewritten in every project that wants it - the named, reusable chain is the next piece, and it is a container question before it is a DSP one. The other half of the user's list is an options document, which nothing has started. COMPILE's own path is now unblocked in both directions: an outside instrument can be compiled into a wavetable frame (compileFrame), and an outside capability can land in the effect table as an entry (defineEffect). What has not been done is a single compile of a real plugin into either.`;
+  plan.status.judges.selfcheck = "721 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
