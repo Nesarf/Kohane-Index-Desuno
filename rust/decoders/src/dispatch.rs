@@ -523,12 +523,9 @@ fn dispatch_kbi(params: &Json) -> Json {
         return dispatch_kbi_write_back(params, &source);
     }
     if source.is_empty() {
-        if !str_arg(params, "dir").is_empty() {
-            return Json::obj(vec![
-                ("handled", Json::Bool(false)),
-                ("engine", Json::str("js")),
-                ("reason", Json::str("the directory batch conversion stays on JS for now")),
-            ]);
+        let dir = str_arg(params, "dir");
+        if !dir.is_empty() {
+            return dispatch_kbi_batch(params, &dir);
         }
         // The read half, which only the JS tool answered until now. read_kbi has been in the crate all
         // along - the CLI names it - so this is the same shape of change as sf2's: the parser already
@@ -662,6 +659,47 @@ fn dispatch_kbi(params: &Json) -> Json {
             ("note", Json::str(&format!("cannot write {out}: {e}"))),
         ]),
     }
+}
+
+// op=kbi batch: a directory walked, every matching file converted in memory and counted, and
+// nothing written. That last part is the JS contract and it is the honest shape for this op - a
+// batch that wrote files would be making a decision the caller never expressed, which is why the
+// tool's note says so out loud. The walk itself is the only kbi direction this crate did not
+// answer; the conversion it calls has been here since the instrument container landed.
+fn dispatch_kbi_batch(params: &Json, dir: &str) -> Json {
+    let ext_arg = str_arg(params, "ext");
+    let ext = if ext_arg.is_empty() { ".fxp".to_string() } else { ext_arg };
+    let max_files = match params.get("maxFiles") {
+        Some(Json::Num(n)) if n.is_finite() && *n >= 1.0 => (*n as usize).clamp(1, 100_000),
+        _ => 10_000,
+    };
+    let batch = kbi::convert_preset_batch(dir, &ext, max_files);
+    let plugins: Vec<Json> = batch
+        .plugins
+        .iter()
+        .map(|(id, count, bytes)| {
+            Json::obj(vec![
+                ("id", Json::str(id)),
+                ("count", Json::int(*count as i64)),
+                ("bytes", Json::int(*bytes as i64)),
+            ])
+        })
+        .collect();
+    let failed_names: Vec<Json> = batch.failed_names.iter().map(|s| Json::str(s)).collect();
+    Json::obj(vec![
+        ("ok", Json::Bool(true)),
+        ("op", Json::str("kbi")),
+        ("dir", Json::str(dir)),
+        ("ext", Json::str(&ext)),
+        ("files", Json::int(batch.files as i64)),
+        ("converted", Json::int(batch.ok as i64)),
+        ("failed", Json::int(batch.failed as i64)),
+        ("sourceBytes", Json::int(batch.bytes as i64)),
+        ("paramBytes", Json::int(batch.param_bytes as i64)),
+        ("plugins", Json::arr(plugins)),
+        ("failedNames", Json::arr(failed_names)),
+        ("note", Json::str("the batch conversion reports facts; nothing is written unless an outDir is given")),
+    ])
 }
 
 // op=kbi write-back: a .kbi document turned back into the preset it came from. The crate could

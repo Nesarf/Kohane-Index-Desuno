@@ -6177,7 +6177,7 @@ section("rust cross-check");
     // for string, the two preset shapes converted byte-exact, and every refusal carrying the JS
     // sentence. The recipe key is present only when the caller gives one, so both shapes are judged.
     const kbiMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kbi.mjs")).href);
-    const { writeKbi, readKbi, convertPresetToKbi } = kbiMod;
+    const { writeKbi, readKbi, convertPresetToKbi, convertPresetBatch } = kbiMod;
     const kbiInstruments = [
       { name: "saw lead", kind: "preset", role: "lead", source: "preset", params: "QUJD", paramBytes: 3 },
       { name: "banked", kind: "bank", role: "unknown", params: "AA==", paramBytes: 1, recipe: { a: 1 } },
@@ -6226,6 +6226,41 @@ section("rust cross-check");
         }
       } else {
         ok("the rust kbi writer rebuilds a preset (skipped: no preset corpus on this machine)", true, "skipped");
+      }
+    }
+
+    // The batch half, cross-engine: the directory walk was the last kbi direction only the JS side
+    // answered. Both corpora are read in full rather than under a ceiling, because a ceiling makes
+    // the comparison depend on how `readdirSync` and `read_dir` interleave - the two walks agree on
+    // which files exist and cannot be made to agree on which one comes second, so a truncated batch
+    // could stop at a different file on each engine and report honest numbers that differ.
+    {
+      const batchCases = [
+        { label: "serum", dir: path.join("E:", "DaShaoHuo", "Moved", "Xfer", "Serum Presets", "Presets", "Aiyn Zahev Sounds - Halcyon") },
+        { label: "sylenth1", dir: path.join("D:", "Sylenth1", "RS_Sylenth") },
+      ].filter((c) => fs.existsSync(c.dir));
+      if (batchCases.length) {
+        for (const c of batchCases) {
+          const js = convertPresetBatch(c.dir, { ext: ".fxp", maxFiles: 100000, roleOf: () => "unknown" });
+          const argsFile = path.join(TMP, `rust-x-batch-${c.label}.json`);
+          fs.writeFileSync(argsFile, JSON.stringify({ dir: c.dir, ext: ".fxp", maxFiles: 100000 }));
+          const run = spawnSync(rustBin, ["op", "library_audio", "kbi", argsFile], { encoding: "utf8", windowsHide: true });
+          let rust = null;
+          try { rust = JSON.parse(run.stdout); } catch { rust = null; }
+          const jsPlugins = [...js.plugins.entries()].map(([id, v]) => `${id}:${v.count}:${v.bytes}`).sort();
+          const rustPlugins = ((rust && rust.plugins) || []).map((p) => `${p.id}:${p.count}:${p.bytes}`).sort();
+          ok(`the rust kbi batch agrees with the JS walk on ${c.label} (${js.files} file(s))`,
+            rust !== null && js.files === rust.files && js.ok === rust.converted && js.failed === rust.failed &&
+              js.bytes === rust.sourceBytes && js.paramBytes === rust.paramBytes &&
+              JSON.stringify(jsPlugins) === JSON.stringify(rustPlugins),
+            JSON.stringify({
+              js: { files: js.files, ok: js.ok, failed: js.failed, sourceBytes: js.bytes, paramBytes: js.paramBytes, plugins: jsPlugins },
+              rust: rust && { files: rust.files, converted: rust.converted, failed: rust.failed, sourceBytes: rust.sourceBytes, paramBytes: rust.paramBytes, plugins: rustPlugins },
+              status: run.status,
+            }));
+        }
+      } else {
+        ok("the rust kbi batch matches the JS walk (skipped: no preset corpus on this machine)", true, "skipped");
       }
     }
     {

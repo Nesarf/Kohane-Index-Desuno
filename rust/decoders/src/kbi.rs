@@ -263,6 +263,137 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
     ]))
 }
 
+/// The facts a directory batch reports. Files are read and counted; nothing is written, which is
+/// the JS contract this mirrors - writing is the caller's decision.
+pub struct BatchFacts {
+    pub files: usize,
+    pub ok: usize,
+    pub failed: usize,
+    pub bytes: u64,
+    pub param_bytes: u64,
+    pub plugins: Vec<(String, usize, u64)>,
+    pub failed_names: Vec<String>,
+}
+
+/// Convert every preset file under `dir`, the same walk the JS `convertPresetBatch` does: a
+/// depth-first pass with a file ceiling, the extension matched case-insensitively, and at most five
+/// failure reasons kept.
+///
+/// One shape is not reached. The JS converter reads an Apple `.aupreset` (an XML plist whose
+/// `<data>` is the body), and this crate's `convert_preset_to_kbi` does not parse a plist at all.
+/// Since `.aupreset` does not match the default `.fxp` extension, a `.fxp` batch never meets one; a
+/// caller that names `ext: ".aupreset"` gets those files counted as failed here and as converted
+/// there. Stating it beats discovering it as a wrong number.
+pub fn convert_preset_batch(dir: &str, ext: &str, max_files: usize) -> BatchFacts {
+    let mut facts = BatchFacts {
+        files: 0,
+        ok: 0,
+        failed: 0,
+        bytes: 0,
+        param_bytes: 0,
+        plugins: Vec::new(),
+        failed_names: Vec::new(),
+    };
+    let ext_lower = ext.to_lowercase();
+    walk_presets(std::path::Path::new(dir), &ext_lower, max_files, &mut facts);
+    // Ordered by count, then by id, so the table has one shape on both engines: how `read_dir` and
+    // `readdirSync` interleave is the one thing the two walks cannot be made to agree on, which is
+    // the same reason sweep.rs sorts before comparing.
+    facts.plugins.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    facts
+}
+
+fn walk_presets(dir: &std::path::Path, ext: &str, max_files: usize, facts: &mut BatchFacts) {
+    if facts.ok + facts.failed >= max_files {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        if facts.ok + facts.failed >= max_files {
+            return;
+        }
+        let path = entry.path();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) => continue,
+        };
+        if kind.is_dir() {
+            walk_presets(&path, ext, max_files, facts);
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_lowercase().ends_with(ext) {
+            continue;
+        }
+        facts.files += 1;
+        match convert_one(&path, &name, ext) {
+            Ok((plugin_id, source_bytes, param_bytes)) => {
+                facts.bytes += source_bytes;
+                facts.param_bytes += param_bytes;
+                facts.ok += 1;
+                match facts.plugins.iter_mut().find(|p| p.0 == plugin_id) {
+                    Some(slot) => {
+                        slot.1 += 1;
+                        slot.2 += source_bytes;
+                    }
+                    None => facts.plugins.push((plugin_id, 1, source_bytes)),
+                }
+            }
+            Err(message) => {
+                facts.failed += 1;
+                if facts.failed_names.len() < 5 {
+                    facts.failed_names.push(format!("{name}: {message}"));
+                }
+            }
+        }
+    }
+}
+
+fn convert_one(path: &std::path::Path, name: &str, ext: &str) -> Result<(String, u64, u64), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if is_xml_plist(&bytes) {
+        return Err("not a preset file the crate reads (an aupreset plist needs a plist parser)".into());
+    }
+    let plugin_id = plugin_id_of(&bytes);
+    let role = crate::roles::classify_plugin_role(&plugin_id, "");
+    let stem = &name[..name.len() - ext.len()];
+    let doc = convert_preset_to_kbi(&bytes, Some(stem), &role)?;
+    let param_bytes = match doc.get("paramBytes") {
+        Some(Json::Num(n)) => *n as u64,
+        _ => 0,
+    };
+    Ok((plugin_id, bytes.len() as u64, param_bytes))
+}
+
+/// Is this the head of an XML plist, after any leading whitespace? The JS walker tests
+/// `/^\s*<\?xml/`, and the width matters: a file this check misses falls through to the
+/// four-character-id shape, whose first four bytes `<?xm` are printable ASCII, so it would convert
+/// successfully under the wrong source label instead of being refused.
+fn is_xml_plist(bytes: &[u8]) -> bool {
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(bytes.len());
+    bytes.len() >= start + 5 && &bytes[start..start + 5] == b"<?xml"
+}
+
+/// The id a batch's plugin table is keyed by, decided the way the JS walker decides it: the FL
+/// envelope reports its own engine id, an XML body reports the literal `aupreset` (the JS side
+/// decodes three four-character words out of the plist; this crate does not read it, and the id
+/// only reaches the report), and anything else is its own first four bytes.
+fn plugin_id_of(bytes: &[u8]) -> String {
+    if bytes.len() >= 4 && &bytes[0..4] == b"CcnK" {
+        return parse_fpch(bytes).map(|p| p.plugin).unwrap_or_default();
+    }
+    if is_xml_plist(bytes) {
+        return "aupreset".into();
+    }
+    if bytes.len() >= 4 {
+        return String::from_utf8_lossy(&bytes[0..4]).to_string();
+    }
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +562,85 @@ mod tests {
         let out = write_fxp(&doc).unwrap();
         assert_eq!(out.len(), 33);
         assert_eq!(out[28], 0xf3);
+    }
+
+    /// A scratch directory that cleans itself up, so a failing assertion leaves nothing behind.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("kid-kbi-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+        fn write(&self, name: &str, bytes: &[u8]) {
+            std::fs::write(self.0.join(name), bytes).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_batch_counts_what_it_converts_and_what_it_cannot() {
+        let dir = Scratch::new("batch");
+        // 28 header + 4 name + 1 NUL + 5 body = 38 bytes, and the size field is that minus 8.
+        let mut good = header_with_size(30);
+        good.extend_from_slice(b"good");
+        good.push(0);
+        good.extend_from_slice(&[1, 2, 3, 4, 5]);
+        dir.write("good.fxp", &good);
+
+        let mut ffp = b"FfFp".to_vec();
+        ffp.extend_from_slice(&[9, 8, 7]);
+        dir.write("ffp.fxp", &ffp);
+
+        dir.write("short.fxp", b"ab");
+        dir.write("skip.txt", b"not a preset");
+
+        let facts = convert_preset_batch(dir.path(), ".fxp", 100);
+        assert_eq!(facts.files, 3, "the extension filter counts three files, not the .txt");
+        assert_eq!(facts.ok, 2);
+        assert_eq!(facts.failed, 1);
+        assert_eq!(facts.failed_names.len(), 1);
+        assert!(facts.failed_names[0].starts_with("short.fxp: "), "{}", facts.failed_names[0]);
+        assert_eq!(facts.bytes, good.len() as u64 + ffp.len() as u64, "bytes counts what converted");
+        assert_eq!(facts.param_bytes, 5 + 3);
+        let syl = facts.plugins.iter().find(|p| p.0 == "syl1").expect("the FL engine id is in the table");
+        assert_eq!(syl.1, 1);
+        assert_eq!(syl.1 + facts.plugins.iter().find(|p| p.0 == "FfFp").unwrap().1, 2);
+    }
+
+    #[test]
+    fn a_batch_stops_at_the_file_ceiling() {
+        let dir = Scratch::new("ceiling");
+        for i in 0..5 {
+            dir.write(&format!("p{i}.fxp"), b"ab");
+        }
+        let facts = convert_preset_batch(dir.path(), ".fxp", 2);
+        assert_eq!(facts.files, 2, "the ceiling bounds the walk, not just the successes");
+        assert_eq!(facts.ok + facts.failed, 2);
+    }
+
+    #[test]
+    fn a_batch_reports_an_aupreset_as_a_shape_it_does_not_read() {
+        let dir = Scratch::new("aupreset");
+        dir.write("pad.aupreset", b"<?xml version=\"1.0\"?><plist></plist>");
+        let facts = convert_preset_batch(dir.path(), ".aupreset", 100);
+        assert_eq!(facts.files, 1);
+        assert_eq!(facts.ok, 0);
+        assert_eq!(facts.failed, 1);
+        assert!(
+            facts.failed_names[0].contains("aupreset plist needs a plist parser"),
+            "{}",
+            facts.failed_names[0]
+        );
     }
 }
