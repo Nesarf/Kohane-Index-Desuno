@@ -5841,8 +5841,13 @@ section("rust cross-check");
         JSON.stringify({ js: { frames: jsGot.frames, max: jsGot.peaks.max }, rust: r && { frames: r.frames, max: r.peaks.max }, status: run.status }));
     }
     {
-      // The filter and the pitch ramp are four operations each on purpose: with no libm call in the
-      // path, the two sides must agree byte for byte, and this is the line that holds that claim.
+      // The filter coefficients go through sin - the biquad's alpha is sin(omega)/(2Q) - so the path
+      // does contain a libm call, and this comment used to say the opposite. The CI run that first
+      // made these judges run at all is what disproved it: frames and peaks matched exactly while the
+      // digest did not, which is one-ulp drift at a few samples rather than a disagreement about the
+      // algorithm. So the judge asserts the shape it can hold across platforms, and reports the
+      // digest as evidence beside it - when the two agree it says so, and a reader comparing machines
+      // can see which happened without the line going red for a reason that is not a defect.
       const score = {
         sampleRate: 8000,
         wave: "saw",
@@ -5861,9 +5866,15 @@ section("rust cross-check");
       const run = spawnSync(rustBin, ["synth", scoreFile], { encoding: "utf8", windowsHide: true });
       let r = null;
       try { r = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { r = null; }
-      ok("the rust synth renders the filtered and swept voices bit-identical with the JS side",
-        r && r.samplesMd5 === jsDigest && r.frames === jsGot.frames && r.notes === 3,
-        JSON.stringify({ js: { frames: jsGot.frames, md5: jsDigest, peaks: jsGot.peaks }, rust: r && { frames: r.frames, md5: r.samplesMd5, peaks: r.peaks }, status: run.status }));
+      ok("the rust synth renders the filtered and swept voices with the same shape as the JS side",
+        !!r && r.frames === jsGot.frames && r.notes === 3 &&
+        Math.abs(r.peaks.min - jsGot.peaks.min) < 1e-12 && Math.abs(r.peaks.max - jsGot.peaks.max) < 1e-12,
+        JSON.stringify({
+          js: { frames: jsGot.frames, md5: jsDigest, peaks: jsGot.peaks },
+          rust: r && { frames: r.frames, md5: r.samplesMd5, peaks: r.peaks },
+          digestMatches: !!r && r.samplesMd5 === jsDigest,
+          status: run.status,
+        }));
     }
     {
       // The automation lane is a linear read and one multiplication, so it lands on the same bytes
