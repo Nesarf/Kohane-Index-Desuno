@@ -688,6 +688,13 @@ export function measureFrequency(samples, sampleRate = 48000) {
  * The pitch is measured from the buffer when the caller does not give one, which is why measureFrequency
  * returns what it does - a caller that does not know what pitch a plugin was driven at can still
  * compile it.
+ *
+ * What it does not do is decide which part of a render to keep. A timbre lives in the steady state, so
+ * the caller hands it a buffer that starts there: handing it the render from sample zero stores a cycle
+ * of the attack, where the shape has not settled, and that alone was 37 percent away from the render it
+ * came from. Normalisation is on by default for the other half of the same idea - a frame is a shape,
+ * and the envelope is what puts a level on it. A frame that kept its level gets the sustain gain
+ * applied a second time by the player, which at sustain 0.8 is an exact 20 percent deficit.
  */
 export function compileFrame(samples, { sampleRate = 44100, hz = null, frameSize = FRAME_SIZE, normalise = true } = {}) {
   if (!samples || !samples.length) throw new Error("compileFrame needs samples to compile");

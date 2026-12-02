@@ -2396,6 +2396,91 @@ section("the effect table is data");
     JSON.stringify({ err: probeErr, frames: probeOut && probeOut.frames, samples: probeOut && [...probeOut.samples] }));
 }
 
+section("a timbre compiles into a wavetable and back");
+{
+  // The compile path has two requirements, and both were missed in turn before this judge existed:
+  //
+  //   - the frame must come from the steady state. compileFrame takes one cycle out of whatever it is
+  //     handed, so handing it a render from sample zero stores a cycle of the attack, where the shape
+  //     has not settled - the first attempt was 37 percent apart for that reason alone;
+  //   - the frame must be normalised. A frame is a shape; the envelope is what puts a level on it. A
+  //     frame that kept its level gets the sustain gain applied a second time by the player, and at
+  //     sustain 0.8 that shows up as an exact 20 percent deficit, which is how it was found.
+  //
+  // With both, a synth's own render and a render driven by a cycle compiled out of it agree. The test
+  // is what a plugin's WAV would have to pass too: the input differs, nothing else does.
+  const wt = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "wavetable.mjs")).href);
+  const synth = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "synth.mjs")).href);
+
+  const SR = 44100;
+  const adsr = { a: 0.005, d: 0.1, s: 0.8, r: 0.1 };
+  const STEADY_FROM = Math.round(0.2 * SR);
+  const STEADY_TO = Math.round(0.6 * SR);
+  const steadyStats = (samples) => {
+    let peak = 0;
+    let energy = 0;
+    let crossings = 0;
+    let previous = samples[STEADY_FROM - 1];
+    for (let i = STEADY_FROM; i < STEADY_TO; i += 1) {
+      const v = samples[i];
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+      energy += v * v;
+      if (previous <= 0 && v > 0) crossings += 1;
+      previous = v;
+    }
+    return { peak, rms: Math.sqrt(energy / (STEADY_TO - STEADY_FROM)), crossings };
+  };
+
+  const rows = [];
+  for (const [wave, pitch] of [["saw", 60], ["square", 45], ["triangle", 72]]) {
+    const hz = 440 * Math.pow(2, (pitch - 69) / 12);
+    const direct = synth.synthesize({ sampleRate: SR, wave, adsr, notes: [{ t: 0, dur: 0.8, pitch }] });
+    const compiled = wt.compileFrame(direct.samples.subarray(STEADY_FROM), { sampleRate: SR, hz });
+    const table = {
+      name: "compiled",
+      frameSize: 2048,
+      layers: 1,
+      topHarmonics: 512,
+      frames: [{ morph: 0, layers: [compiled.frame] }],
+    };
+    const viaTable = synth.synthesize({
+      sampleRate: SR,
+      adsr,
+      notes: [{ t: 0, dur: 0.8, pitch, table: "compiled" }],
+      tables: { compiled: table },
+    });
+    const a = steadyStats(direct.samples);
+    const b = steadyStats(viaTable.samples);
+    rows.push({
+      wave,
+      direct: a,
+      viaTable: b,
+      peakRel: Math.abs(a.peak - b.peak) / a.peak,
+      rmsRel: Math.abs(a.rms - b.rms) / a.rms,
+      crossingDelta: Math.abs(a.crossings - b.crossings),
+      crossings: a.crossings,
+    });
+  }
+
+  // The peak comes back to a thousandth and the level to two percent. Two percent is the honest
+  // bound rather than a loose one: a 2048-point frame is linearly interpolated, so a waveform with a
+  // corner - a triangle's apex - has that corner rounded, which raises its rms slightly and can move
+  // its crossing count by one. Raising the frame size would tighten both and would stop the frame
+  // being the table size everything else in this library uses.
+  const worstPeak = Math.max(...rows.map((r) => r.peakRel));
+  const worstRms = Math.max(...rows.map((r) => r.rmsRel));
+  const badCrossings = rows.filter((r) => r.crossingDelta > Math.max(1, Math.round(r.crossings * 0.01)));
+  ok("a synth's own render and one driven by a cycle compiled out of it agree",
+    rows.length === 3 && worstPeak < 1e-3 && worstRms < 2e-2 && badCrossings.length === 0,
+    JSON.stringify({
+      worstPeak: Number(worstPeak.toFixed(6)),
+      worstRms: Number(worstRms.toFixed(6)),
+      badCrossings: badCrossings.map((r) => ({ wave: r.wave, direct: r.crossings, viaTable: r.viaTable.crossings })),
+      rows: rows.map((r) => ({ wave: r.wave, peakRel: Number(r.peakRel.toFixed(6)), rmsRel: Number(r.rmsRel.toFixed(6)), crossingDelta: r.crossingDelta })),
+    }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;
