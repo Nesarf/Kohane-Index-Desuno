@@ -2383,6 +2383,39 @@ section("the piece's containers");
     JSON.stringify({ stated: sigClaims, actual: m.FILE_SIGNATURES.length }));
 }
 
+// ---------------------------------------------------------------- adb device handling
+section("adb device handling");
+{
+  const adbTool = m.TOOLS.find((t) => t.name === "library_adb");
+  const listed = adbTool ? await adbTool.execute({ action: "devices" }) : null;
+  const attached = listed && listed.ok
+    ? String(listed.out || "").split("\n").filter((l) => /^\S+\s+device\b/.test(l.trim()))
+    : [];
+  if (adbTool && attached.length) {
+    // One handset answering to two serials used to make every device-scoped action fail with adb's
+    // own "more than one device/emulator" - a sentence about adb's rule rather than about this tool.
+    // The pick and the refusal both live here now: an unambiguous answer gets picked and says why,
+    // an ambiguous one is refused with the serials listed. This machine has one handset on two
+    // transports, which is the case that picks; the two-different-handsets case has no fixture here
+    // and is not claimed.
+    const details = await adbTool.execute({ action: "device-details" });
+    ok("a device-scoped action picks the device when the answer is unambiguous",
+      details.ok === true && details.picked && String(details.picked.serial).length > 0 && String(details.picked.why).length > 0,
+      JSON.stringify({ ok: details.ok, picked: details.picked }));
+    ok("and names both Android versions, because a handset can carry two",
+      /ro\.build\.version\.release=\d+/.test(String(details.out)) &&
+        /ro\.build\.version\.sdk=\d+/.test(String(details.out)) &&
+        /ro\.vendor\.build\.version\.release=\d+/.test(String(details.out)) &&
+        /ro\.vendor\.build\.version\.sdk=\d+/.test(String(details.out)),
+      String(details.out || "").trim().split("\n").filter((l) => l.includes("version")).join(" | "));
+    ok("the command that lists devices does not spend its answer picking one",
+      listed.ok === true && listed.picked === undefined,
+      JSON.stringify({ picked: listed.picked }));
+  } else {
+    ok("adb device handling (skipped: no device attached on this machine)", true, "skipped");
+  }
+}
+
 section("the plugin host measures a wav");
 {
   // host's own rule is that a render is judged by the file it produced rather than by the host that

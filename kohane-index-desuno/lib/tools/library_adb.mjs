@@ -27,7 +27,43 @@ export const library_adb =   {
       for (const k of cfg.need || []) {
         if (!args[k]) throw new Error(`library_adb: action "${action}" requires "${k}"`);
       }
-      const device = args.device || "";
+      // One phone can answer to two serials at once - a USB connection and a wireless one report the
+      // same handset - and adb then refuses every device-scoped command with "more than one
+      // device/emulator", which is a sentence about adb rather than about this tool. So a caller that
+      // names no device gets one picked for it when the answer is unambiguous, and an explicit refusal
+      // that lists the serials when it is not. `devices` and the server-restart pair are exempt: the
+      // first is the command that lists them, and the second is not device-scoped at all.
+      let device = args.device || "";
+      let picked = null;
+      if (!device && !cfg.restart && action !== "devices") {
+        const listed = await runAdb(["devices", "-l"]);
+        const rows = String(listed.out || "")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("List of devices") && /^\S+\s+device\b/.test(l));
+        const shapes = rows.map((row) => ({
+          serial: row.split(/\s+/)[0],
+          model: (/\bmodel:(\S+)/.exec(row) || [])[1] || "",
+        }));
+        const models = [...new Set(shapes.map((s) => s.model || s.serial))];
+        if (shapes.length === 1) {
+          device = shapes[0].serial;
+          picked = { serial: device, why: "it is the only device attached" };
+        } else if (shapes.length > 1 && models.length === 1) {
+          device = shapes[0].serial;
+          picked = { serial: device, why: `both rows report ${models[0]}, so they are one device on two transports` };
+        } else if (shapes.length > 1) {
+          return {
+            ok: false,
+            action,
+            code: -2,
+            out: "",
+            err: `more than one device and none named: ${shapes.map((s) => s.serial + (s.model ? ` (${s.model})` : "")).join(", ")}`,
+            note: "pass device=<serial> to choose one",
+            recorded: false,
+          };
+        }
+      }
       let result;
       if (cfg.restart) {
         // kill-server / start-server are global (no -s).
@@ -35,7 +71,15 @@ export const library_adb =   {
         const s = await runAdb(["start-server"]);
         result = { ok: s.ok || k.ok, code: s.code || k.code, out: (k.out + "\n" + s.out).trim(), err: (k.err + "\n" + s.err).trim() };
       } else if (cfg.details) {
-        const props = ["ro.product.model", "ro.product.brand", "ro.product.manufacturer", "ro.build.version.release", "ro.build.version.sdk", "ro.product.device"];
+        // Two Android versions, because a handset can carry two: ro.build.* describes the system
+        // partition and ro.vendor.build.* the vendor one, and they commonly differ by a whole release
+        // on this class of device (the fingerprint line still names the vendor baseline). Reporting
+        // only the first invites a reader to take it for the machine's one version.
+        const props = [
+          "ro.product.model", "ro.product.brand", "ro.product.manufacturer", "ro.product.device",
+          "ro.build.version.release", "ro.build.version.sdk",
+          "ro.vendor.build.version.release", "ro.vendor.build.version.sdk",
+        ];
         let out = "";
         let ok = false;
         for (const p of props) {
@@ -81,6 +125,6 @@ export const library_adb =   {
         recorded = true;
       }
       appendLog({ op: "adb", type: null, name: null, source: "adb", disposition: null, detail: `action=${action} device=${device || "(auto)"} ok=${result.ok}` });
-      return { ok: result.ok, action, code: result.code, out: result.out, err: result.err, ...(result.local ? { local: result.local } : {}), recorded };
+      return { ok: result.ok, action, code: result.code, out: result.out, err: result.err, ...(result.local ? { local: result.local } : {}), ...(picked ? { picked } : {}), recorded };
     },
   };

@@ -2186,6 +2186,39 @@ if (!appliedRounds.includes(ROUND72)) {
     `COMPILE now writes a table back in the shape Serum's own files have and proves it byte for byte against a real one, so what remains there is the part no file can answer: whether Serum loads it, which needs a person at a window, and the other write-back target - a preset rather than a table. Beyond that, two things. The library_adb chain is the cheapest real thing in the todo list, because the device is attached: install, launch, screenshot and pull have never been tried end to end while devices and info-cpu succeed. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
 }
 
+const ROUND73 = "a handset on two transports is one device, and it carries two Android versions";
+// ---------------------------------------------------------------- ROUND73
+if (!appliedRounds.includes(ROUND73)) {
+  appliedRounds.push(ROUND73);
+  // Trying the adb chain on this machine's own handset found two things about the tool rather than
+  // about the phone.
+  //
+  // One handset can answer to two serials - a USB connection and a wireless one report the same
+  // model - and adb then refuses every device-scoped command with "more than one device/emulator",
+  // which is a sentence about adb's rule rather than about this tool. The tool now picks when the
+  // answer is unambiguous (one row, or several rows reporting one model, and it says which rule it
+  // used) and refuses with the serials listed when it is not. `devices` and the server-restart pair
+  // are exempt for their own reasons: the first is the command that lists them, the second is not
+  // device-scoped at all.
+  //
+  // device-details reported ro.build.version.* only. This handset's system partition says Android 17
+  // (SDK 37) while its vendor partition says 15 (SDK 35), and the fingerprint line still names the
+  // vendor baseline - a common split on this class of device. Both are reported now, because a
+  // reader given one of them would take it for the machine's one version.
+  //
+  // The chain itself: devices, info-system, device-details and screenshot all answered, and the
+  // screenshot proves pull because that is what the branch uses underneath ("1 file pulled"). A
+  // direct pull of /system/build.prop is refused by the device (Permission denied) - the permission
+  // model, not the branch. install and launch have not run: the only APK on this machine is a 74 MB
+  // third-party input method, which is not a fixture.
+  plan.status.judges.selfcheck = "748 assertions, 0 failing";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the adb chain, tried on this machine's own handset, which found two things about the tool rather than about the phone. One handset can answer to two serials - USB and wireless report the same model - and adb then refuses every device-scoped command with "more than one device/emulator", a sentence about adb's rule. The tool now picks when the answer is unambiguous (one row, or several rows reporting one model, and it says which rule it used) and refuses with the serials listed when it is not, while devices and the restart pair stay exempt. And device-details reported ro.build.version.* only: this handset's system partition says Android 17 (SDK 37) while its vendor partition says 15 (SDK 35), which the fingerprint line agrees with, so both are reported now. Three judges hold that, and they are the kind that can run here rather than on a corpus. The chain itself moved: devices, info-system, device-details and screenshot answer, and the screenshot proves pull because that is what it uses underneath. A direct pull of /system/build.prop is refused by the device with Permission denied - the permission model, not the branch. install and launch have not run, because the only APK here is a 74 MB third-party input method and that is not a fixture.`;
+  plan.status.nextStep =
+    `Two things block or bound what is left. The library_adb chain needs a small APK to finish (install then launch, on a device the owner is willing to touch); everything else in that chain has answered. COMPILE writes a table back in the shape Serum's own files have and proves it byte for byte against a real one, so what remains there is the part no file can answer - whether Serum loads it, which is a person at a window - and the other write-back target, a preset rather than a table. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
