@@ -1948,9 +1948,10 @@ section("wasm module");
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;
   // the claim is that bytes cross the boundary and come back with the digest node computes, which is
   // exactly what a caller in a browser would need. Like the embedding check this does not build - an
-  // absent artifact is reported rather than failed - and the exports are deliberately byte-in because
-  // wasm32 has no filesystem: the six path-reading functions in the crate compile there and panic if
-  // called, so a module that exported them would be a trap rather than a smaller surface.
+  // absent artifact is reported rather than failed - and the exports are byte-in because wasm32 has
+  // no filesystem. The path-taking entry points are not traps there: std::fs returns
+  // ErrorKind::Unsupported rather than trapping, and the exports call the crate's byte forms, so a
+  // module that exported one would answer with a sentence rather than take the page down.
   const wasmFile = path.join(ROOT, "rust", "decoders", "target", "wasm32-unknown-unknown", "release", "kohane_decoder.wasm");
   if (fs.existsSync(wasmFile)) {
     const mod = new WebAssembly.Module(fs.readFileSync(wasmFile));
@@ -1958,10 +1959,34 @@ section("wasm module");
     const e = new WebAssembly.Instance(mod, {}).exports;
     ok("the wasm module loads and exports the byte-in surface",
       ["kid_abi", "kid_buffer", "kid_release", "kid_sha256_hex", "kid_peaks", "kid_kba_stats", "kid_read_kbs",
-        "kid_read_sf2", "kid_read_fxp", "kid_read_lm4"].every((n) => names.includes(n)) && names.includes("memory"),
+        "kid_read_sf2", "kid_read_fxp", "kid_read_lm4", "kid_kpb_key"].every((n) => names.includes(n)) && names.includes("memory"),
       JSON.stringify({ names, bytes: fs.statSync(wasmFile).size }));
     ok("the module reports the ABI it was built for",
       e.kid_abi() === 2, JSON.stringify({ abi: e.kid_abi() }));
+
+    // The key derivation. This is the one export that needed a new entry point rather than a move:
+    // kpb's reading side already took bytes, so a page could open a bundle and had no way to obtain
+    // the key to open it with. The fixture is a v1 key file, where the file IS the key, so the answer
+    // is checkable in one step rather than against a second HKDF implementation - the 32 bytes it
+    // hands back are the file's own hex.
+    {
+      const keyText = Buffer.from("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", "utf8");
+      const keyPtr = e.kid_buffer(keyText.length);
+      new Uint8Array(e.memory.buffer, keyPtr, keyText.length).set(keyText);
+      const cap = 1 << 12;
+      const out = e.kid_buffer(cap);
+      // A v1 record is the key itself and ignores the master, so a null master pointer is valid here.
+      const need = e.kid_kpb_key(keyPtr, keyText.length, 0, 0, out, cap);
+      const text = Buffer.from(new Uint8Array(e.memory.buffer, out, Math.min(need, cap))).toString("utf8");
+      let answer = null;
+      try { answer = JSON.parse(text); } catch { answer = null; }
+      ok("the module derives the key a v1 key file describes",
+        Boolean(answer && answer.ok === true &&
+          answer.key === "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),
+        JSON.stringify({ need, text: text.slice(0, 160) }));
+      e.kid_release(keyPtr, keyText.length);
+      e.kid_release(out, cap);
+    }
     const payload = Buffer.from("kohane-index-desuno", "utf8");
     const inPtr = e.kid_buffer(payload.length);
     new Uint8Array(e.memory.buffer, inPtr, payload.length).set(payload);

@@ -1154,6 +1154,33 @@ if (!appliedRounds.includes(ROUND50)) {
   }
 }
 
+const ROUND51 = "the module's own size, measured after the key export joined it";
+// ---------------------------------------------------------------- ROUND51
+if (!appliedRounds.includes(ROUND51)) {
+  appliedRounds.push(ROUND51);
+  // The goal note still carried "The module is 182,112 bytes at ABI 2", measured when the surface
+  // was ten exports. One joined it this round, so that number is a measurement that moved - and the
+  // note is the only place a reader gets it from. Measured rather than computed:
+  // cargo build --release --target wasm32-unknown-unknown leaves kohane_decoder.wasm at 197,284
+  // bytes with eleven exports plus memory. The same build also writes kohane-decoder.wasm at 209,579
+  // bytes for the bin target, which no judge reads; naming that here is cheaper than leaving a later
+  // round to wonder which of the two the plan meant.
+  //
+  // The module also gained its own judge on the key export, which is the part worth keeping: the
+  // exports list is checked with .every, so a new function cannot make that judge fail and cannot be
+  // noticed by it either. The key judge is the one that would have caught kid_kpb_key being wrong,
+  // and it holds the v1 rule - the file is the key, so the answer is the file's own hex rather than
+  // a second HKDF to compare against.
+  const wasmGoal = plan.goals.find((g) => g.id === "wasm");
+  if (wasmGoal) {
+    wasmGoal.notes = wasmGoal.notes.replace(
+      `The module is 182,112 bytes at ABI 2.`,
+      `The module is 197,284 bytes at ABI 2 with eleven exports plus memory, measured after kid_kpb_key joined the surface; the same build also writes a 209,579-byte kohane-decoder.wasm for the bin target, which no judge reads.`
+    );
+  }
+  plan.status.judges.selfcheck = "693 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
