@@ -1082,6 +1082,78 @@ if (!appliedRounds.includes(ROUND49)) {
     " Then the number the last round left as a debt: CI reported 546 judges and this machine 692, and the 146 between them were not sections guarded by a missing file - they were guards around a hardcoded binary path that only exists here. Once the path came from ROOT, the pipeline went to 629 judges with 0 failing, and the 63 still skipped are the ones that need gitignored research material or this machine's real configuration, which are skips a reader can name. The first failure the newly-running judges found is worth the whole round: a byte-identical claim about the filtered and swept synth that held here and not on the runner. Frames and peaks matched exactly; the digest did not; the comment above it argued that there was no libm call in the path, and a biquad's alpha is sin, so there always was. The judge asserts the shape it can hold and reports the digest as evidence, the comment says where the call is, and the commit carries both because the wrong sentence and the wrong assertion had one cause. A skipped judge is not neutral evidence - it reads as coverage in the summary - which is the sentence ROUND48 should have ended with and this one can."
 }
 
+const ROUND50 = "the key reaches the wasm surface as bytes, and the six entry points were really three";
+// ---------------------------------------------------------------- ROUND50
+if (!appliedRounds.includes(ROUND50)) {
+  appliedRounds.push(ROUND50);
+  // The wasm goal's open reason named six std::fs entry points that "compile on wasm32 today and
+  // panic when called". Both halves of that needed correcting, and the correction is the round.
+  //
+  // std::fs does not panic on wasm32-unknown-unknown. It is a real module whose calls return
+  // ErrorKind::Unsupported, so those entry points never crashed a page - they answered with an io
+  // error a caller could not act on. That matters because the two failure modes call for the same
+  // repair here but describe different amounts of danger, and a plan should not carry a claim about
+  // a failure mode that was never checked.
+  //
+  // The count was wrong in the other direction. Of the six call sites, dispatch's create_dir_all and
+  // write are a test, and sweep's read_dir is directory traversal - a browser has no directory to
+  // walk, so walk() answers with no files there and stays a host operation. The work was the three
+  // that parse something:
+  //
+  //   kpb::parse_key_file(text) + kpb::key_from(record, master)   the key, with no filesystem
+  //   kpb::master_secret_from_bytes(text)                         base64, decoding only
+  //   export::export_bytes(bytes, format)                         the export body
+  //
+  // load_key and export are now the wrappers that read a file and call those, which is the shape
+  // read_audio_peaks_bytes established: one implementation, with the path version on top of it.
+  //
+  // The export surface gained one function rather than staying at ten, and it is the only entry
+  // point this round needed. kid_kpb_key takes a .library.key's text and .library.master's base64
+  // and answers the 32-byte key as hex, because everything else on kpb's reading side - read_bundle,
+  // open_payload, check_bundle_media - already took bytes. So the answer to "where does a page get
+  // its key" is the host's own file, passed in, which is where it had to come from either way.
+  //
+  // Five judges hold this, and they are contract judges rather than a comparison against the old
+  // code: a v1 file is the key and ignores the master; a v2 record stretches under the namespace it
+  // names; a record with no info stretches under the legacy namespace and not the current one; a
+  // file that is neither shape is refused with its reason; and a bundle sealed with the key a file
+  // describes reopens with it while another installation's key does not.
+  //
+  // What is left is no longer about paths. The surface has no kid_export and no kid_read_kpb, so a
+  // page can derive a key but not use one yet; and the module has never run in a runtime that has to
+  // supply kid_random_fill, because every judge so far instantiates it under node - a wasm runtime,
+  // but a host that still has a filesystem underneath.
+  // The selfcheck number is this round's own output, and it is a measurement rather than an
+  // expectation: 692 assertions. It did not move because the five judges this round added live in
+  // the crate, where cargo test holds them, and selfcheck's own count is unchanged by that.
+  plan.status.judges.selfcheck = "692 assertions, 0 failing";
+  plan.status.asOf = `2026-12-03 (no entry point reachable from an export takes a path; the wasm surface derives a key from bytes)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the wasm goal's remaining reason, which turned out to be three entry points rather than six and an error rather than a panic. std::fs on wasm32-unknown-unknown returns ErrorKind::Unsupported instead of trapping, so the crate's path readers never crashed a page - they answered with an io error nobody could act on, and the plan had been describing the wrong failure mode for as long as it had been open. Of the six call sites, two were never the same work: dispatch's create_dir_all and write are a test, and sweep's read_dir is directory traversal, which a browser cannot do and should not pretend to. The three that parse something now have a byte form with the file read as a wrapper over it, in the shape read_audio_peaks_bytes already set: parse_key_file and key_from take the key file's text and the master secret, master_secret_from_bytes is base64 decoding, and export_bytes is the export body while export is its file-reading shell. The export surface gained exactly one function, kid_kpb_key, because kpb's reading side was already byte-shaped - so a page now derives the same key the CLI would from the same file, and the key comes from the host because there is nowhere else it could come from. Five judges hold it, and they ask the new code what it produces rather than diffing it against the old: the v1-is-the-key rule, the namespace a v2 record names, the legacy fallback for a record carrying no info, the refusal for a file of neither shape, and a bundle that reopens only with the key that sealed it. What still keeps the goal open is no longer about paths: the surface has no kid_export or kid_read_kpb yet, and the module has never run where kid_random_fill has to be supplied.`;
+  // The queue line had the same defect the goal note had: it still listed "the byte-taking forms for
+  // sf2, fxp and lm4" and "the kpb key arriving as bytes for wasm" as work ahead, and both were
+  // finished rounds ago. A nextStep naming done work is worse than a short one, because it is the
+  // line a reader uses to decide what to do next.
+  plan.status.nextStep =
+    `The wasm goal has one short item and one honest unknown left. Short: the surface has ten decoders and a key derivation but no kid_export and no kid_read_kpb, so a page can derive a key and cannot yet use one - and both are the same shape of change sf2's was, an entry point over a body that already takes bytes (export_bytes, read_bundle). Honest unknown: nothing has run where kid_random_fill has to be supplied, because every judge instantiates the module under node, and sealing from a page is the first thing that would need it. The FLP reader's own gap is unchanged: event 233 is undecoded, and the last round established that more offsets will not settle it - only a control sample whose playlist contents are known, which the writer can now produce because it can already emit a note block. Beyond that the queue is longer than one round: 68 ops exist only in JS and moving one grows the crate rather than retiring a duplicate, and the deployment decision about trusting the bridge is still the only path by which JS lines fall.`;
+  const wasmGoal = plan.goals.find((g) => g.id === "wasm");
+  if (wasmGoal) {
+    // Two sentences in this note had gone stale the same way the host note did once before: they
+    // described what the code was expected to do rather than what it does. Both are replaced with
+    // what this round measured, so op=plan stops repeating a claim the tree contradicts.
+    wasmGoal.notes = wasmGoal.notes
+      .replace(
+        `the six std::fs entry points behind a cfg split so bytes can arrive instead of paths, since they compile on wasm32 today and panic when called`,
+        `the path-taking entry points behind a cfg split so bytes can arrive instead of paths - three of them rather than six, and they did not panic: std::fs answers ErrorKind::Unsupported on wasm32, which is why reaching one produced a sentence the caller could not act on`
+      )
+      .replace(
+        `Still open for one reason now: the kpb envelope reads its key from .library.key, which is the only place in the crate that assumes a filesystem. The key would have to arrive as bytes like everything else.`,
+        `That key now arrives as bytes: parse_key_file and key_from took the parsing out of load_key, master_secret_from_bytes took the base64 out of the master reader, export_bytes did the same for exports, and kid_kpb_key is the export that lets a page derive the same key the CLI derives from the same file. No entry point reachable from an export takes a path any more. What keeps this goal open is two other things: the surface has no kid_export and no kid_read_kpb, so a page can derive a key but cannot use one yet, and the module has never run in a runtime that has to supply kid_random_fill - every judge so far instantiates it under node, which is a wasm runtime but a host with a filesystem underneath.`
+      );
+  }
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

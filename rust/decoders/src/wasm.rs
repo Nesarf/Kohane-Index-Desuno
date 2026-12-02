@@ -1,8 +1,9 @@
 // The wasm export layer: the smallest surface that proves the decoder core runs inside a
 // browser-shaped runtime. Bytes cross through linear memory - the caller takes a buffer, writes,
 // calls, reads the result back, releases - because that is the only channel wasm32-unknown-unknown
-// offers. Nothing here touches the filesystem: the six path-reading functions in this crate compile
-// on wasm32 and would panic if called, so the exports deliberately stop at byte input.
+// offers. Nothing here needs a filesystem: every reader in this crate takes bytes, and the entry
+// points that still take a path are either compiled out on wasm32 or answer with a sentence naming
+// the byte-taking function that does exist, so no export can reach a read it cannot perform.
 //
 // The functions are C-ABI and the strings are plain ASCII hex, so a caller needs no glue beyond
 // reading the module's memory.
@@ -256,4 +257,73 @@ pub extern "C" fn kid_read_lm4(ptr: *const u8, len: usize, out: *mut u8, cap: us
         None => "{\"ok\":false,\"note\":\"missing input pointer\"}".to_string(),
     };
     write_out(&text, out, cap)
+}
+
+/// The 32-byte key a `.library.key` file describes, as 64 hex characters.
+///
+/// Both inputs are bytes because a page has no `.library.key` to point at: the host reads its own
+/// file and passes the text, and this derives the same key the CLI would derive from that file. The
+/// master secret is the base64 text `.library.master` holds. A v1 record is the key itself and
+/// ignores the master, so an empty one is a legitimate argument for those.
+#[no_mangle]
+pub extern "C" fn kid_kpb_key(
+    key_ptr: *const u8,
+    key_len: usize,
+    master_ptr: *const u8,
+    master_len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    let refuse = |note: String| {
+        Json::obj(vec![("ok", Json::Bool(false)), ("note", Json::str(note))]).render()
+    };
+
+    let key_text = match input(key_ptr, key_len) {
+        Some(slice) => match std::str::from_utf8(slice) {
+            Ok(text) => text,
+            Err(error) => {
+                let note = format!("the key file is not UTF-8: {error}");
+                return write_out(&refuse(note), out, cap);
+            }
+        },
+        None => return write_out(&refuse("missing key pointer".to_string()), out, cap),
+    };
+
+    let record = match crate::kpb::parse_key_file(key_text) {
+        Ok(record) => record,
+        Err(note) => return write_out(&refuse(note), out, cap),
+    };
+
+    let master = if crate::kpb::needs_secret(&record) {
+        let raw = match input(master_ptr, master_len) {
+            Some(slice) => slice,
+            None => {
+                let note = "this key record needs the master secret and none was passed".to_string();
+                return write_out(&refuse(note), out, cap);
+            }
+        };
+        let text = match std::str::from_utf8(raw) {
+            Ok(text) => text,
+            Err(error) => {
+                let note = format!("the master secret is not UTF-8: {error}");
+                return write_out(&refuse(note), out, cap);
+            }
+        };
+        match crate::kpb::master_secret_from_bytes(text) {
+            Ok(secret) => secret,
+            Err(note) => return write_out(&refuse(note), out, cap),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let answer = match crate::kpb::key_from(&record, &master) {
+        Ok(key) => Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("key", Json::str(crate::kpb::hex_of(&key))),
+        ])
+        .render(),
+        Err(note) => refuse(note),
+    };
+    write_out(&answer, out, cap)
 }

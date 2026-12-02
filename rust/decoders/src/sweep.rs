@@ -62,9 +62,9 @@ fn walk_into(dir: &Path, max_files: usize, found: &mut Vec<String>) {
     if found.len() >= max_files {
         return;
     }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
+    let entries = match read_entries(dir) {
+        Some(entries) => entries,
+        None => return,
     };
     for entry in entries.flatten() {
         if found.len() >= max_files {
@@ -81,6 +81,20 @@ fn walk_into(dir: &Path, max_files: usize, found: &mut Vec<String>) {
             found.push(path.to_string_lossy().to_string());
         }
     }
+}
+
+/// The entries of one directory, or None when it cannot be listed.
+///
+/// Walking a directory is a host's job: a wasm build has no `read_dir` to reach, so it lists
+/// nothing rather than reporting every directory as empty.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_entries(dir: &Path) -> Option<std::fs::ReadDir> {
+    std::fs::read_dir(dir).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_entries(_dir: &Path) -> Option<std::fs::ReadDir> {
+    None
 }
 
 /// One file's row. A file this reader cannot decode is a row with a reason, not an error: the

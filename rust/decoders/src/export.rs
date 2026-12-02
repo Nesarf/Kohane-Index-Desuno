@@ -71,8 +71,17 @@ pub struct Exported {
 
 /// Decode `source` and encode it as `format` ("wav" or "flac"), entirely in memory.
 pub fn export(source: &str, format: &str) -> Result<Exported, String> {
-    let bytes = std::fs::read(source).map_err(|e| format!("cannot read {source}: {e}"))?;
-    let decoded: DecodedAudio = decode::decode_audio(&bytes)?;
+    let bytes = read_source(source)?;
+    export_bytes(&bytes, format)
+}
+
+/// The same export, from bytes the caller already has.
+///
+/// This is the shared body. A wasm caller has no path to point at, so this is the entry point that
+/// exists on both sides and `export` above is the thin file-reading wrapper - one implementation,
+/// which is what keeps a browser's export byte-identical to the CLI's.
+pub fn export_bytes(bytes: &[u8], format: &str) -> Result<Exported, String> {
+    let decoded: DecodedAudio = decode::decode_audio(bytes)?;
     let channels = decoded.channels.clamp(1, 2);
     let buffer = if format == "flac" {
         let pcm = pcm16(&decoded.samples, channels);
@@ -97,6 +106,21 @@ pub fn export(source: &str, format: &str) -> Result<Exported, String> {
         bytes: buffer.len(),
         buffer,
     })
+}
+
+/// The source file, on a build that has a filesystem.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_source(source: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(source).map_err(|e| format!("cannot read {source}: {e}"))
+}
+
+/// On wasm there is no filesystem to read `source` out of, so the refusal names the entry point
+/// that does exist rather than reporting an unsupported operation.
+#[cfg(target_arch = "wasm32")]
+fn read_source(source: &str) -> Result<Vec<u8>, String> {
+    Err(format!(
+        "cannot read {source}: this build has no filesystem - pass the bytes to export_bytes"
+    ))
 }
 
 /// The extension the destination names, lowercased, the way `path.extname(out)` is read on the

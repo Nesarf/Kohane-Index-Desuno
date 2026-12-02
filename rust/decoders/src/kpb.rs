@@ -83,6 +83,80 @@ fn as_num(value: &Json) -> Option<f64> {
     }
 }
 
+/// A `.library.key` file, parsed. Either the file is the key, or it says how to stretch one.
+///
+/// This is the half of `load_key` with no filesystem in it. A wasm caller has no `.library.key` to
+/// point at, so the text arrives from the host and this same parse runs - one implementation rather
+/// than a second reader that drifts from the first.
+pub enum KeyFile {
+    /// v1: sixty-four hex digits, and the file itself is the key.
+    Raw([u8; 32]),
+    /// v2: a salt and a namespace, from which the master secret is stretched with HKDF-SHA256.
+    Stretched { salt: Vec<u8>, info: String },
+}
+
+/// Written out rather than derived: a derived Debug would print the key, and that would put the
+/// secret into every backtrace and test failure that ever mentioned the record.
+impl std::fmt::Debug for KeyFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyFile::Raw(_) => f.write_str("KeyFile::Raw(<32 bytes withheld>)"),
+            KeyFile::Stretched { info, .. } => write!(f, "KeyFile::Stretched {{ info: {info:?} }}"),
+        }
+    }
+}
+
+/// Parse the text of a key file. Nothing is read from disk here, and the reasons come back without
+/// a path so the caller can add whichever one it has.
+pub fn parse_key_file(text: &str) -> Result<KeyFile, String> {
+    let raw = text.trim();
+
+    // v1: the file is the key.
+    if raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        let bytes = hex_decode(raw)?;
+        return Ok(KeyFile::Raw(bytes.try_into().expect("64 hex digits is 32 bytes")));
+    }
+
+    let record = json::parse(raw).map_err(|e| format!("not JSON: {e}"))?;
+    if as_num(record.get("v").unwrap_or(&Json::Null)) != Some(2.0) {
+        return Err("the v2 record is expected".to_string());
+    }
+    let salt_text = record.get("salt").and_then(as_str).unwrap_or("");
+    if salt_text.is_empty() {
+        return Err("it carries no salt".to_string());
+    }
+    let salt = hex_decode(salt_text)?;
+    // A key file written before the rename carries no `info`, so it falls back to the legacy
+    // namespace. Getting this wrong opens nothing, which is the safe direction for a mistake.
+    let info = record.get("info").and_then(as_str).unwrap_or(KEY_INFO_LEGACY).to_string();
+    Ok(KeyFile::Stretched { salt, info })
+}
+
+/// True when the record has to be stretched rather than used as it stands. A v1 key file is the key
+/// itself, so the master secret is not read at all for one - which is what lets a v1 installation
+/// keep working with no master file present.
+pub fn needs_secret(record: &KeyFile) -> bool {
+    matches!(record, KeyFile::Stretched { .. })
+}
+
+/// The 32-byte key a parsed key file describes. The master secret is passed in rather than read
+/// here: a v1 record does not use it, and on wasm there is no file to read it from.
+pub fn key_from(record: &KeyFile, master: &[u8]) -> Result<[u8; 32], String> {
+    match record {
+        KeyFile::Raw(key) => Ok(*key),
+        KeyFile::Stretched { salt, info } => {
+            let derived = hkdf_sha256(master, salt, info.as_bytes(), 32);
+            Ok(derived.try_into().expect("32 bytes requested"))
+        }
+    }
+}
+
+/// A `.library.master` file's contents: base64, tolerating the newline an editor leaves behind.
+pub fn master_secret_from_bytes(text: &str) -> Result<Vec<u8>, String> {
+    base64_decode(text.trim())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn master_secret(library_dir: &Path) -> Result<Vec<u8>, String> {
     if let Ok(text) = std::env::var("DSH_LIBRARY_MASTER_KEY") {
         if !text.is_empty() {
@@ -91,7 +165,7 @@ fn master_secret(library_dir: &Path) -> Result<Vec<u8>, String> {
     }
     let path = library_dir.join(".library.master");
     match std::fs::read_to_string(&path) {
-        Ok(text) => base64_decode(text.trim()),
+        Ok(text) => master_secret_from_bytes(&text),
         Err(e) => Err(format!(
             "no master secret here: DSH_LIBRARY_MASTER_KEY is unset and {} cannot be read ({e}); \
              the JS side creates it on first use",
@@ -118,10 +192,14 @@ pub fn library_dir() -> std::path::PathBuf {
 
 /// The key this installation seals with, or an error naming what is missing. Nothing is created
 /// here: a second implementation of "make the key if there is none" is a second way to lose one.
+///
+/// The parsing lives in `parse_key_file` and `key_from`; this function is only the file reads, so a
+/// caller with the bytes already in hand never reaches it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_key(library_dir: &Path) -> Result<[u8; 32], String> {
     let path = library_dir.join(".library.key");
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(text) => text.trim().to_string(),
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
         Err(e) => {
             return Err(format!(
                 "no key file at {} ({e}); the JS side creates it on first use",
@@ -129,28 +207,19 @@ pub fn load_key(library_dir: &Path) -> Result<[u8; 32], String> {
             ))
         }
     };
+    let record = parse_key_file(&text).map_err(|e| format!("not a key file ({}): {e}", path.display()))?;
+    // A v1 record is the key, so nothing is read for it beyond the key file itself.
+    let master = if needs_secret(&record) { master_secret(library_dir)? } else { Vec::new() };
+    key_from(&record, &master)
+}
 
-    // v1: the file is the key.
-    if raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
-        let bytes = hex_decode(&raw)?;
-        return Ok(bytes.try_into().expect("64 hex digits is 32 bytes"));
-    }
-
-    let record = json::parse(&raw).map_err(|e| format!("not a key file ({}): {e}", path.display()))?;
-    if as_num(record.get("v").unwrap_or(&Json::Null)) != Some(2.0) {
-        return Err(format!("not a key file ({}): the v2 record is expected", path.display()));
-    }
-    let salt_text = record.get("salt").and_then(as_str).unwrap_or("");
-    if salt_text.is_empty() {
-        return Err(format!("not a key file ({}): it carries no salt", path.display()));
-    }
-    let salt = hex_decode(salt_text)?;
-    // A key file written before the rename carries no `info`, so it falls back to the legacy
-    // namespace. Getting this wrong opens nothing, which is the safe direction for a mistake.
-    let info = record.get("info").and_then(as_str).unwrap_or(KEY_INFO_LEGACY).to_string();
-    let master = master_secret(library_dir)?;
-    let derived = hkdf_sha256(&master, &salt, info.as_bytes(), 32);
-    Ok(derived.try_into().expect("32 bytes requested"))
+/// On wasm there is no library directory to look in, and no file to point one at. The host reads
+/// its own `.library.key` and calls `parse_key_file` + `key_from`; this exists so a caller compiled
+/// for both shapes still links, and says that rather than reporting an unsupported operation.
+#[cfg(target_arch = "wasm32")]
+pub fn load_key(_library_dir: &Path) -> Result<[u8; 32], String> {
+    Err("this build has no filesystem: read .library.key yourself and call parse_key_file + key_from"
+        .to_string())
 }
 
 /// One of the two envelope shapes.
@@ -505,5 +574,85 @@ mod tests {
         assert_eq!(pct_label(0.08), "8%");
         assert_eq!(pct_label(0.20), "20%");
         assert_eq!(pct_label(0.40), "40%");
+    }
+
+    const SALT_HEX: &str = "00112233445566778899aabbccddeeff";
+    const KEY32_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const MASTER: &[u8] = b"a master secret";
+
+    #[test]
+    fn a_legacy_key_file_is_the_key_and_ignores_the_master() {
+        let record = parse_key_file(KEY32_HEX).expect("a v1 key file");
+        assert!(!needs_secret(&record), "a v1 record is the key, so nothing is stretched for it");
+        let from_nothing = key_from(&record, &[]).expect("a v1 record needs no master");
+        let from_anything = key_from(&record, b"whatever the caller had").expect("the master is ignored");
+        assert_eq!(from_nothing, from_anything);
+        assert_eq!(from_nothing[0], 0x00);
+        assert_eq!(from_nothing[15], 0xff);
+    }
+
+    #[test]
+    fn a_v2_record_stretches_the_master_through_the_namespace_it_names() {
+        let text = format!(r#"{{"v":2,"salt":"{SALT_HEX}","info":"{KEY_INFO}"}}"#);
+        let record = parse_key_file(&text).expect("a v2 record");
+        assert!(needs_secret(&record));
+
+        let got = key_from(&record, MASTER).expect("a key");
+        let salt = hex_decode(SALT_HEX).expect("the salt is hex");
+        let expected: [u8; 32] = hkdf_sha256(MASTER, &salt, KEY_INFO.as_bytes(), 32)
+            .try_into()
+            .expect("32 bytes were requested");
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_v2_record_written_before_the_rename_falls_back_to_the_legacy_namespace() {
+        let without = format!(r#"{{"v":2,"salt":"{SALT_HEX}"}}"#);
+        let legacy = format!(r#"{{"v":2,"salt":"{SALT_HEX}","info":"{KEY_INFO_LEGACY}"}}"#);
+        let current = format!(r#"{{"v":2,"salt":"{SALT_HEX}","info":"{KEY_INFO}"}}"#);
+
+        let stripped = key_from(&parse_key_file(&without).unwrap(), MASTER).unwrap();
+        let named = key_from(&parse_key_file(&legacy).unwrap(), MASTER).unwrap();
+        let newest = key_from(&parse_key_file(&current).unwrap(), MASTER).unwrap();
+
+        assert_eq!(
+            stripped, named,
+            "a record with no info must stretch under the legacy namespace"
+        );
+        assert_ne!(
+            stripped, newest,
+            "and must not stretch under the current one, which would open nothing"
+        );
+    }
+
+    #[test]
+    fn a_key_file_that_is_neither_shape_is_refused_with_the_reason() {
+        let not_json = parse_key_file("not a key at all").unwrap_err();
+        assert!(not_json.starts_with("not JSON:"), "got {not_json}");
+        assert_eq!(
+            parse_key_file(r#"{"v":1}"#).unwrap_err(),
+            "the v2 record is expected"
+        );
+        assert_eq!(parse_key_file(r#"{"v":2}"#).unwrap_err(), "it carries no salt");
+    }
+
+    #[test]
+    fn a_bundle_sealed_with_the_key_a_file_describes_reopens_with_it() {
+        let record = parse_key_file(KEY32_HEX).expect("a v1 key file");
+        let key = key_from(&record, &[]).expect("a v1 record needs no master");
+
+        let payload = r#"{"bundle":{"kind":"assets","capabilities":[]}}"#;
+        let sealed = seal_file(&key, payload, BUILD_HINT).expect("the platform has randomness");
+
+        let opened = open_payload(&key, &read_bundle(&sealed).expect("an envelope written just now"))
+            .expect("the key that sealed it opens it");
+        assert_eq!(opened.render(), payload);
+
+        let other_hex = "ff".repeat(32);
+        let other = key_from(&parse_key_file(&other_hex).unwrap(), &[]).unwrap();
+        assert!(
+            open_payload(&other, &read_bundle(&sealed).unwrap()).is_err(),
+            "another installation's key must not open it"
+        );
     }
 }
