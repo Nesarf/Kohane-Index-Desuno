@@ -173,8 +173,8 @@ export const TOOL_INPUT_SCHEMAS = {
       "properties": {
           "op": {
               "type": "string",
-              "enum": ["summary", "verify", "events", "rewrite", "notes", "score", "notes-write"],
-              "description": "summary (default) | verify | events | rewrite | notes | score | notes-write"
+              "enum": ["summary", "verify", "events", "rewrite", "notes", "score", "notes-write", "playlist-write"],
+              "description": "summary (default) | verify | events | rewrite | notes | score | notes-write | playlist-write"
           },
           "path": {
               "type": "string",
@@ -182,7 +182,7 @@ export const TOOL_INPUT_SCHEMAS = {
           },
           "out": {
               "type": "string",
-              "description": "Destination path for op=verify, op=rewrite or op=notes-write"
+              "description": "Destination path for op=verify, op=rewrite, op=notes-write or op=playlist-write"
           },
           "limit": {
               "type": "number",
@@ -220,6 +220,19 @@ export const TOOL_INPUT_SCHEMAS = {
               "type": "string",
               "enum": ["replace", "append"],
               "description": "op=notes-write: replace the pattern's notes (default) or append to them"
+          },
+          "entries": {
+              "type": "array",
+              "description": "op=playlist-write: the records to rewrite, each {index, position} - index is the record number inside event 233 (0-based), position is the u32 written at its offset 0",
+              "items": {
+                  "type": "object",
+                  "properties": {
+                      "index": { "type": "number" },
+                      "position": { "type": "number" }
+                  },
+                  "required": ["index", "position"],
+                  "additionalProperties": false
+              }
           }
       },
       "additionalProperties": false
