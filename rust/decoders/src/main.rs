@@ -587,6 +587,7 @@ fn cmd_kbi(args: &[String]) -> ExitCode {
         eprintln!("usage: kohane-decoder kbi write <out.kbi> [params.json|-]");
         eprintln!("       kohane-decoder kbi read <file.kbi>");
         eprintln!("       kohane-decoder kbi convert <in.file> <out.kbi> [name] [role]");
+        eprintln!("       kohane-decoder kbi rebuild <in.kbi> <out.fxp>");
         return ExitCode::from(2);
     };
     match verb {
@@ -649,6 +650,46 @@ fn cmd_kbi(args: &[String]) -> ExitCode {
                     println!("{}", r.render());
                     ExitCode::SUCCESS
                 }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "rebuild" => {
+            // The write-back half. It gets its own verb rather than riding on convert's extension
+            // because convert's contract is one-directional (a preset in, a container out) and a
+            // verb that means two opposite things depending on a file name is worse than a verb
+            // that says which way it goes.
+            let (Some(input), Some(output)) = (args.get(3), args.get(4)) else {
+                eprintln!("usage: kohane-decoder kbi rebuild <in.kbi> <out.fxp>");
+                return ExitCode::from(2);
+            };
+            let buf = match fs::read(input) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("cannot read {input}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let doc = match kbi::read_kbi(&buf) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            match kbi::write_fxp(&doc) {
+                Ok(bytes) => match fs::write(output, &bytes) {
+                    Ok(()) => {
+                        println!("wrote {} bytes to {output}", bytes.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("cannot write {output}: {e}");
+                        ExitCode::from(1)
+                    }
+                },
                 Err(e) => {
                     eprintln!("{e}");
                     ExitCode::from(1)

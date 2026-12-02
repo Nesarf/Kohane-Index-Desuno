@@ -140,6 +140,71 @@ pub fn read_kbi(buf: &[u8]) -> Result<Json, String> {
     Ok(Json::obj(fields))
 }
 
+/// Rebuild an FL preset from a .kbi document: the envelope header it arrived with, its name, its
+/// body, and nothing invented.
+///
+/// This is the Rust half of the JS `writeFxp`, sentence for sentence, because the selfcheck
+/// cross-engine judge compares the two files byte for byte. The narrow contract is that writer's:
+/// two things travel as they were found rather than being recomputed - the header, because the
+/// bytes at 12..15 and 20..27 are per-plugin bookkeeping this crate does not decode, and the size
+/// field at offset 4, because it means `fileLen` to one engine and `fileLen - 8` to another. A
+/// caller whose name or body would change the length is refused with both lengths named rather
+/// than guessed at, since a wrong size field is the kind of quiet damage a preset loader reports
+/// as a corrupt file much later.
+pub fn write_fxp(instrument: &Json) -> Result<Vec<u8>, String> {
+    let source = str_field(instrument, "source");
+    if source != "fxp" && source != "fxb" {
+        let named = if source.is_empty() { "an unnamed shape".to_string() } else { source };
+        return Err(format!("not an FL preset (this instrument came from {named})"));
+    }
+    let envelope = match instrument.get("envelope") {
+        Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+        _ => {
+            return Err(
+                "not an FL preset (this .kbi carries no envelope header, so the preset cannot be rebuilt)".into(),
+            )
+        }
+    };
+    let header = crate::kpb::base64_decode(&envelope)?;
+    if header.len() != 28 {
+        return Err(format!("not an FL preset (the envelope header is {} bytes, not 28)", header.len()));
+    }
+    if &header[0..4] != b"CcnK" {
+        return Err("not an FL preset (the envelope header does not start with CcnK)".into());
+    }
+    let name_bytes = latin1(&str_field(instrument, "name"));
+    let params = match instrument.get("params") {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let body = crate::kpb::base64_decode(&params)?;
+    let total = header.len() + name_bytes.len() + 1 + body.len();
+    let file_bytes = match instrument.get("fileBytes") {
+        Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => js_round(*n) as usize,
+        _ => 0,
+    };
+    if file_bytes > 0 && file_bytes != total {
+        return Err(format!(
+            "not an FL preset (this would be {total} bytes, the preset it came from was {file_bytes} - \
+             the size field's meaning differs between engines, so a change in length cannot be written back here)"
+        ));
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&name_bytes);
+    out.push(0);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// JavaScript's `latin1` encoding: one byte per code point, low eight bits. A name that is pure
+/// ASCII comes out the same under UTF-8, so this only matters for a preset named in another
+/// script - and there it matters exactly, because the judge compares bytes and a UTF-8 name would
+/// be longer than the one the JS writer produced from the same string.
+fn latin1(s: &str) -> Vec<u8> {
+    s.chars().map(|c| (c as u32 & 0xff) as u8).collect()
+}
+
 /// Convert one preset file's bytes into a .kbi document. `name` overrides the file's own.
 pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Result<Json, String> {
     if bytes.len() >= 4 && &bytes[0..4] == b"CcnK" {
@@ -257,5 +322,114 @@ mod tests {
         assert_eq!(e, "not a preset file (too short)");
         let e = convert_preset_to_kbi(b"\x00\x01\x02\x03\x04", None, "unknown").unwrap_err();
         assert_eq!(e, "not a preset file (no four-character id)");
+    }
+
+    /// A 28-byte FL envelope header shaped like a real Sylenth1 one: CcnK, a size field, FPCh, a
+    /// version, the engine id and two more fields this crate carries without decoding.
+    ///
+    /// `envelope_size` is the number `parse_fpch` turns into the body length as
+    /// `envelope_size + 8 - bodyAt`, so a fixture built for the round trip has to carry
+    /// `wholeFileLen - 8` here or the body comes out empty.
+    fn header_with_size(envelope_size: u32) -> Vec<u8> {
+        let mut h = b"CcnK".to_vec();
+        h.extend_from_slice(&envelope_size.to_be_bytes());
+        h.extend_from_slice(b"FPCh");
+        h.extend_from_slice(&[0, 0, 0, 1]);
+        h.extend_from_slice(b"syl1");
+        h.extend_from_slice(&[0, 0, 0, 1]);
+        h.extend_from_slice(&[0, 0, 0, 0xf3]);
+        h
+    }
+
+    fn header() -> Vec<u8> {
+        header_with_size(8)
+    }
+
+    fn preset_doc(name: &str, params: &str, file_bytes: i64) -> Json {
+        Json::obj(vec![
+            ("source", Json::str("fxp")),
+            ("name", Json::str(name)),
+            ("params", Json::str(params)),
+            ("envelope", Json::str(&base64(&header()))),
+            ("fileBytes", Json::int(file_bytes)),
+        ])
+    }
+
+    #[test]
+    fn write_fxp_rebuilds_the_header_the_name_and_the_body() {
+        let doc = preset_doc("saw", "AQID", 35);
+        let out = write_fxp(&doc).unwrap();
+        assert_eq!(out.len(), 35);
+        assert_eq!(&out[0..28], &header()[..]);
+        assert_eq!(&out[28..31], b"saw");
+        assert_eq!(out[31], 0);
+        assert_eq!(&out[32..35], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn write_fxp_refuses_a_length_it_would_change() {
+        let doc = preset_doc("saw", "AQID", 36);
+        let e = write_fxp(&doc).unwrap_err();
+        assert_eq!(
+            e,
+            "not an FL preset (this would be 35 bytes, the preset it came from was 36 - \
+             the size field's meaning differs between engines, so a change in length cannot be written back here)"
+        );
+    }
+
+    #[test]
+    fn write_fxp_refuses_a_shape_it_cannot_rebuild() {
+        let no_source = Json::obj(vec![("name", Json::str("x"))]);
+        assert_eq!(
+            write_fxp(&no_source).unwrap_err(),
+            "not an FL preset (this instrument came from an unnamed shape)"
+        );
+        let ffp = Json::obj(vec![("source", Json::str("ffp"))]);
+        assert_eq!(write_fxp(&ffp).unwrap_err(), "not an FL preset (this instrument came from ffp)");
+        let no_envelope = Json::obj(vec![("source", Json::str("fxp"))]);
+        assert_eq!(
+            write_fxp(&no_envelope).unwrap_err(),
+            "not an FL preset (this .kbi carries no envelope header, so the preset cannot be rebuilt)"
+        );
+        let mut short = header();
+        short.pop();
+        let bad = Json::obj(vec![
+            ("source", Json::str("fxp")),
+            ("envelope", Json::str(&base64(&short))),
+        ]);
+        assert_eq!(write_fxp(&bad).unwrap_err(), "not an FL preset (the envelope header is 27 bytes, not 28)");
+        let mut wrong = header();
+        wrong[0] = b'X';
+        let bad = Json::obj(vec![
+            ("source", Json::str("fxp")),
+            ("envelope", Json::str(&base64(&wrong))),
+        ]);
+        assert_eq!(write_fxp(&bad).unwrap_err(), "not an FL preset (the envelope header does not start with CcnK)");
+    }
+
+    /// The round trip the write-back exists for: preset bytes in, document, preset bytes out.
+    #[test]
+    fn a_preset_survives_the_document_and_back() {
+        // 28 header + 8 name + 1 NUL + 5 body = 42 bytes, and the size field is that minus 8.
+        let mut original = header_with_size(34);
+        original.extend_from_slice(b"my patch");
+        original.push(0);
+        original.extend_from_slice(&[7, 8, 9, 10, 11]);
+        assert_eq!(original.len(), 42);
+
+        let doc = convert_preset_to_kbi(&original, None, "lead").unwrap();
+        assert_eq!(doc.get("paramBytes").unwrap().render(), "5");
+        let rebuilt = write_fxp(&doc).unwrap();
+        assert_eq!(rebuilt, original);
+    }
+
+    /// A name in another script travels as JavaScript's latin1 wrote it, not as UTF-8 would.
+    #[test]
+    fn a_non_ascii_name_uses_the_js_latin1_width() {
+        // U+97F3 has low eight bits 0xF3, so the JS writer emits one byte where UTF-8 emits three.
+        let doc = preset_doc("音", "AQID", 28 + 1 + 1 + 3);
+        let out = write_fxp(&doc).unwrap();
+        assert_eq!(out.len(), 33);
+        assert_eq!(out[28], 0xf3);
     }
 }

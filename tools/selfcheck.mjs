@@ -6199,6 +6199,35 @@ section("rust cross-check");
         rRun.status === 0 && rustReceipt === jsReceipt,
         JSON.stringify({ js: jsReceipt, rust: rustReceipt, status: rRun.status }));
     }
+
+    // The write-back half, cross-engine. Until this round the crate could read a preset into a
+    // document and had no way to turn one back: read_kbi carried the header, the engine id and the
+    // original length precisely so this could exist, and no entry point used them. A real preset
+    // goes through the JS converter into a .kbi, the rust binary rebuilds it, and the file has to
+    // equal the preset it came from - on two engines whose size fields mean different things,
+    // which is the fact the writer exists to respect rather than recompute.
+    {
+      const writeBackSources = [
+        { engine: "syl1", file: path.join("D:", "Sylenth1", "___ ARPEGGIOS.fxp") },
+        { engine: "XfsX", file: path.join("E:", "DaShaoHuo", "Moved", "Xfer", "Serum Presets", "Presets", "Aiyn Zahev Sounds - Halcyon", "BA - Acid BP AZ.fxp") },
+      ].filter((s) => fs.existsSync(s.file));
+      if (writeBackSources.length) {
+        for (const src of writeBackSources) {
+          const original = fs.readFileSync(src.file);
+          const kbiPath = path.join(TMP, `rust-x-writeback-${src.engine}.kbi`);
+          const outPath = path.join(TMP, `rust-x-writeback-${src.engine}.fxp`);
+          fs.writeFileSync(kbiPath, writeKbi(convertPresetToKbi({ bytes: original, role: "unknown" })));
+          if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+          const run = spawnSync(rustBin, ["kbi", "rebuild", kbiPath, outPath], { encoding: "utf8", windowsHide: true });
+          const rustBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : Buffer.alloc(0);
+          ok(`the rust kbi writer rebuilds a real ${src.engine} preset byte for byte`,
+            run.status === 0 && rustBytes.equals(original),
+            JSON.stringify({ engine: src.engine, source: original.length, rust: rustBytes.length, status: run.status, stderr: (run.stderr || "").slice(0, 160) }));
+        }
+      } else {
+        ok("the rust kbi writer rebuilds a preset (skipped: no preset corpus on this machine)", true, "skipped");
+      }
+    }
     {
       const kbiRefuseCases = [
         { name: "envelope", bad: () => Buffer.from("nope") },

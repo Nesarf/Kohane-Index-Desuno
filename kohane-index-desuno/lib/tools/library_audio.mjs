@@ -12,7 +12,7 @@ import {
   kohaneDecodeAudio, kohaneStageWav, poolMap, readMidiScore, rustBridgeOp,
 } from "../core.mjs";
 import { assertRenderable, mixStems } from "../../deps/decoders/mix.mjs";
-import { convertPresetBatch, convertPresetToKbi, readKbi, writeKbi } from "../../deps/decoders/kbi.mjs";
+import { convertPresetBatch, convertPresetToKbi, readKbi, writeFxp, writeKbi } from "../../deps/decoders/kbi.mjs";
 import { kitFromKbb, readKbb } from "../../deps/decoders/kbb.mjs";
 import { decodeKba, encodeKba, kbaStats } from "../../deps/decoders/kba.mjs";
 import { encodeFlac, encodeWav16 } from "../../deps/decoders/flac-encoder.mjs";
@@ -460,6 +460,20 @@ export const library_audio =   {
           try {
             const src = String(args.source);
             const bytes = fs.readFileSync(src);
+            // A .kbi source is the write-back direction: the document is read and the preset it
+            // came from is rebuilt. Both directions take the same two arguments and differ only in
+            // which container is read and which is written, so the extension decides rather than a
+            // fourth parameter that would only restate the file name.
+            if (/\.kbi$/i.test(src)) {
+              const doc = readKbi(bytes);
+              const presetBuf = writeFxp(doc);
+              const out = args.out ? String(args.out) : "";
+              const receipt = { ok: true, op, source: src, name: doc.name, role: doc.role, sourceFormat: doc.source };
+              if (args.dryRun) return Object.assign(receipt, { paramBytes: doc.paramBytes, bytes: presetBuf.length, written: false, note: "dryRun: the preset was not written" });
+              if (!out) return { ok: false, op, note: "kbi write-back needs --out with --source" };
+              fs.writeFileSync(out, presetBuf);
+              return Object.assign(receipt, { out, bytes: presetBuf.length, written: true, note: "rebuilt: the preset carries the envelope it arrived in, its name and its body, and its length is the length it had" });
+            }
             // the FPCh shape carries its own name, so nothing overrides it unless a title is given;
             // the four-char-id shape has no name inside, so the file name is the only name it has
             const isCcnK = bytes.length >= 4 && bytes.toString("latin1", 0, 4) === "CcnK";

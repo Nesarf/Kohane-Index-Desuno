@@ -516,6 +516,12 @@ fn basename_without_preset_ext(src: &str) -> String {
 // name, the CcnK shape from the preset itself unless a title overrides it.
 fn dispatch_kbi(params: &Json) -> Json {
     let source = str_arg(params, "source");
+    // A .kbi source is the write-back direction. The two directions take the same two arguments
+    // (source and out) and differ only in which container is read and which is written, so the
+    // extension decides rather than a fourth parameter that would only restate the file name.
+    if !source.is_empty() && source.to_ascii_lowercase().ends_with(".kbi") {
+        return dispatch_kbi_write_back(params, &source);
+    }
     if source.is_empty() {
         if !str_arg(params, "dir").is_empty() {
             return Json::obj(vec![
@@ -654,6 +660,88 @@ fn dispatch_kbi(params: &Json) -> Json {
             ("ok", Json::Bool(false)),
             ("op", Json::str("kbi")),
             ("note", Json::str(&format!("cannot write {out}: {e}"))),
+        ]),
+    }
+}
+
+// op=kbi write-back: a .kbi document turned back into the preset it came from. The crate could
+// read a preset into a document and could not write one back, which was the whole of the
+// asymmetry; read_kbi carries the header, the engine id and the original length precisely so this
+// could exist, and write_fxp uses them without recomputing either.
+fn dispatch_kbi_write_back(params: &Json, source: &str) -> Json {
+    let out = str_arg(params, "out");
+    let bytes = match fs::read(source) {
+        Ok(b) => b,
+        Err(e) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kbi")),
+                ("note", Json::str(format!("cannot read {source}: {e}"))),
+            ])
+        }
+    };
+    let doc = match kbi::read_kbi(&bytes) {
+        Ok(d) => d,
+        Err(e) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kbi")),
+                ("note", Json::str(e)),
+            ])
+        }
+    };
+    let preset = match kbi::write_fxp(&doc) {
+        Ok(p) => p,
+        Err(e) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("op", Json::str("kbi")),
+                ("note", Json::str(e)),
+            ])
+        }
+    };
+    let pick_str = |k: &str| match doc.get(k) {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    if out.is_empty() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbi")),
+            ("note", Json::str("kbi write-back needs --out with --source")),
+        ]);
+    }
+    if params.get("dryRun").is_some() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("kbi")),
+            ("source", Json::str(source)),
+            ("name", Json::str(&pick_str("name"))),
+            ("role", Json::str(&pick_str("role"))),
+            ("sourceFormat", Json::str(&pick_str("source"))),
+            ("paramBytes", doc.get("paramBytes").cloned().unwrap_or(Json::int(0))),
+            ("bytes", Json::int(preset.len() as i64)),
+            ("written", Json::Bool(false)),
+            ("note", Json::str("dryRun: the preset was not written")),
+        ]);
+    }
+    match fs::write(&out, &preset) {
+        Ok(()) => Json::obj(vec![
+            ("ok", Json::Bool(true)),
+            ("op", Json::str("kbi")),
+            ("source", Json::str(source)),
+            ("out", Json::str(&out)),
+            ("name", Json::str(&pick_str("name"))),
+            ("role", Json::str(&pick_str("role"))),
+            ("sourceFormat", Json::str(&pick_str("source"))),
+            ("bytes", Json::int(preset.len() as i64)),
+            ("written", Json::Bool(true)),
+            ("note", Json::str("rebuilt: the preset carries the envelope it arrived in, its name and its body, and its length is the length it had")),
+        ]),
+        Err(e) => Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("op", Json::str("kbi")),
+            ("note", Json::str(format!("cannot write {out}: {e}"))),
         ]),
     }
 }
