@@ -4362,6 +4362,61 @@ section("sylenth1 preset layout");
 }
 
 // ---------------------------------------------------------------- wavetable set
+section("compiling a cycle out of a rendered buffer");
+{
+  // The verb that turns an instrument into data. A plugin or a synth renders whatever it likes - any
+  // length, any pitch, any starting phase - and what KID keeps is one cycle of the shape. Two steps
+  // make that a compilation rather than a crop: the frame starts at a rising zero crossing, so frames
+  // of the same shape taken at different times are comparable, and it is resampled to hold exactly
+  // one period, so the pitch is gone and the shape is what remains. Both are judged here by something
+  // that follows from the fixture.
+  const wt = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "wavetable.mjs")).href);
+
+  const tone = (hz, count, sampleRate = 44100) => {
+    const out = new Float32Array(count);
+    for (let i = 0; i < count; i += 1) {
+      const phase = (i * hz) / sampleRate;
+      out[i] = Math.fround(0.5 * Math.sin(2 * Math.PI * (phase - Math.floor(phase))));
+    }
+    return out;
+  };
+
+  // The same shape rendered an octave apart. A crop would leave one frame holding one period and the
+  // other holding two; a compilation leaves them holding the same shape, and what is left is the
+  // difference between resampling at 168.6 samples per period and at 84.3.
+  const low = wt.compileFrame(tone(261.63, 8192), { sampleRate: 44100, hz: 261.63 });
+  const high = wt.compileFrame(tone(523.25, 8192), { sampleRate: 44100, hz: 523.25 });
+  let octaveWorst = 0;
+  for (let i = 0; i < low.frame.length; i += 1) {
+    const d = Math.abs(low.frame[i] - high.frame[i]);
+    if (d > octaveWorst) octaveWorst = d;
+  }
+  ok("an octave apart, one shape compiles to one frame",
+    low.frame.length === 2048 && high.frame.length === 2048 && octaveWorst < 8e-2,
+    JSON.stringify({ octaveWorst, frames: [low.frame.length, high.frame.length], hz: [low.hz, high.hz] }));
+
+  // One period across 2048 points is exactly one rising zero crossing. The count wraps: the frame
+  // starts on the rising crossing, which means the first sample is already above zero, so seeding
+  // `previous` with zero would count the start as a crossing and then count the real one again.
+  let crossings = 0;
+  let previous = low.frame[low.frame.length - 1];
+  for (let i = 0; i < low.frame.length; i += 1) {
+    if (previous <= 0 && low.frame[i] > 0) crossings += 1;
+    previous = low.frame[i];
+  }
+  ok("and it holds exactly one period, so it crosses zero upward once",
+    crossings === 1 && Math.abs(low.frame[0]) < 0.2 && Math.abs(low.peak) > 0,
+    JSON.stringify({ crossings, first: low.frame[0], peak: low.peak, normalised: low.normalised }));
+
+  // A buffer with no pitch in it has nothing to compile, and the refusal names the question that
+  // failed rather than compiling silence into a table.
+  let refusal = null;
+  try { wt.compileFrame(new Float32Array(4096), { sampleRate: 44100 }); } catch (e) { refusal = String((e && e.message) || e); }
+  ok("a buffer with no pitch in it is refused rather than compiled",
+    refusal !== null && /frequency/.test(refusal),
+    JSON.stringify({ refusal }));
+}
+
 section("wavetable set");
 {
   const wt = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "wavetable.mjs")).href);

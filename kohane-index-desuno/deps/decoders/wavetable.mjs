@@ -676,6 +676,61 @@ export function measureFrequency(samples, sampleRate = 48000) {
   return (crossings * sampleRate) / samples.length;
 }
 
+/**
+ * One cycle compiled out of a rendered buffer.
+ *
+ * This is the verb that turns an instrument into data. A plugin or a synth renders whatever it likes -
+ * any length, any pitch, any starting phase - and what KID keeps is one cycle of the shape, normalised.
+ * Two steps make that a compilation rather than a crop: the frame starts at a rising zero crossing, so
+ * two frames of the same shape taken at different times are comparable; and the frame is resampled to
+ * hold exactly one period of the measured waveform, so the pitch is gone and the shape is what remains.
+ *
+ * The pitch is measured from the buffer when the caller does not give one, which is why measureFrequency
+ * returns what it does - a caller that does not know what pitch a plugin was driven at can still
+ * compile it.
+ */
+export function compileFrame(samples, { sampleRate = 44100, hz = null, frameSize = FRAME_SIZE, normalise = true } = {}) {
+  if (!samples || !samples.length) throw new Error("compileFrame needs samples to compile");
+  if (!(sampleRate > 0)) throw new Error(`compileFrame needs a positive sample rate, got ${sampleRate}`);
+  const freq = hz === null || hz === undefined ? measureFrequency(samples, sampleRate) : Number(hz);
+  if (!Number.isFinite(freq) || !(freq > 0)) {
+    throw new Error(`compileFrame cannot find a frequency in the buffer (${freq})`);
+  }
+  if (freq >= sampleRate / 2) {
+    throw new Error(`compileFrame needs a frequency below Nyquist (${freq} against ${sampleRate / 2})`);
+  }
+  const period = sampleRate / freq;
+  const search = Math.min(samples.length - 1, Math.ceil(period * 4));
+  let start = -1;
+  let previous = samples[0];
+  for (let i = 1; i < search; i++) {
+    if (previous <= 0 && samples[i] > 0) { start = i; break; }
+    previous = samples[i];
+  }
+  if (start < 0) {
+    throw new Error("compileFrame found no rising zero crossing to align to within the first four periods");
+  }
+  if (start + period > samples.length - 1) {
+    throw new Error(`compileFrame needs a whole period after the alignment point: ${Math.ceil(period)} samples from ${start}, and the buffer ends at ${samples.length}`);
+  }
+  const frame = new Float32Array(frameSize);
+  let peak = 0;
+  for (let i = 0; i < frameSize; i++) {
+    const at = start + (i * period) / frameSize;
+    const j = Math.floor(at);
+    const k = Math.min(samples.length - 1, j + 1);
+    const frac = at - j;
+    const v = samples[j] * (1 - frac) + samples[k] * frac;
+    frame[i] = v;
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+  }
+  if (normalise && peak > 0) {
+    for (let i = 0; i < frameSize; i++) frame[i] = frame[i] / peak;
+  }
+  return { frame, frameSize, hz: freq, peak, start, normalised: Boolean(normalise && peak > 0) };
+}
+
 // ---------------------------------------------------------------- the recipe table
 
 /**
