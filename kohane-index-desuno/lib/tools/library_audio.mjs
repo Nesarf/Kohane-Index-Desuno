@@ -13,7 +13,7 @@ import {
 } from "../core.mjs";
 import { assertRenderable, mixStems } from "../../deps/decoders/mix.mjs";
 import { convertPresetBatch, convertPresetToKbi, readKbi, writeKbi } from "../../deps/decoders/kbi.mjs";
-import { convertSf2ToKbb, kbbSummary, kitFromKbb, readKbb } from "../../deps/decoders/kbb.mjs";
+import { kitFromKbb, readKbb } from "../../deps/decoders/kbb.mjs";
 import { decodeKba, encodeKba, kbaStats } from "../../deps/decoders/kba.mjs";
 import { encodeFlac, encodeWav16 } from "../../deps/decoders/flac-encoder.mjs";
 import fs from "node:fs";

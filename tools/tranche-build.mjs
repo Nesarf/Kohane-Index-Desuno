@@ -1,6 +1,6 @@
 // "湯の岡" - an oriental trance, built with KID's own decoders.
 //
-// 150 BPM, 256 bars = 409.6 s. The scale is D Phrygian dominant (D Eb F# G A Bb C), which is the
+// 148 BPM, 256 bars = 415.1 s. The scale is D Phrygian dominant (D Eb F# G A Bb C), which is the
 // colour trance uses for anything called oriental: a major third for the lift, a flat second for the
 // turn, and a flat seventh that keeps the mode from settling into plain major. The breakdown drops
 // the F# and uses the miyako-bushi pentatonic (D Eb G A Bb) instead, so the middle of the piece is
