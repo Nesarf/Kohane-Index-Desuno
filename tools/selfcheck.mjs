@@ -5057,6 +5057,70 @@ section("wavetable set");
     e32 === 0 && e16 <= 1 / 32767 + 1e-12,
     JSON.stringify({ e32, e16, tolerance: 1 / 32767 }));
 
+  // The marker block. A table without it is still readable - five of the 41 real files sampled carry
+  // none - but the direction this writer serves is "Serum loads it", and 36 of those 41 carry
+  // `<!>2048 <8 digits> wavetable (<producer>)` in a 48-byte `clm ` chunk. What is judged here is the
+  // shape and the round trip, not a claim that Serum accepts the file: that claim needs Serum, which
+  // is a person at a window, and this file says so rather than pretending.
+  const wavChunks = (buf) => {
+    const ids = [];
+    let at = 12;
+    while (at + 8 <= buf.length) {
+      const id = buf.toString("latin1", at, at + 4);
+      const size = buf.readUInt32LE(at + 4);
+      ids.push(id);
+      at += 8 + size + (size & 1);
+    }
+    return ids;
+  };
+  const chunkData = (buf, want) => {
+    let at = 12;
+    while (at + 8 <= buf.length) {
+      const id = buf.toString("latin1", at, at + 4);
+      const size = buf.readUInt32LE(at + 4);
+      if (id === want) return buf.subarray(at + 8, at + 8 + size);
+      at += 8 + size + (size & 1);
+    }
+    return null;
+  };
+  const w32chunks = wavChunks(w32);
+  const clmBlock = chunkData(w32, "clm ");
+  const clmText = clmBlock ? clmBlock.toString("latin1") : "";
+  const withoutClm = wavChunks(wt.tableToWav(saw, { bits: 32, clm: false }));
+  ok("a written table carries the marker block Serum's own tables carry",
+    w32chunks.join(",") === "fmt ,clm ,data" && /^<!>2048 \d{8} wavetable \(.+\)$/.test(clmText) &&
+      !withoutClm.includes("clm "),
+    JSON.stringify({ chunks: w32chunks, clm: clmText, withoutClm }));
+
+  // The strongest check available: a real Serum table read and written back has to reproduce its
+  // sample data byte for byte. The corpus is this machine's Serum Tables folder - 10 GB of
+  // third-party material that cannot sit in a checkout - so a runner reports skipped rather than
+  // passing silently, which is the difference between "not proven here" and "proven".
+  const realSerumTable = path.join("E:", "DaShaoHuo", "Moved", "Xfer", "Serum Presets", "Tables", "AC Virus TI2 Wavetables", "ACVSTI Acetate.wav");
+  if (fs.existsSync(realSerumTable)) {
+    const realBuf = fs.readFileSync(realSerumTable);
+    const realBack = wt.readTable(realBuf);
+    const rewritten = wt.tableToWav(realBack, { bits: 32 });
+    const realData = chunkData(realBuf, "data");
+    const backData = chunkData(rewritten, "data");
+    let firstDifference = -1;
+    if (realData && backData && realData.length === backData.length) {
+      firstDifference = 0;
+      for (let i = 0; i < realData.length; i++) {
+        if (realData[i] !== backData[i]) { firstDifference = i + 1; break; }
+      }
+    }
+    ok("a real Serum table read and written back reproduces its sample data byte for byte",
+      firstDifference === 0 && realData.length === 202752 * 4,
+      JSON.stringify({
+        real: { bytes: realBuf.length, chunks: wavChunks(realBuf), samples: realData ? realData.length / 4 : 0 },
+        rewritten: { bytes: rewritten.length, chunks: wavChunks(rewritten) },
+        firstDifference,
+      }));
+  } else {
+    ok("a real Serum table (skipped: no Serum Tables folder on this machine)", true, "skipped");
+  }
+
   let refusedSize = false;
   try { wt.readTable(w32, { frameSize: 1000 }); } catch { refusedSize = true; }
   ok("a frame size that does not divide the sample count is refused", refusedSize, "2048 does, 1000 does not");

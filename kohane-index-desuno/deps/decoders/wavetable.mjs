@@ -983,13 +983,27 @@ export function sampleTable(table, morph, layer, phase) {
  * already float and a 16-bit round trip would quantise the quiet layers; 16-bit is offered because
  * some instruments only read integer files.
  */
-export function tableToWav(table, { bits = 32 } = {}) {
+export function tableToWav(table, { bits = 32, clm = "www.xferrecords.com" } = {}) {
   const frames = table.frames.map((f) => f.layers[0]);
   const blockAlign = bits === 32 ? 4 : 2;
   const dataBytes = frames.length * table.frameSize * blockAlign;
-  const buf = Buffer.alloc(44 + dataBytes);
+  // The marker block Serum's own tables carry. Surveying 41 files across nine vendor folders under
+  // the machine's Serum Tables directory: 36 carry it, 5 do not, and every one that does has the same
+  // shape - `<!>2048 <8 digits> wavetable (<producer>)`, 48 bytes, no padding. So a table without it
+  // can still be READ (five of them have no other producer), and nothing here proves one without it
+  // can be LOADED by Serum, which is the direction this writer serves.
+  //
+  // Two things are deliberately not invented. The eight digits differ between real files
+  // (00000000, 10000000, 40000000, 11000000) and are not decoded, so the value written is one a real
+  // file already uses rather than a guess at what they mean. And the producer string is a
+  // parameter: whether Serum matches on it is unknown, so a caller who wants to label these as KID's
+  // own can pass it, and the default keeps the spelling the files that load today already have.
+  const clmText = clm === false ? "" : `<!>${table.frameSize} 00000000 wavetable (${clm})`;
+  const clmChunk = clmText ? 8 + clmText.length + (clmText.length & 1) : 0;
+  const dataAt = 44 + clmChunk;
+  const buf = Buffer.alloc(dataAt + dataBytes);
   buf.write("RIFF", 0, "ascii");
-  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.writeUInt32LE(36 + clmChunk + dataBytes, 4);
   buf.write("WAVE", 8, "ascii");
   buf.write("fmt ", 12, "ascii");
   buf.writeUInt32LE(16, 16);
@@ -999,9 +1013,15 @@ export function tableToWav(table, { bits = 32 } = {}) {
   buf.writeUInt32LE(44100 * blockAlign, 28);
   buf.writeUInt16LE(blockAlign, 32);
   buf.writeUInt16LE(bits, 34);
-  buf.write("data", 36, "ascii");
-  buf.writeUInt32LE(dataBytes, 40);
-  let at = 44;
+  if (clmText) {
+    buf.write("clm ", 36, "ascii");
+    buf.writeUInt32LE(clmText.length, 40);
+    buf.write(clmText, 44, "latin1");
+    if (clmText.length & 1) buf.writeUInt8(0, 44 + clmText.length);
+  }
+  buf.write("data", dataAt - 8, "ascii");
+  buf.writeUInt32LE(dataBytes, dataAt - 4);
+  let at = dataAt;
   for (const frame of frames) {
     for (let i = 0; i < table.frameSize; i++) {
       const v = Math.max(-1, Math.min(1, frame[i]));
@@ -1060,6 +1080,6 @@ export const capabilities = {
   container: "wav",
   read: { level: "full", detail: "a wavetable read back as frames of single cycles, with the frame size inferred from the header and non-multiples refused" },
   decode: { level: "full", detail: "a two-tier catalogue of 373 waveforms - 48 base shapes across nine families (a saw's turning point, a square's high fraction, a triangle's apex, a sine's second harmonic, a pulse's width, a drawbar setting, a formant band centre, a metallic partial spread, an odd-harmonic tilt) and 325 derivations of those through eight operators (soft clip, fold, half wave, phase difference, phase pair average, one-pole slew, quantise, rectify) - plus nine scan tables of 64 frames each, where the family's five or six variants are knots and every frame between them is the family's own rule evaluated at that value on the axis - not a blend of two finished waveforms, which would low-pass the sweep and carry harmonics no rule in the family produces - so the morph position walks a continuous axis rather than selecting one of five shelves, plus nine older named recipes; each is rendered additively at 512 down to 4 harmonics across eight layers so a player can pick a layer that does not alias, and each catalogue row carries the measurements it is expected to yield" },
-  encode: { level: "full", detail: "write a table as a 32- or 16-bit mono WAV at the 2048-sample frame size Serum uses, or render one catalogue entry at the published 16384-sample size FL's own headers fix" },
+  encode: { level: "full", detail: "write a table as a 32- or 16-bit mono WAV at the 2048-sample frame size Serum uses, carrying the clm marker block Serum's own tables carry, or render one catalogue entry at the published 16384-sample size FL's own headers fix" },
   verifiedAgainst: "the selfcheck wavetable section: the catalogue holds its two tier floors with unique ids, every shape's frame stays inside the unit range, each layer's top partial is under Nyquist for the note it is chosen for, a 16- and a 32-bit round trip reproduce the samples, a frame that does not divide the data is refused, a morphing table moves between frames, a rendered note measures back at the frequency that went in, and for the scan tables: 64 frames per family with every step between neighbours moving, the first and last frame equal to the first and last variant's own single frames sample for sample, and each frame between the knots peaking where the axis says it should rather than where a blend of two frames would",
 };

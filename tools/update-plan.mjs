@@ -2156,6 +2156,36 @@ if (!appliedRounds.includes(ROUND71)) {
     ` The remote carries no task list, which was the question it was asked - but asking it turned up the same disease in the four documents that are published. README said 16 tools, 402 assertions and five checks; ARCHITECTURE said 357 assertions, 109 signatures, a 350 KB core and a roadmap still showing publish as a todo; CONTRIBUTING said 256 assertions, five checks and the drive the project had before it moved; DOCTRINE said 291 capabilities, 256 assertions, 16 tools and six checks. The code had 17, 741, 113, 234 KB and seven. The mechanism is the one from the todo list: none of those files is a shipped file, so check-unicode never read them and nothing else did either. Two changes fix it. The assertion count moves every round, so it is no longer written down anywhere - the answer is to run it. What changes slowly stays written down and is held by two judges that read the root documents and compare them to the live tables, so README's three claims, ARCHITECTURE's two and DOCTRINE's one are checked rather than trusted.`;
 }
 
+const ROUND72 = "a written table carries the marker block, and a real Serum table round-trips byte for byte";
+// ---------------------------------------------------------------- ROUND72
+if (!appliedRounds.includes(ROUND72)) {
+  appliedRounds.push(ROUND72);
+  // COMPILE's second direction - KID writing an artefact back out to a plugin format - had no code
+  // and no judge. What it needed first was a format to write and a reader to check it with, and both
+  // were already on this machine.
+  //
+  // The format: a Serum wavetable is a 32-bit float mono 44100 WAV cut into 2048-frame blocks, and 36
+  // of the 41 files sampled across nine vendor folders under the Serum Tables directory carry a
+  // 48-byte `clm ` chunk whose payload is ASCII, `<!>2048 <8 digits> wavetable (<producer>)`. Five
+  // carry none, so the chunk is not needed to READ a table; nothing here proves it is not needed to
+  // LOAD one, which is the direction the writer serves. The eight digits differ between real files
+  // (00000000, 10000000, 40000000, 11000000) and are not decoded, so the value written is one a real
+  // file already uses rather than a guess; the producer string is a parameter for the same reason -
+  // the corpus contains both www.xferrecords.com and Audio-Term - because whether Serum matches on it
+  // is unknown.
+  //
+  // The reader: one real table, ACVSTI Acetate.wav, 811,108 bytes and 99 whole frames. Reading it and
+  // writing it back produces a file of the same size, the same chunk list and a data region identical
+  // byte for byte, which is the strongest thing available without Serum itself. The last step - does
+  // Serum load it - needs a person at a window, and the judge says that instead of claiming it.
+  plan.status.judges.selfcheck = "745 assertions, 0 failing";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then COMPILE's second direction, which had no code and no judge and turned out to need both of its ends found rather than built. The format: a Serum wavetable is a 32-bit float mono 44100 WAV cut into 2048-frame blocks, and 36 of the 41 files sampled across nine vendor folders carry a 48-byte clm chunk whose payload is ASCII - the frame size, eight digits, the word wavetable, a producer in parentheses. Five carry none, so the chunk is not needed to READ a table; nothing here proves it is not needed to LOAD one, which is the direction the writer serves. The writer now emits it, with the eight digits taken from a real file because they are not decoded (real files use 00000000, 10000000, 40000000 and 11000000) and the producer string a parameter because the corpus contains two. The reader is one real table that is 811,108 bytes and 99 whole frames: read it, write it back, and the result has the same size, the same chunk list and a data region identical byte for byte. That is the strongest thing available without Serum itself, and the judge says as much - does Serum load it is a question for a person at a window.`;
+  plan.status.nextStep =
+    `COMPILE now writes a table back in the shape Serum's own files have and proves it byte for byte against a real one, so what remains there is the part no file can answer: whether Serum loads it, which needs a person at a window, and the other write-back target - a preset rather than a table. Beyond that, two things. The library_adb chain is the cheapest real thing in the todo list, because the device is attached: install, launch, screenshot and pull have never been tried end to end while devices and info-cpu succeed. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
