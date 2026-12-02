@@ -2248,6 +2248,22 @@ if (!appliedRounds.includes(ROUND74)) {
     `COMPILE now writes back in both directions it can check - a wavetable against a real Serum file, a preset against two real engines - so what remains there is the part no file can answer: whether the host loads them, which is a person at a window. Elsewhere: the library_adb chain needs a small APK to finish (install then launch on a device its owner is willing to touch), and the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
 }
 
+const ROUND74B = "the boundary the preset write-back has, stated before it is mistaken for more";
+// ---------------------------------------------------------------- ROUND74B
+if (!appliedRounds.includes(ROUND74B)) {
+  appliedRounds.push(ROUND74B);
+  // The paragraph above could be read as "presets write back", full stop. They write back through
+  // the JS engine only: the Rust reader carries the same three fields so the two documents agree,
+  // but there is no write_fxp in the crate, so a caller that comes through the Rust surface can read
+  // a preset into a .kbi and cannot turn it back. That is the actual shape of the migration, and
+  // saying it here is cheaper than someone discovering it from a refusal.
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` One boundary is worth stating because the round above could be read as more than it is: the writer lives on the JS side. The Rust reader carries the same three fields so the two documents agree, but there is no write_fxp in the crate, so a caller that comes through the Rust surface can read a preset into a .kbi and cannot turn it back.`;
+  plan.status.nextStep =
+    `The write-back exists twice on the JS side (a wavetable and a preset) and once on the Rust side (the wavetable, in the dispatch); writing a preset from Rust is the matching half if the Rust surface is meant to own it. What no file can answer remains the host question - whether Serum or FL loads what we wrote - which is a person at a window. Elsewhere: the library_adb chain needs a small APK to finish, and the flp writer's event 233 waits on an oracle.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
