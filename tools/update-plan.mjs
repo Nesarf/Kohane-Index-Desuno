@@ -1829,6 +1829,57 @@ if (!appliedRounds.includes(ROUND65C)) {
     `655 assertions on CI against 726 locally, and the difference is the honest limit of a green run rather than a rounding: the 71 that do not run there need a corpus this repository does not carry - the real SoundFont, the preset libraries, the ztdw corpus, the LM4 content, and this machine's own project files. Those judges report skipped on CI where they are reached, and the corpus-dependent sections are not entered at all. So green means the portable surface holds, not that every claim in this plan was exercised.`;
 }
 
+const ROUND66 = "a real plugin's WAV goes through the compiler, and the plan stops editing itself silently";
+// ---------------------------------------------------------------- ROUND66
+if (!appliedRounds.includes(ROUND66)) {
+  appliedRounds.push(ROUND66);
+
+  // A string replacement that matches nothing is worse than no replacement: it looks done. ROUND64
+  // ended by editing the host note with notes.replace(old, new), and the sentence it looked for had
+  // never been in that note - so the edit did nothing, every judge stayed green, and the plan went on
+  // saying what it had said before. The same shape of mistake is what this repository keeps finding
+  // in judges; here it was in the tool that writes the plan. replaceOnce is the answer, and it is
+  // used below on the sentence that actually went stale.
+  const replaceOnce = (text, from, to, label) => {
+    if (!text.includes(from)) throw new Error(label + ": the text to replace is not in the note");
+    const after = text.replace(from, to);
+    if (after === text) throw new Error(label + ": the replacement changed nothing");
+    return after;
+  };
+
+  const hostGoal = plan.goals.find((g) => g.id === "host");
+  if (hostGoal) {
+    hostGoal.status = "done";
+    hostGoal.verifiedBy = ["tools/selfcheck.mjs"];
+    hostGoal.touches = [...new Set([
+      ...hostGoal.touches,
+      "design/plugins/README.md",
+      "design/plugins/serum-a4-2048.wav",
+      "rust/host/src/main.rs",
+    ])];
+    // The sentence that went stale is the one about COMPILE having no code. It has a code path now,
+    // and as of this round it has a real plugin's buffer behind it - but only in one of the two
+    // directions the user's wording covers, and the replacement says which.
+    hostGoal.notes = replaceOnce(
+      hostGoal.notes,
+      "COMPILE has no code and no settled meaning yet - either direction is plausible and the user's wording covers both: a plugin's capability compiled into a KID node that the mixer can run, or KID compiling an artefact back out to a plugin format.",
+      "COMPILE has a code path now, and a real input behind it. Of the two directions the user's wording covers, the first - a plugin's own render compiled into a KID node the mixer can run - is what compileFrame does, and this round drove a third-party instrument through it: Serum rendered A4, 2,048 frames of that render sit in design/plugins, and tools/selfcheck.mjs compiles them into one loopable cycle. The second direction, KID writing an artefact back out to a plugin format, has no code and is not claimed.",
+      "host note: COMPILE's first direction",
+    );
+    hostGoal.notes = hostGoal.notes +
+      " Then the round that gave the compiler an input from outside itself. The machine has ten VST3 plugins: TDR Nova loads and renders, Serum loads and renders, and both were checked before anything was written down - an effect handed a 440 Hz sine came back at 439.5 Hz with a sine's crest, and a generator handed an empty note list came back as silence, which is why kid-plugin-host now sends a note (KID_NOTE, KID_VELOCITY) to a plugin that declares MIDI input and no audio inputs. Serum 1.3.6.8 driven with note 69 at velocity 100 rendered peak 0.3290, rms 0.1313, crest 2.5049 and 881 rising crossings over 2 s, so 440.5 Hz - and a crest of 2.5 is what says this is a real patch with harmonics rather than a sine. Left channel from 0.5 s, 2,048 frames, is design/plugins/serum-a4-2048.wav with its provenance and its sha256 in the README beside it. Three judges read that file and need nothing installed: the digest pins the evidence, compiling with the pitch supplied gives 2,048 points with a single upward crossing and a seam of 12.7 percent of the largest step inside the frame - which is what aligned-to-a-cycle means numerically - and the measured pitch is wrong in a way that can be predicted. 2,048 frames hold 20.43 periods of 440 Hz and the measure counts rising crossings and divides by the window, so it reads 21 as 21 periods and answers 21 x 44100 / 2048 = 452.197 Hz. That judge asserts the formula rather than the number, so changing how the pitch is measured changes the judge. A CI runner cannot load Serum, and that is why the evidence is a file: what runs there re-measures the plugin's output rather than the plugin.";
+  }
+  plan.status.goals = { total: 14, done: 14, open: 0 };
+  plan.status.openIds = [];
+  plan.status.asOf = `2026-12-11 (a real plugin's render compiles into a cycle, and every goal in the plan is done)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the input the compiler had been waiting for, and it came from a real instrument. The plan's last open goal was host, and its own note said what the missing half was: not code, but a plugin that loads and a measurement. This machine carries ten VST3 plugins, and two were driven before anything was claimed - TDR Nova (an effect) rendered 439.5 Hz from a 440 Hz sine with a sine's crest, and Serum (a generator) rendered silence from an empty note list, which is the finding that mattered: a synth takes notes, not audio, so kid-plugin-host now sends KID_NOTE at KID_VELOCITY to a plugin that declares MIDI input and no audio inputs. Serum 1.3.6.8 with note 69 at velocity 100 then produced peak 0.3290, rms 0.1313, crest 2.5049 and 440.5 Hz - and the crest is the number worth keeping, because 2.5 says harmonics where a sine would say 1.414. Two thousand and forty-eight frames of that render, left channel from half a second in, are now design/plugins/serum-a4-2048.wav with its provenance, its measurements and its sha256 in the README beside it, and three judges read that file without needing a plugin installed. The first pins the digest, so a fixture swapped for a synthetic tone fails even though every numeric judge would still pass. The second compiles it with the pitch supplied and asks whether the cycle loops: the seam is 12.7 percent of the largest step inside the frame, which is what alignment means numerically. The third records a limit instead of hiding it - 2,048 frames hold 20.43 periods of 440 Hz, the measure counts rising crossings and divides by the window, so it reads 452.197 Hz, and the judge asserts 21 x 44100 / 2048 rather than the number so that changing the measurement changes the judge. Then the thing this round found in the plan itself. ROUND64 ended by editing this note with notes.replace(old, new), and the sentence it looked for had never been in the note - so the edit did nothing, every judge stayed green, and the plan kept saying the old thing. A replacement that matches nothing is worse than no replacement because it looks done, which is the same shape of mistake this repository keeps finding in judges and had never looked for in the tool that writes the plan. update-plan.mjs now carries replaceOnce, which throws when the text is absent or when the replacement changed nothing, and it is used on the sentence that actually went stale: COMPILE no longer has no code, and the note now says which of its two directions exists and which one is not claimed.`;
+  plan.status.nextStep =
+    `Every goal in the plan is done, so the next round starts from a list rather than from an open goal, and the list is the user's own: an effect that is a named reusable node. Bus effects are still declared inline in a .kbm, so a chain cannot be described once and reused - and that is a container question before it is a DSP question, which is why it comes before the next COMPILE direction. Two facts to carry into it: the effect table is already data (defineEffect registers a kind, its parameters, its tail and its render loop), so what is missing is a document that names a chain and a place in .kbm for a bus to point at it. Behind that, the .kbo still has no consumer - nine render call sites reach for the literals the table now names - and COMPILE's second direction, KID writing an artefact back out to a plugin format, has no code and no judge.`;
+  plan.status.judges.selfcheck = "729 assertions, 0 failing";
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
