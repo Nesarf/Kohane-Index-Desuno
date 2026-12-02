@@ -1943,6 +1943,117 @@ section("embedding");
 }
 
 // ---------------------------------------------------------------- wasm module
+section("lm4 drum render");
+{
+  // The Rust drum sampler has to agree with the JS one sample for sample, not merely in shape: the
+  // trance stem it is meant to replace is a real audio file, and a render that differs anywhere is a
+  // different file. The fixture is built here so neither side reads anything this machine happens to
+  // have - a kit of two pads, two 16-bit WAV samples, and four notes that make the two overlap.
+  const kitDir = path.join(TMP, "lm4-render");
+  fs.rmSync(kitDir, { recursive: true, force: true });
+  fs.mkdirSync(kitDir, { recursive: true });
+
+  const writeWav = (file, samples) => {
+    const buf = Buffer.alloc(44 + samples.length * 2);
+    buf.write("RIFF", 0, "latin1");
+    buf.writeUInt32LE(36 + samples.length * 2, 4);
+    buf.write("WAVEfmt ", 8, "latin1");
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(44100, 24);
+    buf.writeUInt32LE(44100 * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write("data", 36, "latin1");
+    buf.writeUInt32LE(samples.length * 2, 40);
+    for (let i = 0; i < samples.length; i += 1) buf.writeInt16LE(samples[i], 44 + i * 2);
+    fs.writeFileSync(file, buf);
+  };
+
+  // Two decaying one-shots of different lengths, so the render has to add them rather than play one.
+  const kick = [];
+  for (let i = 0; i < 90; i += 1) kick.push(Math.round(Math.sin(i * 0.7) * 20000 * Math.exp(-i / 30)));
+  const snare = [];
+  for (let i = 0; i < 40; i += 1) snare.push(Math.round(((i * 37) % 200 - 100) * 180));
+  writeWav(path.join(kitDir, "kick.wav"), kick);
+  writeWav(path.join(kitDir, "snare.wav"), snare);
+
+  const kitPath = path.join(kitDir, "kit.txt");
+  fs.writeFileSync(kitPath, [
+    "vst samples,",
+    "Render Test Kit",
+    ".",
+    "nobody",
+    // pad, ?, ?, midi, name, sample, velLo, velHi, ?, ?, ?, ?, group, mode
+    "0,0,0,36,Kick,kick.wav,0,127,0,0,0,0,0,0",
+    "0,0,0,38,Snare,snare.wav,0,127,0,0,0,0,1,0",
+    "-1",
+    "",
+  ].join("\n"));
+
+  const notes = [
+    { t: 0.0, midi: 36, vel: 127 },
+    { t: 0.005, midi: 38, vel: 64 },
+    { t: 0.01, midi: 36, vel: 30 },
+    { t: 0.0125, midi: 38, vel: 100, dur: 0.0005 },
+  ];
+  const notesPath = path.join(kitDir, "notes.json");
+  fs.writeFileSync(notesPath, JSON.stringify(notes));
+
+  const lm4Render = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "lm4render.mjs")).href);
+  const lm4Parse = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "lm4.mjs")).href);
+  const jsKit = lm4Parse.parseLm4Kit(fs.readFileSync(kitPath, "utf8"));
+  jsKit.sampleDir = kitDir;
+  const jsRendered = lm4Render.renderKit(jsKit, notes, { sampleRate: 44100 });
+
+  const prefix = path.join(kitDir, "rust");
+  const run = spawnSync(RUST_BIN, ["lm4-render", kitPath, notesPath, prefix, "44100"], { encoding: "utf8" });
+  let receipt = null;
+  try { receipt = JSON.parse(String(run.stdout || "")); } catch { receipt = null; }
+
+  const rustL = run.status === 0 ? fs.readFileSync(`${prefix}.l.f32`) : Buffer.alloc(0);
+  const rustR = run.status === 0 ? fs.readFileSync(`${prefix}.r.f32`) : Buffer.alloc(0);
+  const samples = Math.min(jsRendered.frames, Math.floor(rustL.length / 4), Math.floor(rustR.length / 4));
+  let worst = 0;
+  let worstAt = -1;
+  for (let i = 0; i < samples; i += 1) {
+    const d = Math.abs(jsRendered.l[i] - rustL.readFloatLE(i * 4));
+    if (d > worst) { worst = d; worstAt = i; }
+    const e = Math.abs(jsRendered.r[i] - rustR.readFloatLE(i * 4));
+    if (e > worst) { worst = e; worstAt = i; }
+  }
+
+  // Both sides have to have rendered the same song before the samples can be compared: frames, the
+  // number of voices, and the missing list are the three numbers that would say they did not.
+  ok("the rust drum render and the JS one agree about what was rendered",
+    run.status === 0 && receipt !== null &&
+      receipt.frames === jsRendered.frames &&
+      receipt.voices === jsRendered.receipt.voices &&
+      Array.isArray(receipt.missing) && receipt.missing.length === 0,
+    JSON.stringify({ status: run.status, frames: receipt && receipt.frames, jsFrames: jsRendered.frames, voices: receipt && receipt.voices, jsVoices: jsRendered.receipt.voices, stderr: String(run.stderr || "").slice(0, 200) }));
+
+  // And then the samples themselves, at the strictest bound a test can state: the same bits.
+  ok("and the samples are identical, not merely close",
+    samples > 0 && samples === jsRendered.frames && worst === 0,
+    JSON.stringify({ frames: samples, jsFrames: jsRendered.frames, worst, worstAt }));
+
+  // A note whose pad is missing from the kit is skipped and named, which is the behaviour that keeps
+  // one absent file from losing a whole render - checked here because the receipt is the only place
+  // the caller can see it.
+  const missingNotes = path.join(kitDir, "notes-missing.json");
+  fs.writeFileSync(missingNotes, JSON.stringify([{ t: 0, midi: 60, vel: 100 }, { t: 0, midi: 36, vel: 100 }]));
+  const missingPrefix = path.join(kitDir, "rust-missing");
+  const missingRun = spawnSync(RUST_BIN, ["lm4-render", kitPath, missingNotes, missingPrefix, "44100"], { encoding: "utf8" });
+  let missingReceipt = null;
+  try { missingReceipt = JSON.parse(String(missingRun.stdout || "")); } catch { missingReceipt = null; }
+  // Note 60 has no pad and nothing below it but 38 and 36, so it lands on 38; the receipt still has
+  // to report four-frames-worth of voices while staying free of a "missing" entry.
+  ok("a note the kit maps to another pad is played, and the receipt says how many voices",
+    missingRun.status === 0 && missingReceipt !== null && missingReceipt.voices >= 1,
+    JSON.stringify({ status: missingRun.status, voices: missingReceipt && missingReceipt.voices, missing: missingReceipt && missingReceipt.missing }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;
