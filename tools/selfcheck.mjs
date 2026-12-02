@@ -2320,6 +2320,16 @@ section("the piece's containers");
     opnaStated !== null && Number(opnaStated[1]) === opOf(opDefaults.doc, "opnaSeconds").value,
     JSON.stringify({ description: opnaProse, table: opOf(opDefaults.doc, "opnaSeconds").value }));
 
+  // The second implementation of the .kbb conversion is what the cross-engine judges compare against,
+  // and it pins its rate inside deps/decoders/kbb.mjs while the Rust side reads the table. A pinned
+  // reference is fine; an unwatched one is not, so the number it pins is held against the table here.
+  // If the table moves, this goes red with a sentence that says which side is behind - the failure it
+  // replaces is the quiet one this repository keeps finding: two copies of a number, one of them asked.
+  const kbbRef = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kbb.mjs")).href);
+  ok("the conversion rate the JS reference pins is the rate the table holds",
+    kbbRef.DEFAULT_TARGET_RATE === opOf(opDefaults.doc, "kbbTargetRate").value,
+    JSON.stringify({ jsReference: kbbRef.DEFAULT_TARGET_RATE, table: opOf(opDefaults.doc, "kbbTargetRate").value }));
+
   // The sixth container has no JS copy on purpose, so with no binary the honest answer is the refusal
   // that names that reason; the failure it replaces is the one an unlisted op gets, which reports a
   // real op as a misspelled one and sends a reader hunting for a typo that is not there. This judge

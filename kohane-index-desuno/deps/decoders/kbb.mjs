@@ -13,6 +13,12 @@ import { readSf2 } from "./sf2.mjs";
 import { encodeKba, decodeKba, downsample2 } from "./kba.mjs";
 import { decodeSample } from "./sample.mjs";
 
+/** The rate a conversion resamples to when the caller names none. Exported so a judge can hold it
+ * against the render conditions in a .kbo: this module is the second implementation the cross-engine
+ * tests compare against, and a reference whose number nobody compares is a number that drifts. The
+ * Rust side reads the table; this side pins the number, and selfcheck checks that the two agree. */
+export const DEFAULT_TARGET_RATE = 22050;
+
 const GEN = { instrument: 41, keyRange: 43, velRange: 44, startLoopOffset: 45, endLoopOffset: 46, sampleID: 53, sampleModes: 54 };
 
 function rangeOf(amount) {
@@ -33,7 +39,7 @@ export function convertSf2ToKbb(file, options = {}) {
   const font = readSf2(file);
   if (!font.samples.length) throw new Error("the SoundFont declares no samples");
   if (font.smplAt === null) throw new Error("the SoundFont carries no sample data (no smpl chunk)");
-  const targetRate = Number(options.targetRate) || 22050;
+  const targetRate = Number(options.targetRate) || DEFAULT_TARGET_RATE;
   const tier = String(options.tier || "adpcm");
   const buf = fs.readFileSync(file);
 

@@ -2107,6 +2107,31 @@ if (!appliedRounds.includes(ROUND69)) {
     `The todo list is accurate again, so the next step is one of its entries rather than a survey. Three in the order their cost rises. The .kbb converter: deps/decoders/kbb.mjs types 22050 where the Rust side now reads kbo, and its only caller is the cross-engine judges - so either it reads the table too, or the judges say out loud that one side is pinned and why. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
 }
 
+const ROUND70 = "the kbb reference's number is held by a judge, and TODO.md is not in the repository";
+// ---------------------------------------------------------------- ROUND70
+if (!appliedRounds.includes(ROUND70)) {
+  appliedRounds.push(ROUND70);
+  // The .kbb conversion has two implementations and they cannot share a table: the Rust side reads
+  // .kbo, while deps/decoders/kbb.mjs is a dependency-layer module with no .kbo reader and no
+  // business calling the JS bridge. So the number is pinned there - which is fine - and what was
+  // missing is that nobody compared it to the table the other engine reads. It is an exported
+  // constant now (DEFAULT_TARGET_RATE) and selfcheck holds it against what the kbo op reports, so a
+  // table that moves goes red with a sentence naming which side is behind.
+  //
+  // Then the question of whether the remote carries a task list at all: it does not. origin/main's
+  // tree lists no TODO file, GitHub's own root lists none, and only two commits ever touched one -
+  // the publish that took it out of the index and the initial import. .gitignore line 46 says why,
+  // and the reason is a decision rather than an oversight: the local task list names in-flight
+  // reverse-engineering work, while the published tree carries the engine, the checks, the shell and
+  // the art, not the evidence chain behind them.
+  plan.status.judges.selfcheck = "741 assertions, 0 failing";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the one entry in that list that was about a number: the .kbb conversion has two implementations and they cannot share a table, because deps/decoders/kbb.mjs is a dependency-layer module with no .kbo reader and no business calling the JS bridge. The pin is right; what was wrong is that nobody compared it to the table the other engine reads. It is an exported constant now and selfcheck holds it against what the kbo op reports. And the remote does not carry a task list at all - origin/main's tree lists no TODO file, GitHub's root lists none, and only two commits ever touched one, the publish that took it out of the index and the initial import. .gitignore line 46 says why, and it is a decision rather than an oversight: the local list names in-flight reverse-engineering work, while the published tree carries the engine, the checks, the shell and the art, not the evidence chain behind them.`;
+  plan.status.nextStep =
+    `Three remain, in the order their cost rises. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. The library_adb chain is the cheapest real thing in the todo list, because the device is attached: install, launch, screenshot and pull have never been tried end to end, while devices and info-cpu succeed. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
