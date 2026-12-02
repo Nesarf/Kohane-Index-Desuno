@@ -1814,6 +1814,21 @@ if (!appliedRounds.includes(ROUND65)) {
   plan.status.judges.rustUnitTests = "130 in the decoder crate, and 5 in the FL host's wave library";
 }
 
+const ROUND65C = "the CI numbers this round produced are recorded, and the four new judges ran there";
+// ---------------------------------------------------------------- ROUND65C
+if (!appliedRounds.includes(ROUND65C)) {
+  appliedRounds.push(ROUND65C);
+  // The number that matters here is not that CI is green. It is that the four judges added this
+  // round ran there rather than skipping: they read RUST_BIN and design/tranche/tranche.kbo, and a
+  // checkout has both, so the .kbo section is exercised on the runner. CI went 651 to 655 while this
+  // machine went 722 to 726 - the same four, which is what a judge that needs no local corpus looks
+  // like.
+  plan.status.judges.ci =
+    `green as of 70879f9 (run 46806586106), 655 assertions on the runner. The four judges added this round all ran there rather than skipping, because what they need - the release binary and design/tranche/tranche.kbo - is in a checkout.`;
+  plan.status.judges.ciCoverage =
+    `655 assertions on CI against 726 locally, and the difference is the honest limit of a green run rather than a rounding: the 71 that do not run there need a corpus this repository does not carry - the real SoundFont, the preset libraries, the ztdw corpus, the LM4 content, and this machine's own project files. Those judges report skipped on CI where they are reached, and the corpus-dependent sections are not entered at all. So green means the portable surface holds, not that every claim in this plan was exercised.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
