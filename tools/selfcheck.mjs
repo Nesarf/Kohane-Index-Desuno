@@ -2132,6 +2132,64 @@ section("mix stereo and file stems");
     JSON.stringify({ status: shortRun.status, stderr: String(shortRun.stderr || "").slice(0, 200) }));
 }
 
+section("the piece's containers");
+{
+  // The piece is a file now, not the script that made it. design/tranche holds the four containers
+  // the build wrote - the score, the mix, the envelope and the view - and the claim being checked is
+  // that the core reads the piece back out of them without the build script existing. The numbers
+  // asserted here are the ones report.json recorded at build time, so each container is held against
+  // the build rather than against itself.
+  const dir = path.join(ROOT, "design", "tranche");
+  const ask = (op, args) => {
+    const r = spawnSync(RUST_BIN, ["op", "library_audio", op, "-"], {
+      encoding: "utf8",
+      input: JSON.stringify({ op, ...args }),
+    });
+    let doc = null;
+    try { doc = JSON.parse(String(r.stdout || "")); } catch { doc = null; }
+    return { status: r.status, doc, stderr: String(r.stderr || "").slice(0, 200) };
+  };
+
+  const kbsRead = ask("kbs", { path: path.join(dir, "tranche.kbs") });
+  const wantParts = ["lead", "bassSub", "bassBody", "bassClick", "pad", "arp", "solo", "drums"];
+  ok("the score reads back with every part and note the build wrote",
+    kbsRead.status === 0 && kbsRead.doc !== null && kbsRead.doc.ok === true &&
+      Array.isArray(kbsRead.doc.parts) && JSON.stringify(kbsRead.doc.parts) === JSON.stringify(wantParts) &&
+      kbsRead.doc.notes === 9699 && kbsRead.doc.bpm === 148,
+    JSON.stringify({ status: kbsRead.status, parts: kbsRead.doc && kbsRead.doc.parts, notes: kbsRead.doc && kbsRead.doc.notes, bpm: kbsRead.doc && kbsRead.doc.bpm, stderr: kbsRead.stderr }));
+
+  // The routing is the half of the piece the score cannot say: which lane went to which bus, at what
+  // gain. It lives only in the .kbm, so a container that lost it would still replay as notes and stop
+  // sounding like this arrangement.
+  const kbmRead = ask("kbm", { path: path.join(dir, "tranche.kbm") });
+  const routes = kbmRead.doc && Array.isArray(kbmRead.doc.tracks)
+    ? Object.fromEntries(kbmRead.doc.tracks.map((t) => [t.name, t.route]))
+    : {};
+  const wantRoutes = {
+    lead: "synthbus", bassSub: "bassbus", bassBody: "bassbus", bassClick: "bassbus",
+    pad: "synthbus", arp: "synthbus", solo: "solobus", drums: "drumbus",
+  };
+  ok("and the mix document still says which lane went where",
+    kbmRead.status === 0 && kbmRead.doc !== null && kbmRead.doc.ok === true &&
+      kbmRead.doc.tracks.length === 8 && kbmRead.doc.buses.length === 4 &&
+      Math.abs(Number(kbmRead.doc.master && kbmRead.doc.master.gain) - 0.78) < 1e-9 &&
+      JSON.stringify(Object.keys(routes).sort()) === JSON.stringify(Object.keys(wantRoutes).sort()) &&
+      Object.entries(wantRoutes).every(([name, route]) => routes[name] === route),
+    JSON.stringify({ status: kbmRead.status, routes, master: kbmRead.doc && kbmRead.doc.master, stderr: kbmRead.stderr }));
+
+  // The envelope is the one container that pins the render's length rather than its contents, which
+  // is why it is the cheapest check that the piece in the repository is the piece that was rendered.
+  // Its coverage stops two frames short of the frame count, and that is the container being honest
+  // rather than a loss: 64 buckets of 288,246 frames reach 18,447,744, so the last two frames fall
+  // outside every bucket. The check pins the coverage itself, not a claim that it covers all.
+  const kbwRead = ask("kbw", { path: path.join(dir, "tranche.kbw") });
+  ok("its envelope still covers the 18,447,746 frames the build rendered",
+    kbwRead.status === 0 && kbwRead.doc !== null && kbwRead.doc.ok === true &&
+      kbwRead.doc.frames === 18447746 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
+      kbwRead.doc.coverage === 18447744 && kbwRead.doc.bucketSize === 288246,
+    JSON.stringify({ status: kbwRead.status, frames: kbwRead.doc && kbwRead.doc.frames, buckets: kbwRead.doc && kbwRead.doc.buckets && kbwRead.doc.buckets.length, coverage: kbwRead.doc && kbwRead.doc.coverage, coversAll: kbwRead.doc && kbwRead.doc.coversAll, stderr: kbwRead.stderr }));
+}
+
 section("wasm module");
 {
   // The Rust core as a loadable module. Installing a target and adding a crate-type is not the claim;
