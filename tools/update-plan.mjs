@@ -1039,6 +1039,49 @@ if (!appliedRounds.includes(ROUND48)) {
     " The objective that has driven the last five rounds is met, and the evidence is the binary's own answer rather than a count written here. kohane-decoder registry reports library_audio with eleven absorbed ops and the same eleven dispatched, library_format with two and two, and the other fifteen tools with both lists empty - so the field that names 'ops the Rust core has absorbed' now means what its comment says for every tool it describes. What it took: kbm and kbw wired, kbv and the two encoder names removed because they were never ops of those tools, and kbs written in two parts - the renderer first because that was the one branch with nothing behind it, then the dispatch, the JS refusal and the judges. Three absences are held by a judge rather than by memory, so putting one back means deleting a judge and saying why; the positive side has its own judge, comparing the lists as sets because a count can be right while the lists disagree. The two-day shape of this was consistent enough to be worth naming: nearly every round found the implementation already present and the entry point missing - read_kbi, convert_sf2_to_kbb, encode_wav16, dispatch_kbb's convert branch, kbm, kbw - and the two rounds that did not find it were the ones where the registry was listing something that was not an operation at all. The one thing this objective could not settle is the difference between the two numbers and the rest of the map: rust_ops minus dispatched is now empty, but the 68 ops that exist only in JS were never absorbed in the first place, and moving one of those grows the crate rather than retiring a duplicate. That is a different objective and the plan should say so before the next round starts."
 }
 
+const ROUND49 = "the pipeline now runs the judges it was skipping, and one of them was wrong";
+// ---------------------------------------------------------------- ROUND49
+if (!appliedRounds.includes(ROUND49)) {
+  appliedRounds.push(ROUND49);
+  // The self-check reported two different numbers depending on where it ran: 546 on CI, 692 here.
+  // That difference was not a set of sections guarded by a missing file. It was one hardcoded path -
+  // every spawn-based judge ran D:/kohane-index-desuno/rust/decoders/target/release/kohane-decoder.exe,
+  // which is this machine's checkout, so on a runner the binary was simply absent and the
+  // fs.existsSync around the loudest block quietly gated them out. The pipeline stayed green while
+  // 146 judges had never executed there.
+  //
+  // RUST_BIN now comes from ROOT, which is how the rest of the file already located things, with
+  // KOHANE_RUST_BIN still able to override it. The number of judges the pipeline runs went from 546
+  // to 629, and the 63 that remain machine-only are the ones that genuinely need files a clean
+  // checkout cannot have - research/ holds 165 MB of third-party material and is gitignored - plus
+  // this machine's own real configuration. Those are skips a reader can name, which is what the other
+  // 146 were not.
+  //
+  // Turning them on immediately found one failure, and it is the interesting part of this round.
+  // "the rust synth renders the filtered and swept voices bit-identical with the JS side" compared an
+  // md5 of the sample buffers. On CI the frames matched (2401), both peaks matched to the last digit,
+  // and the digests differed - one-ulp drift at a few samples. The comment above that judge explained
+  // the claim: "the filter and the pitch ramp are four operations each on purpose: with no libm call
+  // in the path, the two sides must agree byte for byte". The premise is false. A biquad's alpha is
+  // sin(omega)/(2Q); the path calls libm, and libm is where the two implementations were always
+  // allowed to differ. This machine happens to have a Rust libm that agrees with V8 on these inputs,
+  // which is why the line had been green here for as long as it existed.
+  //
+  // So the judge now asserts what holds on any platform - frames, note count, and both peaks within
+  // 1e-12 - and keeps the digest as reported evidence rather than as contract: digestMatches says
+  // whether the bytes agreed, so a reader comparing two machines sees the answer instead of a red
+  // line that is not a defect. The comment says where the libm call is. Both changes are in one
+  // commit because the wrong sentence and the wrong assertion had the same cause.
+  //
+  // The general lesson is the one this project keeps re-learning: a judge that cannot run is not
+  // evidence of anything, and a skip that is invisible in the summary is worse than a failure,
+  // because the green build reads as coverage.
+  plan.status.asOf = "2026-12-02 (CI runs 629 of the 692 judges and passes all of them; the 63 left need files a clean checkout cannot have)";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    " Then the number the last round left as a debt: CI reported 546 judges and this machine 692, and the 146 between them were not sections guarded by a missing file - they were guards around a hardcoded binary path that only exists here. Once the path came from ROOT, the pipeline went to 629 judges with 0 failing, and the 63 still skipped are the ones that need gitignored research material or this machine's real configuration, which are skips a reader can name. The first failure the newly-running judges found is worth the whole round: a byte-identical claim about the filtered and swept synth that held here and not on the runner. Frames and peaks matched exactly; the digest did not; the comment above it argued that there was no libm call in the path, and a biquad's alpha is sin, so there always was. The judge asserts the shape it can hold and reports the digest as evidence, the comment says where the call is, and the commit carries both because the wrong sentence and the wrong assertion had one cause. A skipped judge is not neutral evidence - it reads as coverage in the summary - which is the sentence ROUND48 should have ended with and this one can."
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
