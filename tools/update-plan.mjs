@@ -1288,6 +1288,38 @@ if (!appliedRounds.includes(ROUND53)) {
   plan.status.judges.selfcheck = "700 assertions, 0 failing";
 }
 
+const ROUND54 = "the FLP control sample cannot be produced here, and the plan said it could";
+// ---------------------------------------------------------------- ROUND54
+if (!appliedRounds.includes(ROUND54)) {
+  appliedRounds.push(ROUND54);
+  // The last round's nextStep said the writer "can produce the control sample that would" settle
+  // event 233. That sentence is wrong, and the note saying so was written long before it: section
+  // 4.2 of research/fl-studio/notes/flp-event-map.md records that a guessed 233 cannot be validated
+  // by opening it in FL, that this machine does not start FL for a comparison, and that without an
+  // oracle, enumerating more field combinations widens the search space instead of finding an answer.
+  //
+  // The two statements are not the same claim held with different confidence. The note needs a
+  // sample whose contents are *known*; anything this machine writes is *guessed*, and opening it in
+  // FL is the only thing that would tell the two apart - which is the one thing the note rules out. A
+  // writer that emits a guessed playlist produces a file whose agreement with FL is unknown, and that
+  // is the search space the note refuses to widen.
+  //
+  // So 233 is not the next step and it is not blocked on work either. It waits on an external input
+  // - a project whose playlist contents someone can state - or it stays closed. Writing that down is
+  // the round, because a nextStep naming an impossible step is worse than one naming none: it is the
+  // line a later round reads to decide what to do.
+  //
+  // What does not change: writeFlpNotes still carries 233 through byte for byte, and that is still
+  // the property that matters - a project can be edited without decoding its arrangement. The four
+  // probe tools and the seven excluded hypotheses stay exactly as they are.
+  plan.status.asOf = `2026-12-03 (the wasm goal is done; three goals are open, and FLP event 233 is not one of them - it waits on an outside answer)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then a correction to this file rather than to the code. The previous round's nextStep said the FLP writer "can produce the control sample that would" settle event 233; section 4.2 of research/fl-studio/notes/flp-event-map.md says the opposite, and said it first: a guessed 233 cannot be validated by opening it in FL, this machine does not start FL for a comparison, and without an oracle more field combinations only widen the search space. The two are not the same claim with different confidence - the note needs a playlist whose contents are known, anything written here is guessed, and FL is the only thing that could tell them apart. So 233 leaves the queue. It is not blocked on work: it waits on someone who can state a project's playlist contents, or it stays closed, and writeFlpNotes going on carrying 233 verbatim is still the property worth having. That is what this round is for, and it is small on purpose: a nextStep naming an impossible step is worse than one naming none, because it is the line a later round reads to decide what to do next.`;
+  plan.status.nextStep =
+    `The shortest open goal is music-embed, and its gap is stated in its own note: the piece is written by a build script rather than through KID's own composer surface, so the bundle proves the container and not the tool. The step that would close it is a composition path that goes through KID and produces a bundle whose .kba, .kbs and .kbb agree the way the current one's do. The FL host's open item is breadth on axes the goal already has - more oscillators driven, effects read at a steady state rather than one block per setting - rather than a new structure. lm4-host has no judge a suite can run: its open item is a plugin window's texture, and its note already says verifiedBy stays empty because no suite can see a window, which makes it a decision and not a step. FLP event 233 is no longer listed as work at all; it waits on someone who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {
