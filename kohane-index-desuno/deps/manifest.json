@@ -245,8 +245,8 @@
         "lib/core.mjs (library_audio op=kbi)"
       ],
       "file": "deps/decoders/kbi.mjs",
-      "sha256": "fc03c00d2aae1e94fa5f1c7d4df651f8cc02dd69226f6fee046864286fbe76ca",
-      "bytes": 11047,
+      "sha256": "5f538bb734a42ca4cb1ef0c876ec98fba2cde7298316f11eeae0c18d52a8c28e",
+      "bytes": 15063,
       "note": "verified by the selfcheck kbi preset conversion section: FPCh and four-char-id conversions carry name, role and byte-faithful parameters, the document round-trips, foreign bytes are refused with the container's own name, batch mode walks a tree and reports the broken files, and the real Sylenth1 and FabFilter corpora convert where present"
     },
     {

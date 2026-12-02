@@ -23,6 +23,14 @@ export function writeKbi(instrument = {}) {
     kind: instrument.kind === "bank" ? "bank" : "preset",
     role,
     source: typeof instrument.source === "string" && instrument.source ? instrument.source : "preset",
+    // The four-character engine id and the 28-byte envelope header the preset arrived in. Both are
+    // format facts rather than product names - the id is four characters of an engine's own word for
+    // itself - and both are needed to write the preset back: the header carries bytes at 12..15 and
+    // 20..27 whose meaning is not decoded, and a writer that rebuilt them from the four known facts
+    // would be inventing the unknown ones.
+    plugin: typeof instrument.plugin === "string" && instrument.plugin ? instrument.plugin : undefined,
+    envelope: typeof instrument.envelope === "string" && instrument.envelope ? instrument.envelope : undefined,
+    fileBytes: Number.isFinite(instrument.fileBytes) && instrument.fileBytes > 0 ? Math.round(instrument.fileBytes) : undefined,
     params: typeof instrument.params === "string" ? instrument.params : "",
     paramBytes: Number.isFinite(instrument.paramBytes) && instrument.paramBytes > 0 ? Math.round(instrument.paramBytes) : 0,
     recipe: instrument.recipe && typeof instrument.recipe === "object" ? instrument.recipe : undefined,
@@ -44,10 +52,64 @@ export function readKbi(buf) {
     kind: doc.kind === "bank" ? "bank" : "preset",
     role: typeof doc.role === "string" && doc.role ? doc.role : "unknown",
     source: typeof doc.source === "string" && doc.source ? doc.source : "preset",
+    plugin: typeof doc.plugin === "string" && doc.plugin ? doc.plugin : "",
+    envelope: typeof doc.envelope === "string" && doc.envelope ? doc.envelope : "",
     params: doc.params,
     paramBytes: Number.isFinite(doc.paramBytes) ? doc.paramBytes : 0,
+    fileBytes: Number.isFinite(doc.fileBytes) && doc.fileBytes > 0 ? Math.round(doc.fileBytes) : 0,
     recipe: doc.recipe && typeof doc.recipe === "object" ? doc.recipe : undefined,
   };
+}
+
+/** Rebuild an FL preset from a .kbi: the envelope header it arrived with, its name, and its body.
+ *
+ *  This is the write-back half of the preset path, and it is deliberately narrow. Two things travel
+ *  as they were found rather than being recomputed:
+ *
+ *    - the header, because `parseFpch` decodes four facts and leaves the rest alone - the bytes at
+ *      12..15 and 20..27 are per-plugin bookkeeping - so a writer that reconstructed them would be
+ *      inventing the unknown ones;
+ *    - the size field at offset 4, because two real presets disagree about what it means. In a
+ *      Sylenth1 preset it is the file's length minus its 8-byte prefix; in a Serum preset it is the
+ *      file's own length. A rule that picked one of those would be right for one engine and wrong
+ *      for the other, which is the kind of quiet wrongness a preset loader reports as a corrupt
+ *      file much later.
+ *
+ *  So the writer serves the round trip exactly: same name, same body, same header, same length. A
+ *  caller that changes the name or the body changes the length, and this field would then have to
+ *  mean something this crate does not decode; that is refused rather than guessed, with the two
+ *  lengths named.
+ */
+export function writeFxp(instrument = {}) {
+  const source = instrument.source;
+  if (source !== "fxp" && source !== "fxb") {
+    throw new Error(`not an FL preset (this instrument came from ${source || "an unnamed shape"})`);
+  }
+  if (typeof instrument.envelope !== "string" || !instrument.envelope) {
+    throw new Error("not an FL preset (this .kbi carries no envelope header, so the preset cannot be rebuilt)");
+  }
+  const header = Buffer.from(instrument.envelope, "base64");
+  if (header.length !== 28) {
+    throw new Error(`not an FL preset (the envelope header is ${header.length} bytes, not 28)`);
+  }
+  if (header.toString("latin1", 0, 4) !== "CcnK") {
+    throw new Error("not an FL preset (the envelope header does not start with CcnK)");
+  }
+  const nameBytes = Buffer.from(typeof instrument.name === "string" ? instrument.name : "", "latin1");
+  const body = Buffer.from(typeof instrument.params === "string" ? instrument.params : "", "base64");
+  const total = header.length + nameBytes.length + 1 + body.length;
+  if (Number.isFinite(instrument.fileBytes) && instrument.fileBytes > 0 && instrument.fileBytes !== total) {
+    throw new Error(
+      `not an FL preset (this would be ${total} bytes, the preset it came from was ${instrument.fileBytes} - ` +
+        "the size field's meaning differs between engines, so a change in length cannot be written back here)",
+    );
+  }
+  const out = Buffer.alloc(total);
+  header.copy(out, 0);
+  nameBytes.copy(out, header.length);
+  out.writeUInt8(0, header.length + nameBytes.length);
+  body.copy(out, header.length + nameBytes.length + 1);
+  return out;
 }
 
 /** Read one Apple .aupreset: an XML property list whose <data> holds the effect's parameter body
@@ -136,6 +198,9 @@ export function convertPresetToKbi({ bytes, name, role = "unknown" }) {
       source: p.kind === "bank" ? "fxb" : "fxp",
       params: params.toString("base64"),
       paramBytes: p.bodyBytes,
+      plugin: p.plugin,
+      envelope: buf.subarray(0, 28).toString("base64"),
+      fileBytes: buf.length,
     };
   }
   // the plain four-char id + binary body shape: the id is the file's own word for itself, the

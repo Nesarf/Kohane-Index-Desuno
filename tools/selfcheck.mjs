@@ -4307,6 +4307,39 @@ section("kbi preset conversion");
     kbiBack.name === "Test Preset" && kbiBack.role === "generator.synth" && kbiBack.params === conv1.params && kbiBack.paramBytes === 64,
     JSON.stringify({ name: kbiBack.name, role: kbiBack.role }));
 
+  // The write-back half. A preset that survives .fxp -> .kbi -> .fxp byte for byte is the strongest
+  // statement this path can make without a host: the envelope, the name and the body all travelled,
+  // and the size field at offset 4 was honoured rather than recomputed. Two real engines disagree
+  // about what that field means - one writes the payload length, the other the file's own size -
+  // which is exactly why it travels as found instead of being derived.
+  const rebuiltPreset = kbiMod.writeFxp(conv1);
+  ok("a preset read into a .kbi writes back byte for byte",
+    rebuiltPreset.length === fxpFixture.length && rebuiltPreset.equals(fxpFixture),
+    JSON.stringify({ fixture: fxpFixture.length, rebuilt: rebuiltPreset.length }));
+  let grew = null;
+  try { kbiMod.writeFxp({ ...conv1, name: "A Longer Name Than Before" }); } catch (e) { grew = String(e.message); }
+  ok("and a change in length is refused rather than written with a size field that means nothing",
+    grew !== null && /size field/.test(grew), grew);
+
+  // The same claim against real presets, from two engines that fill that field differently. The
+  // corpus is this machine's own; a runner has neither folder and reports skipped.
+  const realPresets = [
+    { engine: "syl1", file: path.join("D:", "Sylenth1", "___ ARPEGGIOS.fxp") },
+    { engine: "XfsX", file: path.join("E:", "DaShaoHuo", "Moved", "Xfer", "Serum Presets", "Presets", "Aiyn Zahev Sounds - Halcyon", "BA - Acid BP AZ.fxp") },
+  ];
+  const realPresetResults = realPresets.filter((p) => fs.existsSync(p.file)).map((p) => {
+    const original = fs.readFileSync(p.file);
+    const doc = kbiMod.readKbi(kbiMod.writeKbi(kbiMod.convertPresetToKbi({ bytes: original, role: "unknown" })));
+    const back = kbiMod.writeFxp(doc);
+    return { engine: p.engine, bytes: original.length, identical: back.equals(original) };
+  });
+  if (realPresetResults.length) {
+    ok("two real presets, from two engines, write back byte for byte",
+      realPresetResults.every((r) => r.identical), JSON.stringify(realPresetResults));
+  } else {
+    ok("real presets write back (skipped: no preset corpus on this machine)", true, "skipped");
+  }
+
   let kbiJunk = null;
   try { kbiMod.readKbi(Buffer.from("hello, not an instrument")); } catch (e) { kbiJunk = String(e.message); }
   ok("a non-instrument is refused with the container's own name",

@@ -2219,6 +2219,35 @@ if (!appliedRounds.includes(ROUND73)) {
     `Two things block or bound what is left. The library_adb chain needs a small APK to finish (install then launch, on a device the owner is willing to touch); everything else in that chain has answered. COMPILE writes a table back in the shape Serum's own files have and proves it byte for byte against a real one, so what remains there is the part no file can answer - whether Serum loads it, which is a person at a window - and the other write-back target, a preset rather than a table. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
 }
 
+const ROUND74 = "a preset writes back now, and two engines disagree about one size field";
+// ---------------------------------------------------------------- ROUND74
+if (!appliedRounds.includes(ROUND74)) {
+  appliedRounds.push(ROUND74);
+  // The other write-back target: not a table but a preset. A .kbi has carried the parameter body
+  // byte-faithfully since it existed and could not be turned back into a .fxp, because it kept the
+  // name and the body and nothing else. It now also carries the four-character engine id, the
+  // 28-byte envelope header it arrived in, and the file's own length, and writeFxp rebuilds the file.
+  //
+  // One thing had to be learned rather than assumed: the size field at offset 4 means different
+  // things to different engines. A Sylenth1 preset writes the file's length minus its 8-byte prefix;
+  // a Serum preset writes the file's own length. A writer that picked one rule would be right for one
+  // engine and wrong for the other, and the wrongness surfaces as a corrupt preset much later - so
+  // the field travels exactly as it was found, and a write whose length would change is refused with
+  // both lengths named rather than given a number this crate cannot stand behind.
+  //
+  // The two cross-engine judges paid for themselves here: adding the fields on the JS side alone
+  // turned "the rust kbi reader agrees with the JS reader's own receipt" and "the rust CcnK
+  // conversion matches the JS document byte for byte" red immediately, which is exactly the failure
+  // a one-sided change is supposed to meet. kbi.rs grew the same three fields in the same order on
+  // both paths, and the documents agree again.
+  plan.status.judges.selfcheck = "751 assertions, 0 failing";
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the other write-back target, a preset rather than a table. A .kbi had carried the parameter body byte-faithfully since it existed and could not be turned back into a .fxp, because it kept the name and the body and nothing else. It now also carries the four-character engine id, the 28-byte envelope header it arrived in, and the file's own length, and writeFxp rebuilds the file - on a constructed fixture and on two real presets from two different engines, all three byte for byte. One thing had to be learned rather than assumed: the size field at offset 4 means different things to different engines, because a Sylenth1 preset writes the file's length minus its 8-byte prefix while a Serum preset writes the file's own length. A writer that picked one rule would be right for one engine and wrong for the other, and that wrongness surfaces as a corrupt preset much later, so the field travels exactly as found and a write whose length would change is refused with both lengths named. The two cross-engine judges paid for themselves in the same round: adding the fields on the JS side alone turned the Rust-vs-JS receipt comparison and the CcnK byte-for-byte comparison red immediately, kbi.rs grew the same three fields in the same order on both paths, and the documents agree again.`;
+  plan.status.nextStep =
+    `COMPILE now writes back in both directions it can check - a wavetable against a real Serum file, a preset against two real engines - so what remains there is the part no file can answer: whether the host loads them, which is a person at a window. Elsewhere: the library_adb chain needs a small APK to finish (install then launch on a device its owner is willing to touch), and the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+}
+
 const missingTouches = [];
 for (const g of plan.goals) {
   for (const t of g.touches || []) {

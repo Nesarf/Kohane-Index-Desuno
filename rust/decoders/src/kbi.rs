@@ -39,6 +39,15 @@ pub fn write_kbi(instrument: &Json) -> Vec<u8> {
         Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => js_round(*n),
         _ => 0,
     };
+    // These three appear only when the caller carries them, which is how the JS writer spreads a
+    // body whose keys are undefined: a .kbi that arrived from a shape with no FL envelope has no
+    // envelope to write down, and inventing an empty one would make it look rebuildable.
+    let plugin = str_field(instrument, "plugin");
+    let envelope = str_field(instrument, "envelope");
+    let file_bytes = match instrument.get("fileBytes") {
+        Some(Json::Num(n)) if n.is_finite() && *n > 0.0 => js_round(*n),
+        _ => 0,
+    };
     let mut fields: Vec<(&str, Json)> = vec![
         ("format", Json::str("kohane-instrument")),
         ("version", Json::int(1)),
@@ -46,9 +55,18 @@ pub fn write_kbi(instrument: &Json) -> Vec<u8> {
         ("kind", Json::str(kind)),
         ("role", Json::str(role)),
         ("source", Json::str(source)),
-        ("params", Json::str(&params)),
-        ("paramBytes", Json::int(param_bytes)),
     ];
+    if !plugin.is_empty() {
+        fields.push(("plugin", Json::str(&plugin)));
+    }
+    if !envelope.is_empty() {
+        fields.push(("envelope", Json::str(&envelope)));
+    }
+    if file_bytes > 0 {
+        fields.push(("fileBytes", Json::int(file_bytes)));
+    }
+    fields.push(("params", Json::str(&params)));
+    fields.push(("paramBytes", Json::int(param_bytes)));
     if matches!(instrument.get("recipe"), Some(Json::Obj(_))) {
         fields.push(("recipe", instrument.get("recipe").unwrap().clone()));
     }
@@ -90,6 +108,15 @@ pub fn read_kbi(buf: &[u8]) -> Result<Json, String> {
     let role = if role.is_empty() { "unknown" } else { &role };
     let source = str_field(&doc, "source");
     let source = if source.is_empty() { "preset" } else { &source };
+    // The reader always reports these three, empty and zero when the document has none, exactly as
+    // the JS side does: a shape that appears only sometimes is a shape the other engine has to guess
+    // at, and the selfcheck cross-engine judge compares the two documents string for string.
+    let plugin = str_field(&doc, "plugin");
+    let envelope = str_field(&doc, "envelope");
+    let file_bytes = match doc.get("fileBytes") {
+        Some(Json::Num(n)) if n.is_finite() => *n,
+        _ => 0.0,
+    };
     let param_bytes = match doc.get("paramBytes") {
         Some(Json::Num(n)) if n.is_finite() => *n,
         _ => 0.0,
@@ -101,8 +128,11 @@ pub fn read_kbi(buf: &[u8]) -> Result<Json, String> {
         ("kind", Json::str(kind)),
         ("role", Json::str(role)),
         ("source", Json::str(source)),
+        ("plugin", Json::str(&plugin)),
+        ("envelope", Json::str(&envelope)),
         ("params", Json::str(&params)),
         ("paramBytes", Json::num(param_bytes)),
+        ("fileBytes", Json::num(file_bytes)),
     ];
     if matches!(doc.get("recipe"), Some(Json::Obj(_))) {
         fields.push(("recipe", doc.get("recipe").unwrap().clone()));
@@ -135,6 +165,12 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
             ("source", Json::str(if p.kind == "bank" { "fxb" } else { "fxp" })),
             ("params", Json::str(&params)),
             ("paramBytes", Json::int(p.body_bytes as i64)),
+            // The engine id and the 28-byte header the preset arrived in. The header is carried
+            // rather than reconstructed because the bytes at 12..15 and 20..27 are per-plugin
+            // bookkeeping this crate does not decode, and a writer needs them to rebuild the file.
+            ("plugin", Json::str(&p.plugin)),
+            ("envelope", Json::str(&base64(&bytes[0..28]))),
+            ("fileBytes", Json::int(bytes.len() as i64)),
         ]));
     }
     if bytes.len() < 5 {
