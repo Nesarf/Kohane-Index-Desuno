@@ -1829,23 +1829,22 @@ if (!appliedRounds.includes(ROUND65C)) {
     `655 assertions on CI against 726 locally, and the difference is the honest limit of a green run rather than a rounding: the 71 that do not run there need a corpus this repository does not carry - the real SoundFont, the preset libraries, the ztdw corpus, the LM4 content, and this machine's own project files. Those judges report skipped on CI where they are reached, and the corpus-dependent sections are not entered at all. So green means the portable surface holds, not that every claim in this plan was exercised.`;
 }
 
+// A string replacement that matches nothing is worse than no replacement: it looks done. ROUND64
+// ended by editing the host note with notes.replace(old, new), and the sentence it looked for had
+// never been in that note - so the edit did nothing, every judge stayed green, and the plan went on
+// saying what it had said before. This helper is the answer, and it sits outside the round blocks so
+// that every later round can use it rather than each one growing its own.
+const replaceOnce = (text, from, to, label) => {
+  if (!text.includes(from)) throw new Error(label + ": the text to replace is not in the note");
+  const after = text.replace(from, to);
+  if (after === text) throw new Error(label + ": the replacement changed nothing");
+  return after;
+};
+
 const ROUND66 = "a real plugin's WAV goes through the compiler, and the plan stops editing itself silently";
 // ---------------------------------------------------------------- ROUND66
 if (!appliedRounds.includes(ROUND66)) {
   appliedRounds.push(ROUND66);
-
-  // A string replacement that matches nothing is worse than no replacement: it looks done. ROUND64
-  // ended by editing the host note with notes.replace(old, new), and the sentence it looked for had
-  // never been in that note - so the edit did nothing, every judge stayed green, and the plan went on
-  // saying what it had said before. The same shape of mistake is what this repository keeps finding
-  // in judges; here it was in the tool that writes the plan. replaceOnce is the answer, and it is
-  // used below on the sentence that actually went stale.
-  const replaceOnce = (text, from, to, label) => {
-    if (!text.includes(from)) throw new Error(label + ": the text to replace is not in the note");
-    const after = text.replace(from, to);
-    if (after === text) throw new Error(label + ": the replacement changed nothing");
-    return after;
-  };
 
   const hostGoal = plan.goals.find((g) => g.id === "host");
   if (hostGoal) {
@@ -1878,6 +1877,90 @@ if (!appliedRounds.includes(ROUND66)) {
   plan.status.nextStep =
     `Every goal in the plan is done, so the next round starts from a list rather than from an open goal, and the list is the user's own: an effect that is a named reusable node. Bus effects are still declared inline in a .kbm, so a chain cannot be described once and reused - and that is a container question before it is a DSP question, which is why it comes before the next COMPILE direction. Two facts to carry into it: the effect table is already data (defineEffect registers a kind, its parameters, its tail and its render loop), so what is missing is a document that names a chain and a place in .kbm for a bus to point at it. Behind that, the .kbo still has no consumer - nine render call sites reach for the literals the table now names - and COMPILE's second direction, KID writing an artefact back out to a plugin format, has no code and no judge.`;
   plan.status.judges.selfcheck = "729 assertions, 0 failing";
+}
+
+const ROUND67 = "an effect chain is a name a bus can point at, and the engine checks for itself";
+// ---------------------------------------------------------------- ROUND67
+if (!appliedRounds.includes(ROUND67)) {
+  appliedRounds.push(ROUND67);
+  // The user's list named five shapes, and the one about effects was the most literal of them: a
+  // chain that can be described once and reused. Bus effects were a list written in place, so three
+  // buses that wanted the same reverb-into-delay each carried their own copy and a change had to be
+  // made in three places that could disagree. A .kbm now carries a top-level table of named chains,
+  // and a track, bus or master points at one by name.
+  //
+  // Four decisions shaped it:
+  //   - the container does not expand. readKbm hands back the table and the reference; expansion
+  //     happens where a render happens, which is what keeps a .kbm a record of what was written
+  //     rather than a snapshot of what it meant;
+  //   - a reference has to resolve, and a chain may not point at another chain. Both are refused at
+  //     read time with the container's own name, because a document that names nothing is a document
+  //     that cannot say what it sounds like;
+  //   - the order is stated rather than implied: the chain runs, then whatever the holder adds of
+  //     its own. That is why a holder may carry both, and why no refusal was needed for "both";
+  //   - the writer carries a `chain` key on an effect entry rather than dropping it. Dropping it would
+  //     flatten a document that names a nested chain, and the reader would then accept what the
+  //     writer had silently rewritten.
+  //
+  // The judge that makes this worth having is the dull one: a bus pointed at a chain renders exactly
+  // what the same effects written inline render - worst sample difference zero over 162,415 frames,
+  // with the named document 38 bytes larger because the table costs more than the copy it replaces.
+  // The other judges ask about the parts a reader cannot see: the order, that an effect inside a
+  // chain is still checked before a sample is rendered, and that the two engines write the same bytes
+  // and use the same sentence for a reference that does not resolve.
+  //
+  // The same round fixed something the survey found and nobody had looked for: only the tool called
+  // assertRenderable, and mixStems/mix_stems did not - so a caller that came straight to the engine,
+  // like the build script, got a render that dropped an effect it could not run instead of a refusal.
+  // Every public entry point reaches one function, so the check lives there now, and a judge asks the
+  // engine directly with no tool in the way.
+  if (!plan.goals.some((g) => g.id === "chains")) {
+    plan.goals.push({
+      id: "chains",
+      title: "An effect chain can be named once and pointed at from several buses",
+      scope: "capability",
+      status: "done",
+      parent: "standalone",
+      after: [],
+      source: "kohane-index-desuno/deps/decoders/mix.mjs effectsFor",
+      notes: "Bus effects were a list written in place, so a description could not be reused and a change had to be made where the effects are not. A .kbm now carries a top-level chains map from a name to a list of the same effect objects an inline list holds, and a track, bus or master points at one with a chain field. The container records and does not expand: readKbm hands back the table and the reference, expands neither, refuses a reference the table does not define (not a kohane mix (bus 0 names unknown chain \"ghost\")), refuses a chain that points at another chain rather than resolving recursively, and carries a chain key on an effect entry instead of dropping it - dropping it would flatten a document the writer had rewritten, the same failure the effect table and the .kbo were built to end. The order is stated: the chain runs, then the holder's own inline list, which is why both may be present and why nothing has to refuse them. Expansion lives in effectsFor (JS) and effects_of (Rust), the one place each engine reads effects, so tail length, the pre-render check and the render loop all see the expanded chain without any of them learning about chains. The judge that matters is that a bus pointed at a chain renders exactly what the same effects inline render - worst sample difference zero over 162,415 frames - with the named document 38 bytes larger, because the table costs more than the single copy it replaces. The rest are the parts a reader cannot see: the order, that an effect inside a chain is refused before a sample is rendered, and that both engines write the same bytes and refuse an undeclared name word for word. The same round closed a gap the survey found: mixStems and mix_stems did not call assertRenderable, so a caller that came straight to the engine - daw.mjs was one - got a render that dropped an effect it could not run. Every public entry point reaches one function in each engine, and the check lives there now.",
+      touches: [
+        "kohane-index-desuno/deps/decoders/kb-media.mjs",
+        "kohane-index-desuno/deps/decoders/mix.mjs",
+        "rust/decoders/src/mix.rs",
+        "rust/decoders/src/parsers/kbmedia.rs",
+        "tools/selfcheck.mjs",
+        "tools/update-plan.mjs",
+      ],
+      verifiedBy: [
+        "rust/decoders/src/parsers/kbmedia.rs tests",
+        "rust/decoders/src/mix.rs tests",
+        "tools/selfcheck.mjs",
+      ],
+    });
+  }
+  // The options goal said nothing reads a .kbo. That stopped being true this round for three of its
+  // six fields, and saying so is the difference between a table that is a source and a table that is
+  // still a description of one.
+  const optionsGoal = plan.goals.find((g) => g.id === "options");
+  if (optionsGoal) {
+    optionsGoal.notes = replaceOnce(
+      optionsGoal.notes,
+      "Nothing reads a .kbo yet: the renderers still reach for inline literals, and making them read this table is the step that turns a description into a source.",
+      "Three of the six fields have a reader now: write_kbw falls back to the table for the sample rate, the frames one envelope bucket covers and the channel count, so those numbers exist in one place instead of two, and a judge reaches the same value through two different entry points - the default a .kbo reports and the value an empty .kbw is actually written with. The other three fields have no reader yet, and saying which is which is the difference between a table that is a source and a table that is still a description of one.",
+      "options note: the first reader",
+    );
+  }
+  plan.status.goals = { total: 15, done: 15, open: 0 };
+  plan.status.openIds = [];
+  plan.status.asOf = `2026-12-11 (an effect chain is a name a bus can point at, and the .kbo has its first reader)`;
+  plan.status.lastRound =
+    plan.status.lastRound +
+    ` Then the last shape on the user's list, and the most literal of them: a chain of effects that can be described once and reused. Bus effects were a list written in place, so three buses that wanted the same reverb-into-delay each carried a copy and a change had to be made where the effects are not. A .kbm now carries a top-level table of named chains, and a track, bus or master points at one by name. Four decisions shaped it. The container does not expand: readKbm hands back the table and the reference, and what a reference means is a render's business - a document that expanded would no longer be the document that was written. A reference has to resolve and a chain may not point at another chain, both refused at read time with the container's own name, because a document that names nothing cannot say what it sounds like. The order is stated rather than implied - the chain runs, then whatever the holder adds - which is why a holder may carry both and nothing has to refuse them. And the writer carries a chain key on an effect entry instead of dropping it, because dropping it would flatten a document that names a nested chain and the reader would then accept what the writer had silently rewritten. Expansion lives in effectsFor and effects_of, the one place each engine reads effects, so tail length, the pre-render check and the render loop all see the expanded chain without any of them learning about chains. The judge that makes it worth having is the dull one: a bus pointed at a chain renders exactly what the same effects inline render, worst sample difference zero over 162,415 frames, with the named document 38 bytes larger because the table costs more than the single copy it replaces. Then the gap the survey turned up. Only the tool called assertRenderable - mixStems and mix_stems did not - so a caller that came straight to the engine, daw.mjs among them, got a render that dropped an effect it could not run instead of a refusal. Every public entry point reaches one function in each engine and the check lives there now, judged by asking the engine directly with no tool in the way. And the .kbo got its first reader: write_kbw falls back to the table for the sample rate, the frames per envelope bucket and the channel count, so three of the six numbers now exist in one place instead of two. The judge reaches that value through two entry points - the default a .kbo reports and the value an empty .kbw is written with - because a table that a renderer ignores is a description, not a source.`;
+  plan.status.nextStep =
+    `The list is empty of half-built shapes, so the next round starts from what the code cannot yet do. Three things, in the order their cost rises. The .kbo still has three fields no renderer reads (the .kbb conversion rate, the PC-98 duration and the only bit depth the writers emit), and each is one call site away. COMPILE's second direction has no code and no judge: KID writing an artefact back out to a plugin format, which needs a format to write and a reader to check it with - the first is a choice, the second this machine already has in ten VST3 plugins. And the flp writer's event 233 still waits on an oracle, which is not a task but a person who can state a project's playlist contents.`;
+  plan.status.judges.selfcheck = "736 assertions, 0 failing";
+  plan.status.judges.rustUnitTests = "132 in the decoder crate, and 5 in the FL host's wave library";
 }
 
 const missingTouches = [];
