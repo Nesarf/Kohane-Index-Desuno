@@ -13,7 +13,9 @@
 /// One decoded stream. `frames` is f64 because an AIFF reports `bytes / channels` rather than the
 /// COMM chunk's declared count, so a truncated SSND gives a fractional answer - the same fraction
 /// the JS receipt prints.
-#[derive(Debug)]
+// Clone so a caller can hold a decoded sample without borrowing the cache it came from: the LM4 drum
+// sampler decodes each file once and every voice that hits it keeps its own handle.
+#[derive(Debug, Clone)]
 pub struct DecodedAudio {
     pub format: &'static str,
     pub sample_rate: u32,
