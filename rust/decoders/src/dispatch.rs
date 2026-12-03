@@ -598,7 +598,19 @@ fn dispatch_kbi(params: &Json) -> Json {
     } else {
         Some(basename_without_preset_ext(&source))
     };
-    let doc = match kbi::convert_preset_to_kbi(&bytes, name.as_deref(), &role) {
+    // A converted preset can carry a tone chosen from its name. It is opt-in and spelled out,
+    // because it is a guess: `recipe: "auto"` is how a caller says they want one, and the recipe
+    // the document receives names its own source (`approximate: "name"`) so a reader can disagree.
+    let recipe = if str_arg(params, "recipe") == "auto" {
+        let seed = match &name {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => parse_fpch(&bytes).map(|p| p.name).unwrap_or_default(),
+        };
+        kbi::auto_recipe(&seed)
+    } else {
+        None
+    };
+    let doc = match kbi::convert_preset_to_kbi_with_recipe(&bytes, name.as_deref(), &role, recipe.as_ref()) {
         Ok(d) => d,
         Err(e) => {
             return Json::obj(vec![

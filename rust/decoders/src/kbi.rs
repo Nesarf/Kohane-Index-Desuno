@@ -207,6 +207,19 @@ fn latin1(s: &str) -> Vec<u8> {
 
 /// Convert one preset file's bytes into a .kbi document. `name` overrides the file's own.
 pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Result<Json, String> {
+    convert_preset_to_kbi_with_recipe(bytes, name, role, None)
+}
+
+/// The same conversion with a tone attached. The recipe is whatever the caller decided - see
+/// `auto_recipe` for the name-based approximation - and it travels into the document unchanged,
+/// because a document carrying a guessed tone has to say so in its own fields. A caller's memory
+/// is not a place to keep that.
+pub fn convert_preset_to_kbi_with_recipe(
+    bytes: &[u8],
+    name: Option<&str>,
+    role: &str,
+    recipe: Option<&Json>,
+) -> Result<Json, String> {
     if bytes.len() >= 4 && &bytes[0..4] == b"CcnK" {
         let p = parse_fpch(bytes)?;
         let params = base64(&bytes[p.body_at..p.body_at + p.body_bytes]);
@@ -221,7 +234,7 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
                 }
             }
         };
-        return Ok(Json::obj(vec![
+        let mut fields = vec![
             ("format", Json::str("kohane-instrument")),
             ("version", Json::int(1)),
             ("name", Json::str(doc_name)),
@@ -236,7 +249,11 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
             ("plugin", Json::str(&p.plugin)),
             ("envelope", Json::str(&base64(&bytes[0..28]))),
             ("fileBytes", Json::int(bytes.len() as i64)),
-        ]));
+        ];
+        if let Some(r) = recipe {
+            fields.push(("recipe", r.clone()));
+        }
+        return Ok(Json::obj(fields));
     }
     if bytes.len() < 5 {
         return Err("not a preset file (too short)".into());
@@ -251,7 +268,7 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
         Some(n) if !n.is_empty() => n,
         _ => fallback,
     };
-    Ok(Json::obj(vec![
+    let mut fields = vec![
         ("format", Json::str("kohane-instrument")),
         ("version", Json::int(1)),
         ("name", Json::str(doc_name)),
@@ -260,7 +277,11 @@ pub fn convert_preset_to_kbi(bytes: &[u8], name: Option<&str>, role: &str) -> Re
         ("source", Json::str("ffp")),
         ("params", Json::str(&base64(&bytes[4..]))),
         ("paramBytes", Json::int((bytes.len() - 4) as i64)),
-    ]))
+    ];
+    if let Some(r) = recipe {
+        fields.push(("recipe", r.clone()));
+    }
+    Ok(Json::obj(fields))
 }
 
 /// The facts a directory batch reports. Files are read and counted; nothing is written, which is
@@ -306,6 +327,78 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     }
     Json::Obj(merged)
 }
+
+/// The tone a preset's name suggests, when the name suggests one at all.
+///
+/// A converted `.fxp` carries 252 unnamed floats - its own parameters cannot be played, because
+/// nobody knows which slot is the cutoff. This is the other honest answer: a documented
+/// approximation chosen from the only thing the file does say, its name.
+///
+/// The words are the corpus's own, counted over 56,194 filenames rather than guessed: `bass` 8,306,
+/// `lead` 7,985, `ld` 5,448, `pluck` 2,812, `pad` 2,787, `arp` 2,771, and the abbreviations this
+/// library leans on (`bs`, `pd`, `pl`, `ba`, `ky`). The order is specific before general, because
+/// "ARP Psycho Bass" is a bass played as an arpeggio and the bass is what decides the sound, while
+/// "ARP Flying Saucer" names nothing but the playing style and gets that.
+///
+/// `None` when nothing matches. A default invented for a name that says nothing would be a guess
+/// wearing a reading's clothes, and the `.kbi` it went into would look like it knew.
+pub fn auto_recipe(name: &str) -> Option<Json> {
+    let words: Vec<String> = name
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_string)
+        .collect();
+    for (word, wave, a, d, s, r) in RECIPE_HINTS {
+        if words.iter().any(|w| w == word) {
+            return Some(Json::obj(vec![
+                ("wave", Json::str(*wave)),
+                (
+                    "adsr",
+                    Json::obj(vec![
+                        ("a", Json::num(*a)),
+                        ("d", Json::num(*d)),
+                        ("s", Json::num(*s)),
+                        ("r", Json::num(*r)),
+                    ]),
+                ),
+                ("approximate", Json::str("name")),
+            ]));
+        }
+    }
+    None
+}
+
+/// One row per word: the word, the oscillator, and the envelope's four numbers. Specific first:
+/// a `stab` is not a `pad`, a `sub` is not a `bass`, and both of those are decided before the
+/// playing style (`arp`, `seq`) gets a say.
+const RECIPE_HINTS: &[(&str, &str, f64, f64, f64, f64)] = &[
+    ("sub", "sine", 0.004, 0.30, 0.85, 0.10),
+    ("kick", "sine", 0.001, 0.10, 0.00, 0.05),
+    ("drum", "sine", 0.001, 0.12, 0.00, 0.06),
+    ("perc", "sine", 0.001, 0.12, 0.00, 0.06),
+    ("stab", "saw", 0.001, 0.10, 0.00, 0.08),
+    ("pluck", "triangle", 0.001, 0.25, 0.00, 0.20),
+    ("plk", "triangle", 0.001, 0.25, 0.00, 0.20),
+    ("pl", "triangle", 0.001, 0.25, 0.00, 0.20),
+    ("bassline", "saw", 0.002, 0.15, 0.50, 0.08),
+    ("bass", "saw", 0.002, 0.15, 0.50, 0.08),
+    ("bs", "saw", 0.002, 0.15, 0.50, 0.08),
+    ("ba", "saw", 0.002, 0.15, 0.50, 0.08),
+    ("lead", "saw", 0.010, 0.20, 0.70, 0.15),
+    ("ld", "saw", 0.010, 0.20, 0.70, 0.15),
+    ("pad", "saw", 0.60, 0.80, 0.80, 0.90),
+    ("pd", "saw", 0.60, 0.80, 0.80, 0.90),
+    ("keys", "triangle", 0.005, 0.40, 0.30, 0.30),
+    ("key", "triangle", 0.005, 0.40, 0.30, 0.30),
+    ("ky", "triangle", 0.005, 0.40, 0.30, 0.30),
+    ("chord", "square", 0.05, 0.50, 0.60, 0.40),
+    ("chd", "square", 0.05, 0.50, 0.60, 0.40),
+    ("arp", "square", 0.001, 0.08, 0.20, 0.05),
+    ("seq", "square", 0.001, 0.08, 0.20, 0.05),
+    ("sfx", "noise", 0.001, 0.30, 0.00, 0.30),
+    ("fx", "noise", 0.001, 0.30, 0.00, 0.30),
+];
 
 impl BatchFacts {
     fn empty() -> Self {
@@ -570,6 +663,30 @@ mod tests {
             "the reference itself is not carried into the score it points at"
         );
         assert!(merged.get("notes").is_some(), "everything the score said stays");
+    }
+
+    #[test]
+    fn a_name_suggests_a_tone_and_only_when_it_does() {
+        let bass = auto_recipe("ARP Psycho Bass").expect("the bass word decides, not the playing style");
+        assert_eq!(bass.get("wave").unwrap().render(), "\"saw\"");
+        assert_eq!(
+            bass.get("approximate").unwrap().render(),
+            "\"name\"",
+            "the recipe says where it came from, so a reader can disagree with it"
+        );
+
+        let arp = auto_recipe("ARP Flying Saucer").expect("an arp with no other word is an arp");
+        assert_eq!(arp.get("wave").unwrap().render(), "\"square\"");
+
+        let sub = auto_recipe("Deep Sub").expect("sub is checked before the bass family");
+        assert_eq!(sub.get("wave").unwrap().render(), "\"sine\"");
+
+        assert!(
+            auto_recipe("=_ Endonyx Presets _=").is_none(),
+            "a name that says nothing gets no guess at all"
+        );
+        assert!(auto_recipe("LD 01").is_some(), "this library leans on abbreviations, and they count");
+        assert!(auto_recipe("").is_none());
     }
 
     #[test]

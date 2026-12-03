@@ -4412,6 +4412,41 @@ section("kbi preset conversion");
   ok("a .kbi with no recipe is refused with a sentence instead of rendered silent",
     toneMissing.status === 1 && /carries no recipe/.test(toneMissing.stderr || ""), (toneMissing.stderr || "").trim());
 
+  // A preset can be converted with a tone chosen from its own name. It is opt-in because it is a
+  // guess: the document it produces names its own source, so a reader can see what decided and
+  // disagree with it. The fixture is called "Pad 7", which is the word the table looks for.
+  const autoOut = path.join(TMP, "auto-recipe.kbi");
+  const autoArgsPath = path.join(TMP, "auto-args.json");
+  fs.writeFileSync(autoArgsPath, JSON.stringify({
+    source: path.join(batchDir, "pad0.fxp"), out: autoOut, recipe: "auto",
+  }));
+  const autoRun = spawnSync(RUST_BIN, ["op", "library_audio", "kbi", autoArgsPath], { encoding: "utf8", windowsHide: true });
+  let autoReceipt = null;
+  try { autoReceipt = JSON.parse(autoRun.stdout); } catch { autoReceipt = null; }
+  const autoDoc = (() => {
+    try { return kbiMod.readKbi(fs.readFileSync(autoOut)); } catch { return null; }
+  })();
+  ok("a preset converted with recipe:auto carries a tone chosen from its name",
+    !!autoReceipt && autoReceipt.ok === true && autoReceipt.written === true &&
+    !!autoDoc && !!autoDoc.recipe && autoDoc.recipe.wave === "saw" && autoDoc.recipe.approximate === "name",
+    JSON.stringify({ written: autoReceipt && autoReceipt.written, recipe: autoDoc && autoDoc.recipe }));
+
+  // And a name that says nothing leaves the document toneless, rather than inventing one.
+  const quietFile = path.join(TMP, "quiet.fxp");
+  fs.writeFileSync(quietFile, makeFxp("Zephyris", "syl1", 32));
+  const quietOut = path.join(TMP, "quiet.kbi");
+  const quietArgsPath = path.join(TMP, "quiet-args.json");
+  fs.writeFileSync(quietArgsPath, JSON.stringify({ source: quietFile, out: quietOut, recipe: "auto" }));
+  const quietRun = spawnSync(RUST_BIN, ["op", "library_audio", "kbi", quietArgsPath], { encoding: "utf8", windowsHide: true });
+  let quietReceipt = null;
+  try { quietReceipt = JSON.parse(quietRun.stdout); } catch { quietReceipt = null; }
+  const quietDoc = (() => {
+    try { return kbiMod.readKbi(fs.readFileSync(quietOut)); } catch { return null; }
+  })();
+  ok("a name that says nothing gets no tone at all",
+    !!quietReceipt && quietReceipt.ok === true && !!quietDoc && quietDoc.recipe === undefined,
+    JSON.stringify({ recipe: quietDoc && quietDoc.recipe }));
+
   // The real corpora, where present: the Sylenth1 preset library and the FabFilter presets.
   const sylDir = "D:/Sylenth1";
   if (fs.existsSync(sylDir)) {

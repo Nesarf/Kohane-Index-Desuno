@@ -91,6 +91,24 @@ GUI 绑定、`AudioProcessorValueTreeState` 的 XML 写出、以及 listener 那
 
 **这还不是「外部预置能出声」。**从 `.fxp` 转来的 `.kbi` 没有 recipe，而 56,186 个 Sylenth1 预置的参数是 252 个没有名字的 float。要让它们近似可演奏，得按预置的名字或角色配一个默认 recipe —— 那是下一步，前提是这里先通了。
 
+## 按名字给一个近似
+
+从 `.fxp` 转来的 `.kbi` 没有 recipe，而 56,186 个 Sylenth1 预置的参数是 252 个没有名字的 float —— 没人知道哪个槽是截止频率。要让它们至少能出声，只有一个诚实的来源：文件名。
+
+先把名字数清楚，再写规则。56,194 个文件名切开之后：`bass` 8,306、`lead` 7,985、`ld` 5,448、`pluck` 2,812、`pad` 2,787、`arp` 2,771、`fx` 3,053、`bs` 2,911、`pd` 1,480、`pl` 1,274。缩写不是噪声，是这个库的习惯，所以它们和全拼一样进表。
+
+`kbi::auto_recipe(name)` 用这张表给一个 `{wave, adsr}`。顺序具体优先于泛称：「ARP Psycho Bass」是一个用琶音弹的 bass，决定音色的是 bass；「ARP Flying Saucer」只有演奏法，那就用琶音的音色。`sub` 在 `bass` 之前，`stab` 在 `pad` 之前，`kick` 在最前。
+
+给出的 recipe 里带 `"approximate": "name"`。这不是装饰：文档在说自己是从哪来的，读的人可以不同意。
+
+名字里没有词就不给。`=_ Endonyx Presets _=` 这种名字拿不到任何猜测 —— 一个为「什么都没说」发明的默认值，是一个穿着读数外衣的猜想。
+
+入口是 `kbi convert` 的 `recipe: "auto"`，默认关闭。批量转换只报事实、不写文件，所以它用不上；这一条只对真正生成 `.kbi` 的那条路有效。
+
+实测（`tools/selfcheck.mjs` 与 Rust 单测）：`ARP Psycho Bass.fxp` 转换出来带 `{"wave":"saw","adsr":{"a":0.002,"d":0.15,"s":0.5,"r":0.08},"approximate":"name"}`；一个叫 `Zephyris` 的文件不带任何 recipe。
+
+**它仍然不是还原。**一个 bass 预置的真实音色有滤波器、失真、共振、LFO，而这里只有振荡器和包络。它让五万多个文件从「打不开」变成「能听出是一个 bass 而不是一个 pad」，代价是把 `approximate: name` 写进每一个这样的文件里。
+
 ## 下一步
 
 参数层现在能声明了，但还没有消费者：`mix.mjs` 的 `implementedEffectKinds` 仍是空的。顺序是先把 send bus 接上（一个 reverb、一个 delay 挂到总线上），参数用这里的声明，然后 `assertRenderable` 才放行。
