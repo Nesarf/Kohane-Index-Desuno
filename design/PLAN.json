@@ -1,9 +1,11 @@
 {
   "title": "kohane-index-desuno: an LLM/API-friendly standalone indexer with a Rust core",
   "sections": [
+    "structure",
     "units",
+    "status",
     "plan",
-    "status"
+    "environment"
   ],
   "provenance": {
     "rule": "A goal with no `origin` field is inferred: an earlier round of this work proposed it and sensei never asked for it. Only `origin: \"sensei\"` marks a goal that traces to a first-person statement, and each such entry quotes the statement it came from. The rule exists because two rounds in a row read a promise out of the engineering's own documents - an Android target from a tool description, a browser surface from a research note - and both were wrong.",
@@ -424,7 +426,7 @@
         "tools/update-plan.mjs"
       ],
       "verifiedBy": [
-        "rust/decoders/src/kbo.rs tests",
+        "rust/decoders/tests",
         "tools/selfcheck.mjs"
       ]
     },
@@ -446,18 +448,28 @@
         "tools/update-plan.mjs"
       ],
       "verifiedBy": [
-        "rust/decoders/src/parsers/kbmedia.rs tests",
-        "rust/decoders/src/mix.rs tests",
+        "rust/decoders/tests",
         "tools/selfcheck.mjs"
       ]
     }
   ],
+  "structure": {
+    "layout": "两条实现并列，而它们的分工写在这份计划的语言记录里：kohane-index-desuno/ 是 JS 那一侧（插件、工具面、解码器），rust/ 是 Rust 核心（解码器内核、工具面、FL 插件宿主、WASM 嵌入面）。tools/ 是判据与探针，design/ 是设计与这一份计划，assets/ 是随包资源。research/ 与 external/ 是第三方与外部素材（留着是为了读，不算这一本的账），.tmp/ 是这台机器的草稿区 —— 后两类加上构建树，都是 design/LANGS.txt 里写明要排除的东西。",
+    "entries": {
+      "kohane-index-desuno/": "JS 那一侧：lib/ 十七个工具与 core、deps/ 解码器族、cli/ 与 mcp/ 两个入口、lib/tools/ 每个工具一个模块",
+      "rust/": "Rust 核心：decoders 的解码器内核与工具面（registry 与 exec dispatch）、kohane-fl-host、host、embed 与 WASM 面",
+      "tools/": "判据与探针：selfcheck 一项七百余条、update-plan、五个 check-* 检查器，以及若干一次性普查脚本",
+      "workstation/": "WinUI 工作站：走 HTTP 桥与 Rust 核心说话，不共享内存、不共享 crate",
+      "design/": "设计记录与这一份计划，以及这一轮就地产出的那几份（LANGS.txt、aegirine、channel-plan）",
+      "assets/": "随包资源：图标、示例与测试用的素材"
+    }
+  },
   "status": {
     "asOf": "2026-12-03",
     "goals": {
-      "total": 15,
-      "done": 15,
-      "open": 0
+      "total": 17,
+      "done": 16,
+      "open": 1
     },
     "openIds": [
       "portable"
@@ -614,6 +626,20 @@
       "one vocabulary in both containers",
       "a Linux build, and a map that says who asked for what",
       "the tempo the piece was asked for"
+    ]
+  },
+  "environment": {
+    "tools": [
+      "node",
+      "cargo",
+      "rustc"
+    ],
+    "runtimes": [
+      "node >= 20",
+      "a Rust toolchain, with the musl cross target for the portable build"
+    ],
+    "borrowed": [
+      "ffmpeg and opna were borrowed once and are no longer: the direction flipped when the Rust binary became the thing other programs call"
     ]
   }
 }
