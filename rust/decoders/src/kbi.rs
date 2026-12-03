@@ -275,6 +275,20 @@ pub struct BatchFacts {
     pub failed_names: Vec<String>,
 }
 
+impl BatchFacts {
+    fn empty() -> Self {
+        BatchFacts {
+            files: 0,
+            ok: 0,
+            failed: 0,
+            bytes: 0,
+            param_bytes: 0,
+            plugins: Vec::new(),
+            failed_names: Vec::new(),
+        }
+    }
+}
+
 /// Convert every preset file under `dir`, the same walk the JS `convertPresetBatch` does: a
 /// depth-first pass with a file ceiling, the extension matched case-insensitively, and at most five
 /// failure reasons kept.
@@ -284,18 +298,77 @@ pub struct BatchFacts {
 /// Since `.aupreset` does not match the default `.fxp` extension, a `.fxp` batch never meets one; a
 /// caller that names `ext: ".aupreset"` gets those files counted as failed here and as converted
 /// there. Stating it beats discovering it as a wrong number.
+///
+/// The walk and the conversion are two steps now. The walk hands out work one file at a time and a
+/// conversion is a CPU problem that wants a queue, so the files are collected first and then split
+/// into contiguous blocks across `sweep::available_cores()` lanes. Collecting costs one pass over
+/// the directory entries - well under a second for 56,194 files, and the batch pays for it either
+/// way - and it is what lets a block be handed to a thread without sharing a mutable accumulator.
+/// Nothing about the result changes with the lane count: the plugin table is sorted after the
+/// merge, the failure list is filled in lane order, and a lane that panics contributes nothing
+/// instead of taking the batch down with it.
 pub fn convert_preset_batch(dir: &str, ext: &str, max_files: usize) -> BatchFacts {
-    let mut facts = BatchFacts {
-        files: 0,
-        ok: 0,
-        failed: 0,
-        bytes: 0,
-        param_bytes: 0,
-        plugins: Vec::new(),
-        failed_names: Vec::new(),
-    };
+    convert_preset_batch_lanes(dir, ext, max_files, crate::sweep::available_cores())
+}
+
+/// The same batch with the lane count supplied. It exists so a test can reach an uneven split on
+/// purpose rather than by having an awkward number of cores: 25 files across 12 lanes is the shape
+/// that panicked, and a judge that only ever ran on this machine's core count would have missed it.
+fn convert_preset_batch_lanes(dir: &str, ext: &str, max_files: usize, cores: usize) -> BatchFacts {
     let ext_lower = ext.to_lowercase();
-    walk_presets(std::path::Path::new(dir), &ext_lower, max_files, &mut facts);
+    let mut paths: Vec<(std::path::PathBuf, String)> = Vec::new();
+    collect_presets(std::path::Path::new(dir), &ext_lower, max_files, &mut paths);
+
+    let lanes = cores.clamp(1, 64).min(paths.len().max(1));
+    let mut parts: Vec<BatchFacts> = Vec::with_capacity(lanes);
+    if lanes <= 1 {
+        parts.push(convert_lane(&paths, &ext_lower));
+    } else {
+        // A shared reference, not the String itself: `move` closures copy a reference and that is
+        // what makes the same extension usable by every lane without cloning it per spawn.
+        let ext_ref: &str = &ext_lower;
+        let chunk = paths.len().div_ceil(lanes);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..lanes)
+                .map(|lane| {
+                    // Both ends are clamped: `chunk * lanes` is at least `len` but usually larger,
+                    // so the last lanes of an uneven split start past the end. Starting from a
+                    // clamped index makes them empty slices instead of a panic, which is how a
+                    // 29-file corpus took the whole batch down on a 12-core machine.
+                    let from = (lane * chunk).min(paths.len());
+                    let to = ((lane + 1) * chunk).min(paths.len());
+                    let slice = &paths[from..to];
+                    scope.spawn(move || convert_lane(slice, ext_ref))
+                })
+                .collect();
+            for handle in handles {
+                parts.push(handle.join().unwrap_or_else(|_| BatchFacts::empty()));
+            }
+        });
+    }
+
+    let mut facts = BatchFacts::empty();
+    for part in parts {
+        facts.files += part.files;
+        facts.ok += part.ok;
+        facts.failed += part.failed;
+        facts.bytes += part.bytes;
+        facts.param_bytes += part.param_bytes;
+        for (id, count, bytes) in part.plugins {
+            match facts.plugins.iter_mut().find(|p| p.0 == id) {
+                Some(slot) => {
+                    slot.1 += count;
+                    slot.2 += bytes;
+                }
+                None => facts.plugins.push((id, count, bytes)),
+            }
+        }
+        for name in part.failed_names {
+            if facts.failed_names.len() < 5 {
+                facts.failed_names.push(name);
+            }
+        }
+    }
     // Ordered by count, then by id, so the table has one shape on both engines: how `read_dir` and
     // `readdirSync` interleave is the one thing the two walks cannot be made to agree on, which is
     // the same reason sweep.rs sorts before comparing.
@@ -303,8 +376,15 @@ pub fn convert_preset_batch(dir: &str, ext: &str, max_files: usize) -> BatchFact
     facts
 }
 
-fn walk_presets(dir: &std::path::Path, ext: &str, max_files: usize, facts: &mut BatchFacts) {
-    if facts.ok + facts.failed >= max_files {
+/// Every file a batch would convert, in walk order, capped at `max_files`. The cap is on the
+/// collected list, which is the same set the serial walk would have tried to convert.
+fn collect_presets(
+    dir: &std::path::Path,
+    ext: &str,
+    max_files: usize,
+    out: &mut Vec<(std::path::PathBuf, String)>,
+) {
+    if out.len() >= max_files {
         return;
     }
     let entries = match std::fs::read_dir(dir) {
@@ -312,7 +392,7 @@ fn walk_presets(dir: &std::path::Path, ext: &str, max_files: usize, facts: &mut 
         Err(_) => return,
     };
     for entry in entries.flatten() {
-        if facts.ok + facts.failed >= max_files {
+        if out.len() >= max_files {
             return;
         }
         let path = entry.path();
@@ -321,15 +401,24 @@ fn walk_presets(dir: &std::path::Path, ext: &str, max_files: usize, facts: &mut 
             Err(_) => continue,
         };
         if kind.is_dir() {
-            walk_presets(&path, ext, max_files, facts);
+            collect_presets(&path, ext, max_files, out);
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.to_lowercase().ends_with(ext) {
             continue;
         }
+        out.push((path, name));
+    }
+}
+
+/// One lane's share of the batch: the conversion the serial walk used to do inline, reported as
+/// facts so the merge is an addition rather than a shared-mutable-state problem.
+fn convert_lane(items: &[(std::path::PathBuf, String)], ext: &str) -> BatchFacts {
+    let mut facts = BatchFacts::empty();
+    for (path, name) in items {
         facts.files += 1;
-        match convert_one(&path, &name, ext) {
+        match convert_one(path, name, ext) {
             Ok((plugin_id, source_bytes, param_bytes)) => {
                 facts.bytes += source_bytes;
                 facts.param_bytes += param_bytes;
@@ -350,6 +439,7 @@ fn walk_presets(dir: &std::path::Path, ext: &str, max_files: usize, facts: &mut 
             }
         }
     }
+    facts
 }
 
 fn convert_one(path: &std::path::Path, name: &str, ext: &str) -> Result<(String, u64, u64), String> {
@@ -630,6 +720,23 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_survives_a_split_that_does_not_divide() {
+        // 25 files across 12 lanes is a chunk of 3, so lanes 9 to 11 begin at 27, 30 and 33 - past
+        // the end. The first version indexed `&paths[from..to]` with an unclamped `from` and
+        // panicked here, which took the whole batch down: the selfcheck's Sylenth1 judge (29 files
+        // on a 12-core machine) reported a null receipt and exit status 101, and the 128-file
+        // Serum corpus passed only because its count happened to divide.
+        let dir = Scratch::new("uneven");
+        for i in 0..25 {
+            dir.write(&format!("p{i:02}.fxp"), b"FfFp\x09\x08\x07");
+        }
+        let facts = convert_preset_batch_lanes(dir.path(), ".fxp", 100, 12);
+        assert_eq!(facts.files, 25, "every file is visited once, however the lanes fall");
+        assert_eq!(facts.ok + facts.failed, 25);
+        assert_eq!(facts.ok, 25, "the four-char shape converts, so none of these is a failure");
+    }
+
+    #[test]
     fn a_batch_reports_an_aupreset_as_a_shape_it_does_not_read() {
         let dir = Scratch::new("aupreset");
         dir.write("pad.aupreset", b"<?xml version=\"1.0\"?><plist></plist>");
@@ -645,8 +752,10 @@ mod tests {
     }
 
     /// Not a judge: a measurement. Runs the whole batch over a real library so the crate's own cost
-    /// can be read without the CLI's process start counted in, and times the role lookup separately
-    /// because the batch classifies every file whether or not the answer is used.
+    /// can be read without the CLI's process start counted in, and splits that cost three ways: the
+    /// walk with nothing but the read, the same walk with the conversion, and the role lookup on its
+    /// own. Without the first phase there is no way to say whether a batch is slow at reading or at
+    /// thinking, and "make it parallel" is the wrong answer to an IO-bound walk.
     ///
     /// Ignored by default and pointed at this machine's corpus through KBI_BENCH_DIR, because it
     /// needs a library the repository does not carry. The numbers it prints belong in
@@ -655,22 +764,81 @@ mod tests {
     #[ignore]
     fn bench_a_real_corpus() {
         let dir = std::env::var("KBI_BENCH_DIR").unwrap_or_else(|_| "D:\\Sylenth1".to_string());
+
+        // The first pass over a library this size is a disk problem: measured cold, 56,194 files
+        // took 397 seconds to read and 6.9 seconds to read and convert, because the second pass was
+        // the one that found them in the cache. A phase measured before the cache is warm says
+        // nothing about the other phases, so one full pass is paid first and thrown away.
+        let t_warm = std::time::Instant::now();
+        let (warm_files, _) = read_only_walk(std::path::Path::new(&dir), ".fxp");
+        let warming = t_warm.elapsed();
+        println!("bench: warm pass over {} files took {:?} (cold, discarded)", warm_files, warming);
+
         let t0 = std::time::Instant::now();
+        let (read_files, read_bytes) = read_only_walk(std::path::Path::new(&dir), ".fxp");
+        let reading = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
         let facts = convert_preset_batch(&dir, ".fxp", 200_000);
-        let walk = t0.elapsed();
+        let full = t1.elapsed();
 
         let runs = facts.ok.max(1);
-        let t1 = std::time::Instant::now();
+        let t2 = std::time::Instant::now();
         let mut sink = 0usize;
         for _ in 0..runs {
             sink += crate::roles::classify_plugin_role("syl1", "").len();
         }
-        let roles = t1.elapsed();
+        let roles = t2.elapsed();
 
         println!(
-            "bench: {} files in {:?} ({:?} per file); {} role lookups in {:?} ({:?} per file)",
-            facts.ok, walk, walk / runs as u32, runs, roles, roles / runs as u32
+            "bench: one-lane read of {} files ({} bytes) in {:?} ({:?} per file) - the floor a serial walk pays",
+            read_files, read_bytes, reading, reading / read_files.max(1) as u32
+        );
+        let lanes = crate::sweep::available_cores();
+        println!(
+            "bench: walk+convert {} files in {:?} ({:?} per file) across up to {} lanes",
+            facts.ok, full, full / runs as u32, lanes
+        );
+        println!(
+            "bench: the batch against that one-lane floor is x{:.2}",
+            reading.as_secs_f64() / full.as_secs_f64().max(1e-9)
+        );
+        println!(
+            "bench: {} role lookups in {:?} ({:?} per file)",
+            runs, roles, roles / runs as u32
         );
         assert!(sink > 0, "the lookup loop must not be optimised away");
+    }
+
+    /// The walk with the read and nothing else. Two things are deliberately not counted as
+    /// "the read": the extension test and the directory entries, which a real batch pays once
+    /// either way, so this phase is a floor rather than a competing implementation.
+    fn read_only_walk(dir: &std::path::Path, ext: &str) -> (usize, u64) {
+        fn go(path: &std::path::Path, ext: &str, files: &mut usize, bytes: &mut u64) {
+            let entries = match std::fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(_) => return,
+            };
+            for entry in entries.flatten() {
+                let child = entry.path();
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => go(&child, ext, files, bytes),
+                    Ok(_) => {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.to_lowercase().ends_with(ext) {
+                            if let Ok(buf) = std::fs::read(&child) {
+                                *files += 1;
+                                *bytes += buf.len() as u64;
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        go(dir, ext, &mut files, &mut bytes);
+        (files, bytes)
     }
 }

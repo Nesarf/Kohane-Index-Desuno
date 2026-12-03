@@ -142,7 +142,11 @@ pub fn sweep(files: &[String], buckets: usize, threads: usize) -> SweepReport {
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..lanes)
             .map(|lane| {
-                let from = lane * chunk;
+                // Both ends clamped: `chunk * lanes` is at least `len` and usually larger, so an
+                // uneven split makes the last lanes start past the end. This was a live panic
+                // waiting for a file count that did not divide evenly - the kbi batch copied the
+                // same shape and found it first, on 29 files across 12 lanes.
+                let from = (lane * chunk).min(files.len());
                 let to = ((lane + 1) * chunk).min(files.len());
                 let slice = &files[from..to];
                 scope.spawn(move || slice.iter().map(|f| measure(f, buckets)).collect::<Vec<_>>())
@@ -215,5 +219,18 @@ mod tests {
         assert_eq!(report.rows.len(), 1);
         assert!(!report.rows[0].ok);
         assert!(report.rows[0].note.is_some());
+    }
+
+    #[test]
+    fn an_uneven_split_still_measures_every_file() {
+        // 25 files across 12 lanes is a chunk of 3, so the last lanes begin past the end. The
+        // block index used to be unclamped here; the kbi batch copied the same shape and found it
+        // first, on a 29-file corpus across this machine's 12 lanes, as a panic that took the
+        // whole batch down. Both ends are clamped now.
+        let files: Vec<String> = (0..25).map(|i| format!("D:\\no\\such\\f{i:02}.wav")).collect();
+        let report = sweep(&files, 512, 12);
+        assert_eq!(report.rows.len(), 25, "every file is measured once, however the lanes fall");
+        assert_eq!(report.threads, 12);
+        assert!(report.rows.iter().all(|r| !r.ok), "none of those paths exist");
     }
 }
