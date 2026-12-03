@@ -1196,7 +1196,11 @@ function registerDefaultAnalyzer() {
       } catch { return false; }
     },
     async analyze(target) {
-      const r = readUnityAsset(target);
+      // The reader went to Rust first, and the JS one is the fallback for a machine without the
+      // binary as well as the other side of the cross-engine judge. Both answer the same shape -
+      // that is what the judge has been holding them to since the port - so this is a fallback
+      // rather than a second behaviour.
+      const r = rustBridgeOp("library_audio", "unity-asset", { path: target }) || readUnityAsset(target);
       const bits = [`${r.documents} document(s)`];
       const top = Object.entries(r.classes).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => `${r.classNames[id]} ${n}`);
       if (top.length) bits.push(top.join(", "));
