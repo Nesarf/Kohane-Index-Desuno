@@ -1,5 +1,5 @@
 // Count source lines by language, with one stated rule so the number means the same thing
-// every round.
+// every round — and four claims that are checked rather than only printed.
 //
 // The rule: count every source file this repository WRITES, and none that it only reads.
 //   - build trees are out (target/, bin/, obj/, dist/, .vs/) because their contents are
@@ -16,10 +16,23 @@
 // and it is the only count that cannot be argued with. The previous round's numbers were
 // taken before this rule was written down, and had the Library cache and MSBuild output folded
 // in, which is why they were higher.
+//
+// Why claims and not only a table: a number that is printed drifts without anyone noticing.
+// The four below say when the SHAPE changed — C# spreading out of the workstation, Rust
+// appearing outside its crate, the excluded trees disappearing (which would mean the rule is
+// describing a repository that no longer has anything to exclude) — and design/LANGS.txt is
+// where they are written down. The line counts themselves are recorded, not asserted: they
+// move every round, and a claim that says "JS is under 60%" would be got past by writing a
+// comment, which is the definition of a claim not worth having.
+//
+// The path the numbers used to be stashed at was this machine's own %TEMP% with the user name
+// written out, so the judge could run here and nowhere else. It takes --json or --out now.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = "D:\\kohane-index-desuno";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
 const SKIP_DIRS = new Set([
   "node_modules", "target", "bin", "obj", "dist", ".vs", ".git", "research", ".tmp",
   "Library", // Unity's package cache: read, not written
@@ -28,12 +41,17 @@ const LANG_OF = new Map([[".mjs", "js"], [".js", "js"], [".rs", "rust"], [".cs",
 
 const totals = { js: { lines: 0, bytes: 0, files: 0 }, rust: { lines: 0, bytes: 0, files: 0 }, csharp: { lines: 0, bytes: 0, files: 0 } };
 const perFile = [];
+const skipped = new Map();
 
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(full);
+      if (SKIP_DIRS.has(entry.name)) {
+        skipped.set(path.relative(ROOT, full), entry.name);
+        continue;
+      }
+      walk(full);
       continue;
     }
     const lang = LANG_OF.get(path.extname(entry.name).toLowerCase());
@@ -82,5 +100,73 @@ if (toolFiles.length) {
   console.log(`lib/tools/: ${toolFiles.length} files, ${toolFiles.reduce((s, f) => s + f.lines, 0)} lines`);
 }
 
-fs.writeFileSync(path.join("C:", "Users", "Administrator", "AppData", "Local", "Temp", "kid-langcount.json"),
-  JSON.stringify({ rule: "writes-only; excludes build trees, node_modules, research/, .tmp/, Library/", total, totals, perFile }, null, 2), "utf8");
+// The four claims. Each one is a statement about the SHAPE of the repository, which is the
+// only kind of statement here that stays true long enough to be worth checking.
+const topOf = (rel) => rel.split(path.sep)[0];
+const rels = (lang) => perFile.filter((f) => f.lang === lang).map((f) => f.rel);
+const claimRows = [];
+const failures = [];
+function claim(name, ok, detail) {
+  claimRows.push({ claim: name, passed: ok, detail: detail ?? null });
+  if (!ok) failures.push(name);
+  console.log(`  ${name.padEnd(54)} ${ok ? "passed" : "FAILED"}`);
+  if (!ok && detail) console.log(`      ${detail}`);
+}
+
+const csStray = rels("csharp").filter((rel) => !["workstation", "workstation-unity"].includes(topOf(rel)));
+const rsStray = rels("rust").filter((rel) => topOf(rel) !== "rust");
+const skippedNames = new Set([...skipped.values()]);
+const jsTop = new Set(rels("js").map(topOf));
+
+console.log("");
+console.log("=== claims (design/LANGS.txt records what these mean) ===");
+claim(
+  "C# lives only in the two workstation trees",
+  csStray.length === 0,
+  csStray.length ? `outside: ${csStray.slice(0, 5).join(", ")}` : null,
+);
+claim(
+  "Rust lives only under rust/",
+  rsStray.length === 0,
+  rsStray.length ? `outside: ${rsStray.slice(0, 5).join(", ")}` : null,
+);
+claim(
+  "research/ and .tmp/ are present and excluded",
+  skippedNames.has("research") && skippedNames.has(".tmp"),
+  `excluded third-party/scratch trees seen: ${["research", ".tmp"].filter((n) => skippedNames.has(n)).join(", ") || "none"}`,
+);
+claim(
+  "JS is not a single tree: the judge and the implementation are apart",
+  jsTop.has("tools") && jsTop.has("kohane-index-desuno"),
+  `JS lives under: ${[...jsTop].sort().join(", ")}`,
+);
+
+const payload = {
+  rule: "writes-only; excludes build trees, node_modules, research/, .tmp/, Library/",
+  root: ROOT,
+  total,
+  totals,
+  perFile,
+  claims: claimRows,
+};
+
+const argv = process.argv.slice(2);
+const outIdx = argv.indexOf("--out");
+const outPath = outIdx >= 0 ? argv[outIdx + 1] : null;
+if (argv.includes("--json")) {
+  console.log("");
+  console.log(JSON.stringify(payload, null, 2));
+}
+if (outPath) {
+  const target = path.isAbsolute(outPath) ? outPath : path.resolve(ROOT, outPath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  console.log("");
+  console.log(`wrote ${target}`);
+}
+
+if (failures.length) {
+  console.log("");
+  console.log(`${failures.length} claim(s) failed`);
+  process.exitCode = 1;
+}
