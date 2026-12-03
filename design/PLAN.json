@@ -60,6 +60,16 @@
           "Every JS file here has to be one of three things: a judge, which lang-plan keeps in JS by design (tools/selfcheck.mjs, 8,328 lines, plus the check-* scripts); the thin shell (cli, 102 lines); or debt. The debt is measurable - kohane-index-desuno/lib at 9,680 lines is the 17 tools not yet moved, deps at 7,418 lines is the decoder family implemented twice, and tools/update-plan.mjs at 2,280 lines rewrites a JSON document by hand in a language nobody chose for that job.",
           "A new file starts by asking what it is for, not by defaulting to the language already open."
         ]
+      },
+      {
+        "kind": "sensei",
+        "quote": "通常来说js在代码超过10万行后就会在各方面都很吃力，因此大部分DAW都是用C++/Java等级的中重型语言进行开发，为的就是能够长时间运行以及长线维护，甚至使用落地组装式的Assembly来针对重型环境进行特异性优化，从而降低虚拟机对内存和性能的活动性消耗",
+        "implies": [
+          "The threshold is a size rather than a taste: past roughly 100,000 lines JS becomes expensive in every dimension at once.",
+          "The reasons named are what a DAW has by construction - it runs for hours at a time and it is maintained for years. KID carries a DAW among its functions, so it inherits both whether or not that part is the loudest one.",
+          "The reference class is C++ and Java rather than a light language, and below those, hand-placed Assembly against a heavy environment, for one specific purpose: keeping the runtime's memory and performance activity down.",
+          "Held against this tree: 52,478 lines with 32,576 of them JS. Keep that ratio and a 100,000-line KID would carry 62,000 lines of JS, already past the line. The migration is arithmetic that has not been done, not a preference someone has to defend."
+        ]
       }
     ],
     "notRequested": [
