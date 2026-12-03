@@ -6211,6 +6211,41 @@ section("rust cross-check");
       ok("the two matroska readers say the same thing about one document (field by field)",
         mtOut !== null && mtDiffs.length === 0,
         mtOut === null ? "the rust reader gave no answer to compare" : (mtDiffs.join("; ") || "every field agrees"));
+
+      // The values below are the ones this judge chose when it built the document, not the values the
+      // other reader happened to produce. That distinction is the whole point: an assertion against an
+      // intent keeps its meaning when the other implementation is deleted, while an assertion against
+      // another implementation stops meaning anything the moment there is only one.
+      const mtExpected = {
+        docType: "webm",
+        docTypeVersion: 4,
+        durationSec: 2.5,
+        timecodeScaleNs: 1000000,
+        trackCount: 1,
+        trackNumber: 1,
+        trackType: "audio",
+        trackCodec: "A_OPUS",
+        trackSampleRate: 48000,
+        trackChannels: 2,
+        decoded: false,
+      };
+      const mtActual = mtOut ? {
+        docType: mtOut.docType,
+        docTypeVersion: mtOut.docTypeVersion,
+        durationSec: mtOut.info && mtOut.info.durationSec,
+        timecodeScaleNs: mtOut.info && mtOut.info.timecodeScaleNs,
+        trackCount: (mtOut.tracks || []).length,
+        trackNumber: mtOut.tracks && mtOut.tracks[0] && mtOut.tracks[0].number,
+        trackType: mtOut.tracks && mtOut.tracks[0] && mtOut.tracks[0].type,
+        trackCodec: mtOut.tracks && mtOut.tracks[0] && mtOut.tracks[0].codec,
+        trackSampleRate: mtOut.tracks && mtOut.tracks[0] && mtOut.tracks[0].sampleRate,
+        trackChannels: mtOut.tracks && mtOut.tracks[0] && mtOut.tracks[0].channels,
+        decoded: mtOut.decoded,
+      } : null;
+      const mtWrong = mtActual ? Object.keys(mtExpected).filter((k) => mtActual[k] !== mtExpected[k]) : ["no answer"];
+      ok("the rust matroska reader reads back the values the judge chose when it built the document",
+        mtWrong.length === 0,
+        mtWrong.map((k) => `${k}: want ${JSON.stringify(mtExpected[k])} got ${JSON.stringify(mtActual && mtActual[k])}`).join("; ") || "every value matches the intent");
     }
 
     // ------------------------------------------------ isobmff: the same box tree, two readers
@@ -6282,6 +6317,42 @@ section("rust cross-check");
       ok("the two isobmff readers say the same thing about one file (field by field)",
         isoOut !== null && isoDiffs.length === 0,
         isoOut === null ? "the rust reader gave no answer to compare" : (isoDiffs.join("; ") || "every field agrees"));
+
+      // Against the intent, not against the other implementation - same reasoning as matroska above.
+      const isoExpected = {
+        majorBrand: "isom",
+        timescale: 1000,
+        durationSec: 3,
+        trackCount: 1,
+        trackId: 1,
+        trackHandler: "audio",
+        trackCodec: "mp4a",
+        trackTimescale: 48000,
+        trackDurationSec: 3,
+        trackSampleRate: 48000,
+        trackChannels: 2,
+        trackBitsPerSample: 16,
+        decoded: false,
+      };
+      const isoActual = isoOut ? {
+        majorBrand: isoOut.majorBrand,
+        timescale: isoOut.timescale,
+        durationSec: isoOut.durationSec,
+        trackCount: (isoOut.tracks || []).length,
+        trackId: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].id,
+        trackHandler: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].handler,
+        trackCodec: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].codec,
+        trackTimescale: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].timescale,
+        trackDurationSec: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].durationSec,
+        trackSampleRate: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].sampleRate,
+        trackChannels: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].channels,
+        trackBitsPerSample: isoOut.tracks && isoOut.tracks[0] && isoOut.tracks[0].bitsPerSample,
+        decoded: isoOut.decoded,
+      } : null;
+      const isoWrong = isoActual ? Object.keys(isoExpected).filter((k) => isoActual[k] !== isoExpected[k]) : ["no answer"];
+      ok("the rust isobmff reader reads back the values the judge chose when it built the file",
+        isoWrong.length === 0,
+        isoWrong.map((k) => `${k}: want ${JSON.stringify(isoExpected[k])} got ${JSON.stringify(isoActual && isoActual[k])}`).join("; ") || "every value matches the intent");
     }
 
     // ------------------------------------------------ ogg: the same page chain, two readers
@@ -6354,6 +6425,39 @@ section("rust cross-check");
       ok("the two ogg readers say the same thing about one chain (field by field)",
         oggOut !== null && oggDiffs.length === 0,
         oggOut === null ? "the rust reader gave no answer to compare" : (oggDiffs.join("; ") || "every field agrees"));
+
+      // Against the intent - the header was written with 2 channels, pre-skip 312 and 48 kHz, and the
+      // second page declares granule 48000. Those numbers are the assertion, not the JS reader answer.
+      const oggExpected = {
+        codec: "opus",
+        streamCount: 1,
+        streamCodec: "opus",
+        streamCodecName: "Opus",
+        streamChannels: 2,
+        streamSampleRate: 48000,
+        streamPreSkip: 312,
+        pageCount: 2,
+        lastGranule: 48000,
+        truncatedProbe: false,
+        decoded: false,
+      };
+      const oggActual = oggOut ? {
+        codec: oggOut.codec,
+        streamCount: (oggOut.streams || []).length,
+        streamCodec: oggOut.streams && oggOut.streams[0] && oggOut.streams[0].codec,
+        streamCodecName: oggOut.streams && oggOut.streams[0] && oggOut.streams[0].codecName,
+        streamChannels: oggOut.streams && oggOut.streams[0] && oggOut.streams[0].channels,
+        streamSampleRate: oggOut.streams && oggOut.streams[0] && oggOut.streams[0].sampleRate,
+        streamPreSkip: oggOut.streams && oggOut.streams[0] && oggOut.streams[0].preSkip,
+        pageCount: oggOut.pageCount,
+        lastGranule: oggOut.lastGranule,
+        truncatedProbe: oggOut.truncatedProbe,
+        decoded: oggOut.decoded,
+      } : null;
+      const oggWrong = oggActual ? Object.keys(oggExpected).filter((k) => oggActual[k] !== oggExpected[k]) : ["no answer"];
+      ok("the rust ogg reader reads back the values the judge wrote into the chain",
+        oggWrong.length === 0,
+        oggWrong.map((k) => `${k}: want ${JSON.stringify(oggExpected[k])} got ${JSON.stringify(oggActual && oggActual[k])}`).join("; ") || "every value matches the intent");
     }
 
     // ------------------------------------------------ unity-asset: the same text, two readers
@@ -6425,6 +6529,41 @@ section("rust cross-check");
       ok("the two unity-asset readers say the same thing about one scene and one meta",
         uaScene !== null && uaMeta !== null && uaDiffs.length === 0,
         uaScene === null || uaMeta === null ? "the rust reader gave no answer to compare" : (uaDiffs.join("; ") || "every field agrees"));
+
+      // Against what the scene was written to contain. Five documents is 1, 4, 114, 1004 and 223 in
+      // that order; the names are the four m_Name values with one wrapped in quotes to prove the
+      // single-quote strip, and the one GUID is on the m_Script line.
+      const uaExpected = {
+        documents: 5,
+        classes: { 1: 1, 4: 1, 114: 1, 1004: 1, 223: 1 },
+        classNames: { 1: "GameObject", 4: "Transform", 114: "MonoBehaviour", 1004: "PrefabInstance", 223: "Canvas" },
+        guids: ["0123456789abcdef0123456789abcdef"],
+        guidCount: 1,
+        names: ["Main Camera", "Quoted Name", "Instance", "UI"],
+        scriptGuids: ["0123456789abcdef0123456789abcdef"],
+        hasPrefabInstance: true,
+      };
+      const uaActual = uaScene ? {
+        documents: uaScene.documents,
+        classes: uaScene.classes,
+        classNames: uaScene.classNames,
+        guids: uaScene.guids,
+        guidCount: uaScene.guidCount,
+        names: uaScene.names,
+        scriptGuids: uaScene.scriptGuids,
+        hasPrefabInstance: uaScene.hasPrefabInstance,
+      } : null;
+      const uaWrong = uaActual ? Object.keys(uaExpected).filter((k) => JSON.stringify(uaActual[k]) !== JSON.stringify(uaExpected[k])) : ["no answer"];
+      ok("the rust unity-asset reader reads the scene back as it was written",
+        uaWrong.length === 0,
+        uaWrong.map((k) => `${k}: want ${JSON.stringify(uaExpected[k])} got ${JSON.stringify(uaActual && uaActual[k])}`).join("; ") || "every value matches the intent");
+
+      // The meta side: one guid from the meta line, and the importer is the key Unity writes above the
+      // indented block. Checking them separately keeps a failure from hiding behind the scene answer.
+      const uaMetaRight = !!uaMeta && uaMeta.metaGuid === "fedcba9876543210fedcba9876543210" && uaMeta.importer === "TextureImporter" && uaMeta.guidCount === 1;
+      ok("the rust unity-asset reader reads the meta guid and importer as written",
+        uaMetaRight,
+        uaMeta ? JSON.stringify({ metaGuid: uaMeta.metaGuid, importer: uaMeta.importer, guidCount: uaMeta.guidCount }) : "no answer");
     }
 
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
