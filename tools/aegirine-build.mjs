@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(SCRIPT_DIR);
 const ROOT = path.join(REPO, "kohane-index-desuno");
-const OUT = process.env.KOHANE_TRANCHE_OUT || "D:/DaShaoHuo/cache/tmp/tranche-out";
+const OUT = process.env.KOHANE_aegirine_OUT || "D:/DaShaoHuo/cache/tmp/aegirine-out";
 const KIT_SRC = process.env.KOHANE_LM4_KIT || "D:/LM4Mark2/LM4-MarkII Content/Wizoo Acoustic/Wizoo Rock Kit.txt";
 
 const { synthesize } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/synth.mjs")).href);
@@ -365,7 +365,7 @@ head.writeUInt16LE(16, 34);
 head.write("data", 36, "ascii");
 head.writeUInt32LE(inter.length, 40);
 const wav = Buffer.concat([head, inter]);
-const wavPath = path.join(OUT, "tranche.wav");
+const wavPath = path.join(OUT, "aegirine.wav");
 fs.writeFileSync(wavPath, wav);
 const digest = crypto.createHash("sha256").update(wav).digest("hex");
 
@@ -425,9 +425,9 @@ for (const n of drums) {
   }
   scored.push({ t: n.t, dur: n.dur, pitch: n.midi, vel: n.vel / 127, part: "drums" });
 }
-const kbsPath = path.join(OUT, "tranche.kbs");
+const kbsPath = path.join(OUT, "aegirine.kbs");
 fs.writeFileSync(kbsPath, media.writeKbs({
-  title: "tranche - an oriental trance in 256 bars",
+  title: "Aegirine - an oriental trance in 256 bars",
   bpm: BPM,
   key: "D Phrygian dominant",
   parts: [...voiceWaves.map(([name]) => name), "drums"],
@@ -468,11 +468,11 @@ const drumBank = convertLm4KitToKbb(kit, {
   tier: "lossless", name: "Wizoo Rock Kit", presetName: "drums",
   onlyMidis: [...new Set(drums.map((n) => n.midi))], onlySamples: [...usedSamples], sampleRate: SR,
 });
-const kbbPath = path.join(OUT, "tranche-drums.kbb");
+const kbbPath = path.join(OUT, "aegirine-drums.kbb");
 fs.writeFileSync(kbbPath, Buffer.from(JSON.stringify(drumBank.kbb), "utf8"));
-const kbmPath = path.join(OUT, "tranche.kbm");
+const kbmPath = path.join(OUT, "aegirine.kbm");
 fs.writeFileSync(kbmPath, media.writeKbm({
-  title: "tranche - the mix",
+  title: "Aegirine - the mix",
   sampleRate: SR,
   tracks: [
     ...voiceWaves.map(([name, , inst]) => ({
@@ -480,7 +480,7 @@ fs.writeFileSync(kbmPath, media.writeKbm({
     })),
     // Relative, because the bank sits beside the mix document and travels with it: this is the line
     // that stops a bundle from depending on the machine that built it.
-    { name: "drums", gain: drumGain, pan: 0, route: "drumbus", sampler: { kit: "tranche-drums.kbb" } },
+    { name: "drums", gain: drumGain, pan: 0, route: "drumbus", sampler: { kit: "aegirine-drums.kbb" } },
   ],
   buses: mix.buses,
   master: { gain: mix.master.gain },
@@ -501,11 +501,11 @@ for (let b = 0; b < BUCKETS; b++) {
   }
   envBuckets.push([lo, hi]);
 }
-const kbwPath = path.join(OUT, "tranche.kbw");fs.writeFileSync(kbwPath, media.writeKbw({ sampleRate: SR, frames: mixed.frames, bucketSize: perBucket, buckets: envBuckets }));
+const kbwPath = path.join(OUT, "aegirine.kbw");fs.writeFileSync(kbwPath, media.writeKbw({ sampleRate: SR, frames: mixed.frames, bucketSize: perBucket, buckets: envBuckets }));
 
-const kbvPath = path.join(OUT, "tranche.kbv");
+const kbvPath = path.join(OUT, "aegirine.kbv");
 fs.writeFileSync(kbvPath, media.writeKbv({
-  title: "tranche", lanes: 88, octaveLines: [12, 24, 36, 48, 60, 72, 84],
+  title: "Aegirine", lanes: 88, octaveLines: [12, 24, 36, 48, 60, 72, 84],
   palette: ["paper-white", "red", "tea-ink", "navy"],
 }));
 
@@ -515,7 +515,7 @@ fs.writeFileSync(kbvPath, media.writeKbv({
 const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/kba.mjs")).href);
 const pcm = new Int16Array(inter.length / 2);
 for (let i = 0; i < pcm.length; i++) pcm[i] = inter.readInt16LE(i * 2);
-const kbaPath = path.join(OUT, "tranche.kba");
+const kbaPath = path.join(OUT, "aegirine.kba");
 fs.writeFileSync(kbaPath, encodeKba(pcm, { tier: "adpcm", sampleRate: SR, channels: 2 }));
 
 // The bundle itself. The source it is measured against is its own uncompressed wav, because that is
@@ -524,7 +524,7 @@ fs.writeFileSync(kbaPath, encodeKba(pcm, { tier: "adpcm", sampleRate: SR, channe
 // assets window, and says so in its own note.
 const core = await import(pathToFileURL(path.join(ROOT, "lib/core.mjs")).href);
 const fmtTool = core.TOOLS.find((t) => t.name === "library_format");
-const kpbPath = path.join(OUT, "tranche.kpb");
+const kpbPath = path.join(OUT, "aegirine.kpb");
 // The source this bundle is measured against is everything it carries uncompressed: the rendered wav
 // and the kit samples the score plays. Leaving the samples out of the denominator would make the
 // ratio rise the moment a bundle started carrying one, which reads as the container getting worse
@@ -534,7 +534,7 @@ const built = await fmtTool.execute({
   op: "kpb-build",
   out: kpbPath,
   bundle: {
-    name: "tranche - an oriental trance",
+    name: "Aegirine - an oriental trance",
     version: "1.0.0",
     kind: "piece",
     sourceTotalBytes: bundleSourceBytes,
@@ -542,12 +542,12 @@ const built = await fmtTool.execute({
     notes: `${BARS} bars at ${BPM} BPM, D Phrygian dominant with a miyako-bushi breakdown`,
   },
   media: [
-    { name: "tranche.kbs", kind: "kbs", path: kbsPath },
-    { name: "tranche.kbm", kind: "kbm", path: kbmPath },
-    { name: "tranche-drums.kbb", kind: "kbb", path: kbbPath },
-    { name: "tranche.kbw", kind: "kbw", path: kbwPath },
-    { name: "tranche.kbv", kind: "kbv", path: kbvPath },
-    { name: "tranche.kba", kind: "kba", path: kbaPath },
+    { name: "Aegirine.kbs", kind: "kbs", path: kbsPath },
+    { name: "Aegirine.kbm", kind: "kbm", path: kbmPath },
+    { name: "Aegirine-drums.kbb", kind: "kbb", path: kbbPath },
+    { name: "Aegirine.kbw", kind: "kbw", path: kbwPath },
+    { name: "Aegirine.kbv", kind: "kbv", path: kbvPath },
+    { name: "Aegirine.kba", kind: "kba", path: kbaPath },
   ],
 });
 
@@ -558,7 +558,7 @@ const built = await fmtTool.execute({
 // kit. What it writes is compared against the wav this file wrote, in 16-bit units after the same
 // peak normalisation. One unit of difference is quantisation - the comparison passes through two
 // 16-bit files - and anything above it means the documents do not say what the build did.
-const roundTripPath = path.join(OUT, "tranche-roundtrip.wav");
+const roundTripPath = path.join(OUT, "aegirine-roundtrip.wav");
 const mixTool = core.TOOLS.find((t) => t.name === "library_audio");
 const fromContainers = await mixTool.execute({ op: "mix", score: kbsPath, mix: kbmPath, out: roundTripPath, threads: 1 });
 const wantSamples = Math.floor(inter.length / 2);

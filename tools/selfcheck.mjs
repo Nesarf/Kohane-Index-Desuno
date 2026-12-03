@@ -2139,12 +2139,12 @@ section("mix stereo and file stems");
 
 section("the piece's containers");
 {
-  // The piece is a file now, not the script that made it. design/tranche holds the four containers
+  // The piece is a file now, not the script that made it. design/aegirine holds the four containers
   // the build wrote - the score, the mix, the envelope and the view - and the claim being checked is
   // that the core reads the piece back out of them without the build script existing. The numbers
   // asserted here are the ones report.json recorded at build time, so each container is held against
   // the build rather than against itself.
-  const dir = path.join(ROOT, "design", "tranche");
+  const dir = path.join(ROOT, "design", "aegirine");
   const ask = (op, args) => {
     const r = spawnSync(RUST_BIN, ["op", "library_audio", op, "-"], {
       encoding: "utf8",
@@ -2155,7 +2155,7 @@ section("the piece's containers");
     return { status: r.status, doc, stderr: String(r.stderr || "").slice(0, 200) };
   };
 
-  const kbsRead = ask("kbs", { path: path.join(dir, "tranche.kbs") });
+  const kbsRead = ask("kbs", { path: path.join(dir, "aegirine.kbs") });
   const wantParts = ["lead", "bassSub", "bassBody", "bassClick", "pad", "arp", "solo", "drums"];
   ok("the score reads back with every part and note the build wrote",
     kbsRead.status === 0 && kbsRead.doc !== null && kbsRead.doc.ok === true &&
@@ -2166,7 +2166,7 @@ section("the piece's containers");
   // The routing is the half of the piece the score cannot say: which lane went to which bus, at what
   // gain. It lives only in the .kbm, so a container that lost it would still replay as notes and stop
   // sounding like this arrangement.
-  const kbmRead = ask("kbm", { path: path.join(dir, "tranche.kbm") });
+  const kbmRead = ask("kbm", { path: path.join(dir, "aegirine.kbm") });
   const routes = kbmRead.doc && Array.isArray(kbmRead.doc.tracks)
     ? Object.fromEntries(kbmRead.doc.tracks.map((t) => [t.name, t.route]))
     : {};
@@ -2187,7 +2187,7 @@ section("the piece's containers");
   // Its coverage stops short of the frame count, and that is the container being honest rather than
   // a loss: 64 buckets of 284,431 frames reach 18,203,584, so the last fourteen frames fall outside
   // every bucket. The check pins the coverage itself, not a claim that it covers all.
-  const kbwRead = ask("kbw", { path: path.join(dir, "tranche.kbw") });
+  const kbwRead = ask("kbw", { path: path.join(dir, "aegirine.kbw") });
   ok("its envelope still covers the 18,203,598 frames the build rendered",
     kbwRead.status === 0 && kbwRead.doc !== null && kbwRead.doc.ok === true &&
       kbwRead.doc.frames === 18203598 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
@@ -2202,7 +2202,7 @@ section("the piece's containers");
     const r = spawnSync(RUST_BIN, ["kb", ...kbArgs], { encoding: "utf8", windowsHide: true });
     return { status: r.status, stdout: String(r.stdout || ""), stderr: String(r.stderr || "") };
   };
-  const kboRead = kbRun(["read", "kbo", path.join(dir, "tranche.kbo")]);
+  const kboRead = kbRun(["read", "kbo", path.join(dir, "aegirine.kbo")]);
   let kbo = null;
   try { kbo = JSON.parse(kboRead.stdout); } catch { kbo = null; }
   const field = (key) => (kbo && Array.isArray(kbo.fields) ? kbo.fields.find((f) => f.key === key) : null) || {};
@@ -2304,7 +2304,7 @@ section("the piece's containers");
       opDefaults.doc.fields.length === 6 && opOf(opDefaults.doc, "opnaSeconds").value === 30,
     JSON.stringify({ status: opDefaults.status, source: opDefaults.doc && opDefaults.doc.source, fields: opDefaults.doc && opDefaults.doc.fields && opDefaults.doc.fields.length, stderr: opDefaults.stderr.slice(0, 200) }));
 
-  const opFile = opRun({ path: path.join(dir, "tranche.kbo") });
+  const opFile = opRun({ path: path.join(dir, "aegirine.kbo") });
   ok("and reading the piece's file through the op lands on the conditions it states",
     opFile.status === 0 && opFile.doc !== null && opFile.doc.ok === true && opFile.doc.source === "file" &&
       opOf(opFile.doc, "waveBucketFrames").value === 284431 && opOf(opFile.doc, "waveBucketFrames").changed === true,

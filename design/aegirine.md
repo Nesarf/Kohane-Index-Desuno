@@ -1,11 +1,11 @@
-# "湯の岡" — an oriental trance in 256 bars
+# "Aegirine" — an oriental trance in 256 bars
 
 The first piece KID renders at length: **150 BPM, 256 bars, 409.6 s of score and 412.8 s of audio**
 (the extra three seconds are the reverb and delay tails). 150 is the tempo it was asked for. An
 earlier version ran at 148 because the two reference mixes measure 147.7 by onset autocorrelation,
 and that was a change the specification had not asked for: the measurement describes those mixes,
 not this piece. Both numbers stay in the comparison section below, and the piece is 150. Built by
-`tools/tranche-build.mjs` from KID's own decoders — no plugin, no DAW, no external renderer.
+`tools/aegirine-build.mjs` from KID's own decoders — no plugin, no DAW, no external renderer.
 
 ## Why these notes
 
@@ -161,7 +161,7 @@ against the *sum* of its overlapping voices, not against one note.
 
 ## The bundle
 
-The piece is a `.kpb` now. `build.mjs` moved into the repository as `tools/tranche-build.mjs`, which is
+The piece is a `.kpb` now. `build.mjs` moved into the repository as `tools/aegirine-build.mjs`, which is
 what let the last piece of this happen: the build used to carry three absolute paths, so once its temp
 directory moved the piece could not be rebuilt. Two of those were inputs that genuinely live outside
 the tree and are now overridable; the third was the output directory, which is a parameter.
@@ -172,14 +172,14 @@ bundle is sealed with this installation's key and nothing outside `lib/core.mjs`
 | | |
 | --- | --- |
 | source | the rendered wav, 72,814,436 bytes, plus the 11,415,618 bytes of kit samples the piece plays |
-| audio | `tranche.kba`, 18,555,855 bytes — 25.2% of the wav, the ADPCM tier |
-| score | `tranche.kbs`, 831,822 bytes, 9,699 notes in 8 parts, each part with its own sound |
-| mix | `tranche.kbm`, 1,267 bytes, 8 tracks over 4 buses, master gain 0.78 |
-| kit | `tranche-drums.kbb`, 4,824,990 bytes, 12 pad(s) and 12 samples the score reaches, stored at 16 bits from a 24-bit source |
-| envelope | `tranche.kbw`, 2,773 bytes, 64 buckets over the whole piece |
-| view | `tranche.kbv`, 151 bytes |
+| audio | `aegirine.kba`, 18,310,276 bytes - 25.1% of the wav, the ADPCM tier |
+| score | `aegirine.kbs`, 751,573 bytes, 9,699 notes in 8 parts, each part with its own sound |
+| mix | `aegirine.kbm`, 1,267 bytes, 8 tracks over 4 buses, master gain 0.78 |
+| kit | `aegirine-drums.kbb`, 4,824,990 bytes, 12 pad(s) and 12 samples the score reaches, stored at 16 bits from a 24-bit source |
+| envelope | `aegirine.kbw`, 2,772 bytes, 64 buckets over the whole piece |
+| view | `aegirine.kbv`, 152 bytes |
 | content | 32.3 MB of payload, a ratio of 37.9% against both sources |
-| file | `tranche.kpb`, 32,289,947 bytes — the payload plus a 253-byte envelope |
+| file | `aegirine.kpb`, 31,855,518 bytes — the payload plus a 253-byte envelope |
 
 All six containers self-prove at verify time, and the `.kba` proves from its own header: decoding the
 whole payload on every verify would make the proof something nobody runs. The source is both the wav
@@ -208,7 +208,7 @@ presence is a fact about the built file rather than a claim it makes at run time
 
 | | |
 | --- | --- |
-| payload | 32,289,947 bytes |
+| payload | 31,855,518 bytes |
 | binary | 32,431,104 bytes — the shell around it is 141,157 |
 | sha256 | `1f3d1deeaffb87b7094960deeb256e23202ca223616c561c07e7596d6f472633`, reported from inside and equal to the file |
 | header, read from the embedded bytes | marker yes, version 2, sealed yes |
@@ -254,7 +254,7 @@ says which part it played rather than leaving the reader to assume it was everyt
 
 | | |
 | --- | --- |
-| title | tranche - an oriental trance in 256 bars |
+| title | Aegirine - an oriental trance in 256 bars |
 | ppq / tempo | 960 / 150 |
 | lastTick | 983,232 → 409.68 s |
 | lanes | 7 — `lead` 816, `bassSub` 960, `bassBody` 960, `bassClick` 960, `pad` 768, `arp` 960, `solo` 192 |
@@ -267,7 +267,7 @@ by MIDI number, so the drum part carries `{sampler: "lm4"}` and its notes are MI
 0..127 velocities. `renderKbs` reports that lane as unrendered instead of playing it as a pitched
 noise burst, and `op=mix` plays the lane through a kit. That kit used to be a path into `D:/LM4Mark2`,
 which meant a bundle opened anywhere else had a drum lane it could not play; it now arrives as
-`tranche-drums.kbb` beside the mix document, carrying the pads, their velocity windows and mute
+`aegirine-drums.kbb` beside the mix document, carrying the pads, their velocity windows and mute
 groups, and the samples themselves.
 
 Only what the piece reaches travels: the kit holds 86 pads and 78 distinct samples (66.58 MB), and
@@ -297,7 +297,7 @@ just its release. Both engines do it: the Rust dispatch carries the same rule, a
 fixture now gives its two parts different waves and a different release, so an engine that skipped the
 map would answer with a shorter render and fail the comparison.
 
-Both documents render the whole piece. `tools/tranche-build.mjs` writes the `.kbm` from the same
+Both documents render the whole piece. `tools/aegirine-build.mjs` writes the `.kbm` from the same
 `mix` object it mixes with, then asks `op=mix` to render from the two files alone and compares that,
 sample for sample, against the wav it just wrote — through the same 16-bit quantisation and after the
 same peak normalisation:
@@ -314,7 +314,7 @@ not a description of this piece: they are enough to reproduce it.
 Getting the drums in found a real fault. The build gave the kit stem a `panCoeffs(0)` on top of the
 0.707 that `renderKit` already applies, so the whole kit sat 3 dB low — and nothing noticed, because
 the drum stem was the one whose peak the report recorded as `n/a`. It now goes through `kitStem`,
-which applies a balance at the requested pan, so a centred kit passes through unchanged. `tranche.wav`
+which applies a balance at the requested pan, so a centred kit passes through unchanged. `aegirine.wav`
 is therefore louder than it was (its peak before normalisation rose from 0.6804 to 0.9137, so the
 normalisation now attenuates rather than boosts) and its sha256 changed to `3c17dd8d…`. The round
 trip above is how the fault was found, which is the argument for building one.
