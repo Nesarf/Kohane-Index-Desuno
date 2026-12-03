@@ -34,6 +34,14 @@
           "Five things KID has to own: plugins, sound sources, wavetables, arrangement and project options.",
           "It must also take in external plugins and external sound sources."
         ]
+      },
+      {
+        "kind": "sensei",
+        "quote": "我之前说要降低js的使用率也是因为kid本身的期望对js来说负担太大，Rust和C++就明显更好",
+        "implies": [
+          "Moving off JS is neither housekeeping nor taste: the load KID is expected to carry is heavier than JS bears well, and Rust or C++ carry it.",
+          "So the JS share is a measure with a target, and the target follows from that load rather than from an aesthetic. lang-plan is the goal that carries this, and it is marked sensei now rather than left to be inferred."
+        ]
       }
     ],
     "notRequested": [
@@ -94,6 +102,7 @@
     {
       "id": "lang-plan",
       "title": "The language plan is settled: a Rust single core, a JS thin shell, the C# workstation unchanged",
+      "origin": "sensei",
       "scope": "release",
       "status": "done",
       "parent": "standalone",
