@@ -4474,6 +4474,49 @@ section("kbi preset conversion");
       notes: arpReceipt && arpReceipt.notes,
     }));
 
+  // The filter is the third thing a recipe can carry, and it is the piece a listener notices first:
+  // two presets that differ only in waveform still sound like the same instrument. This judge plays
+  // one converted .kbi twice - once through the instrument reference, once with its recipe written
+  // out flat - and requires identical samples, which is what says the merge is a merge. Then it
+  // drops the filter from the flat copy and requires different samples, which is what says the
+  // filter reached the render at all.
+  const acidFile = path.join(TMP, "acid-bass.fxp");
+  fs.writeFileSync(acidFile, makeFxp("Acid Bass", "syl1", 32));
+  const acidOut = path.join(TMP, "acid-bass.kbi");
+  const acidArgsPath = path.join(TMP, "acid-args.json");
+  fs.writeFileSync(acidArgsPath, JSON.stringify({ source: acidFile, out: acidOut, recipe: "auto" }));
+  spawnSync(RUST_BIN, ["op", "library_audio", "kbi", acidArgsPath], { encoding: "utf8", windowsHide: true });
+  let acidDoc = null;
+  try { acidDoc = kbiMod.readKbi(fs.readFileSync(acidOut)); } catch { acidDoc = null; }
+  const acidNote = [{ t: 0, dur: 0.4, pitch: 45 }];
+  const playScore = (obj, name) => {
+    const file = path.join(TMP, name);
+    fs.writeFileSync(file, JSON.stringify(obj));
+    const run = spawnSync(RUST_BIN, ["synth", file], { encoding: "utf8", windowsHide: true });
+    try { return JSON.parse(run.stdout); } catch { return null; }
+  };
+  const flatRecipe = (dropFilter) => {
+    const doc = Object.assign({}, acidDoc && acidDoc.recipe, { sampleRate: 8000, notes: acidNote });
+    if (dropFilter) delete doc.filter;
+    return doc;
+  };
+  const viaInstrument = playScore({
+    sampleRate: 8000, instrument: acidOut.replace(/\\/g, "/"), notes: acidNote,
+  }, "acid-via-instrument.json");
+  const flat = playScore(flatRecipe(false), "acid-flat.json");
+  const bare = playScore(flatRecipe(true), "acid-bare.json");
+  ok("a recipe's filter reaches the render, and the merge is a merge",
+    !!(acidDoc && acidDoc.recipe && acidDoc.recipe.filter) &&
+    acidDoc.recipe.filter.type === "lowpass" &&
+    !!viaInstrument && !!flat && !!bare &&
+    viaInstrument.samplesMd5 === flat.samplesMd5 && flat.samplesMd5 !== bare.samplesMd5,
+    JSON.stringify({
+      filter: acidDoc && acidDoc.recipe && acidDoc.recipe.filter,
+      instrument: viaInstrument && viaInstrument.samplesMd5,
+      flat: flat && flat.samplesMd5,
+      withoutFilter: bare && bare.samplesMd5,
+    }));
+
   // The real corpora, where present: the Sylenth1 preset library and the FabFilter presets.
   const sylDir = "D:/Sylenth1";
   if (fs.existsSync(sylDir)) {

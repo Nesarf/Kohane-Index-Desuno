@@ -302,7 +302,7 @@ pub struct BatchFacts {
 /// `gain`, `pan` - which is why this is a merge rather than a translator. What the score does not
 /// say, the recipe says; what the score does say wins, because a score that named a wave meant it.
 ///
-/// Only `wave`, `adsr` and `arp` travel. Those three are what `synth::synthesize` reads as
+/// Only `wave`, `adsr`, `arp` and `filter` travel. Those four are what `synth::synthesize` reads as
 /// score-wide defaults. `gain` and `pan` in a recipe describe a part inside a multi-part `.kbs`; a
 /// JSON score sets them per note or not at all, so carrying them here would put a number where
 /// nothing reads it - and a default nobody reads is the kind of field that later looks like it
@@ -310,6 +310,9 @@ pub struct BatchFacts {
 ///
 /// `arp` is here for the reason the rule gives: the step layer reads it. Without it a preset named
 /// "ARP Psycho Bass" would be played as one long note, which is not the thing the name describes.
+/// `filter` is here for the same reason and was the one a listener notices first: a bass and a pad
+/// that differ only in waveform still sound like the same instrument, while the lowpass is what
+/// makes a bass a bass.
 pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     let own = match score {
         Json::Obj(pairs) => pairs.clone(),
@@ -321,7 +324,7 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     };
     let mut merged: Vec<(String, Json)> = own.into_iter().filter(|(k, _)| k != "instrument").collect();
     for (key, value) in fillable {
-        if key != "wave" && key != "adsr" && key != "arp" {
+        if key != "wave" && key != "adsr" && key != "arp" && key != "filter" {
             continue;
         }
         if merged.iter().any(|(k, _)| *k == key) {
@@ -343,11 +346,13 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
 /// library leans on (`bs`, `pd`, `pl`, `ba`, `ky`). The order is specific before general: a `stab`
 /// is not a `pad` and a `sub` is not a `bass`.
 ///
-/// The sound and the playing style are two lookups, because a name can ask both. "ARP Psycho Bass"
-/// is a bass played as an arpeggio - the bass decides the waveform, the arpeggio decides that the
-/// key repeats - so the recipe carries the first from `RECIPE_HINTS` and the step from `STEP_WORDS`,
-/// and neither cancels the other. An earlier version kept the style as a table row and let the first
-/// match win, which made that name a held note; the judge that caught it is the one below.
+/// The tone, the playing style and the filter are three lookups, because a name can ask all of them
+/// and no one answer may cancel another. "ARP Psycho Bass" is a bass played as an arpeggio - the bass
+/// decides the waveform, the arpeggio decides that the key repeats - and "Acid Bass" is that bass
+/// through a resonant lowpass. So the recipe carries the first from `RECIPE_HINTS`, the step from
+/// `STEP_WORDS` and the filter from `FILTER_HINTS`. An earlier version kept the style as a row of the
+/// tone table and let the first match win, which made "ARP Psycho Bass" a held note; the judge that
+/// caught it is the one in this module.
 ///
 /// `None` when nothing matches. A default invented for a name that says nothing would be a guess
 /// wearing a reading's clothes, and the `.kbi` it went into would look like it knew.
@@ -361,14 +366,17 @@ pub fn auto_recipe(name: &str) -> Option<Json> {
     let says = |word: &str| words.iter().any(|w| w.as_str() == word);
     let tone = RECIPE_HINTS.iter().find(|row| says(row.0));
     let step = STEP_WORDS.iter().any(|word| says(word));
-    if tone.is_none() && !step {
+    let filter = FILTER_HINTS.iter().find(|row| says(row.0));
+    if tone.is_none() && !step && filter.is_none() {
         return None;
     }
-    // A name that names only the style still needs a tone to play. Those rows in the table are the
-    // fallback for it, and this default matches them: a sound that repeats is short and bright.
+    // A name that named only a style or only a filter still needs a tone to play. A style's fallback
+    // is short and bright, because a sound that repeats is; a filter on its own keeps the synth's own
+    // default, so the filter is the one thing the recipe changed.
     let (wave, a, d, s, r) = match tone {
         Some((_, wave, a, d, s, r)) => (*wave, *a, *d, *s, *r),
-        None => ("square", 0.001, 0.08, 0.20, 0.05),
+        None if step => ("square", 0.001, 0.08, 0.20, 0.05),
+        None => NEUTRAL_TONE,
     };
     let mut fields: Vec<(&str, Json)> = vec![
         ("wave", Json::str(wave)),
@@ -386,6 +394,16 @@ pub fn auto_recipe(name: &str) -> Option<Json> {
         fields.push((
             "arp",
             Json::obj(vec![("rate", Json::num(STEP_RATE)), ("gate", Json::num(0.5))]),
+        ));
+    }
+    if let Some((_, cutoff, q)) = filter {
+        fields.push((
+            "filter",
+            Json::obj(vec![
+                ("type", Json::str("lowpass")),
+                ("cutoff", Json::num(*cutoff)),
+                ("q", Json::num(*q)),
+            ]),
         ));
     }
     fields.push(("approximate", Json::str("name")));
@@ -442,6 +460,29 @@ const STEP_WORDS: &[&str] = &["arp", "seq"];
 /// fast, so this is a choice rather than a reading, and it travels under the same `approximate`
 /// stamp as the rest of the recipe.
 const STEP_RATE: f64 = 0.125;
+
+/// A word that names how the filter is set: the cutoff in Hz and the resonance as q.
+///
+/// Both numbers are choices, because the name says "dark" and does not say 500 Hz. The words are
+/// counted over the same 56,194 filenames and only exact matches are used - `hard` 238, `acid` 198,
+/// `dark` 143, `soft` 103, `warm` 64, `smooth` 46, `bright` 40. A substring count would have offered
+/// `res` 915 times and `dist` 403, and both are mostly other words ("preset", "distant"), so they
+/// are not here. `acid` comes first because it is the most specific thing a name can say about a
+/// filter: a resonant lowpass is the whole of what that word means.
+const FILTER_HINTS: &[(&str, f64, f64)] = &[
+    ("acid", 600.0, 4.0),
+    ("hard", 1800.0, 1.6),
+    ("dark", 500.0, 0.8),
+    ("soft", 900.0, 0.7),
+    ("warm", 1200.0, 0.8),
+    ("smooth", 2000.0, 0.6),
+    ("bright", 6000.0, 0.7),
+];
+
+/// What a name gets when it named a filter and no sound. These are `synth::synthesize`'s own
+/// defaults written down, so a recipe that says only "Dark" adds a filter to the tone the synth
+/// would have used anyway instead of inventing a second one.
+const NEUTRAL_TONE: (&str, f64, f64, f64, f64) = ("square", 0.005, 0.08, 0.7, 0.05);
 
 impl BatchFacts {
     fn empty() -> Self {
@@ -734,6 +775,31 @@ mod tests {
         }
     }
 
+    /// The filter travels under the same rule as the rest: the recipe fills what the score leaves
+    /// out, and the score wins where it speaks.
+    #[test]
+    fn a_recipe_carries_its_filter_into_the_score() {
+        let recipe = parse(r#"{"wave":"saw","filter":{"type":"lowpass","cutoff":600,"q":4}}"#);
+        let score = parse(r#"{"instrument":"x.kbi","notes":[{"t":0,"dur":0.5,"pitch":60}]}"#);
+        let merged = merge_recipe(&score, &recipe);
+        assert!(
+            matches!(merged.get("filter"), Some(Json::Obj(_))),
+            "a filter the score does not name comes from the instrument"
+        );
+
+        let own = parse(
+            r#"{"filter":{"type":"highpass","cutoff":4000},"notes":[{"t":0,"dur":0.5,"pitch":60}]}"#,
+        );
+        let kept = merge_recipe(&own, &recipe);
+        match kept.get("filter") {
+            Some(Json::Obj(fields)) => {
+                assert_eq!(fields.len(), 2, "the score's own filter replaced the recipe's");
+                assert!(fields.iter().any(|(k, v)| k == "type" && v.render() == "\"highpass\""));
+            }
+            other => panic!("the score's filter should survive the merge, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_name_suggests_a_tone_and_only_when_it_does() {
         let bass = auto_recipe("ARP Psycho Bass").expect("the bass word decides the waveform");
@@ -761,6 +827,30 @@ mod tests {
             plain.get("arp").is_none(),
             "a name that asked only for a sound gets no step it did not ask for"
         );
+
+        // A filter is a third question a name can ask, and it stacks on the sound rather than
+        // replacing it: this is a saw bass through a resonant lowpass.
+        let acid = auto_recipe("Acid Bass").expect("acid is a filter word and bass is a sound word");
+        assert_eq!(acid.get("wave").unwrap().render(), "\"saw\"", "the bass still decides the waveform");
+        assert!(acid.get("arp").is_none(), "acid names a filter, not a playing style");
+        match acid.get("filter") {
+            Some(Json::Obj(fields)) => {
+                assert_eq!(fields.len(), 3, "type, cutoff and q");
+                assert!(fields.iter().any(|(k, v)| k == "cutoff" && matches!(v, Json::Num(n) if *n == 600.0)));
+                assert!(fields.iter().any(|(k, v)| k == "q" && matches!(v, Json::Num(n) if *n == 4.0)));
+            }
+            other => panic!("an acid bass should carry a filter, got {other:?}"),
+        }
+
+        // A filter word with no sound word keeps the synth's own tone, so the filter is the only
+        // thing the recipe chose.
+        let dark = auto_recipe("Dark").expect("dark is a filter word on its own");
+        assert_eq!(dark.get("wave").unwrap().render(), "\"square\"");
+        assert!(matches!(dark.get("filter"), Some(Json::Obj(_))));
+        assert!(dark.get("arp").is_none(), "a filter word says nothing about repeating");
+
+        let pad = auto_recipe("Pad 7").expect("a pad is a pad");
+        assert!(pad.get("filter").is_none(), "a name that named no filter gets none");
 
         let sub = auto_recipe("Deep Sub").expect("sub is checked before the bass family");
         assert_eq!(sub.get("wave").unwrap().render(), "\"sine\"");
