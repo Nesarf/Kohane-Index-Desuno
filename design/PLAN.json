@@ -396,7 +396,7 @@
     }
   ],
   "status": {
-    "asOf": "2026-12-03 (round 86: the plan gains a provenance block, and stops calling a web surface a promise)",
+    "asOf": "2026-12-03 (round 87: the piece is 150 BPM, the tempo it was asked for)",
     "goals": {
       "total": 15,
       "done": 15,
@@ -553,7 +553,8 @@
       "a filter from the name",
       "a slide between two notes",
       "one vocabulary in both containers",
-      "a Linux build, and a map that says who asked for what"
+      "a Linux build, and a map that says who asked for what",
+      "the tempo the piece was asked for"
     ]
   }
 }
