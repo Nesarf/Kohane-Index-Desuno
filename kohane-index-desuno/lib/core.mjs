@@ -4760,7 +4760,7 @@ function sensitivityHits(obj) {
 // opt-in: without KOHANE_RUST_BRIDGE every op runs the JS original, and with it a wired op
 // answers from the rust binary with the same shape - a bridge failure falls through, a
 // handled:false answer falls through, and nothing is ever half-answered.
-const RUST_DISPATCHED_OPS = new Set(["kba", "kbb", "ztdw", "kbi", "kbo", "mix", "kbm", "kbw", "kbs", "peaks", "sweep", "export", "kpb-build", "kpb-verify", "matroska"]);
+const RUST_DISPATCHED_OPS = new Set(["kba", "kbb", "ztdw", "kbi", "kbo", "mix", "kbm", "kbw", "kbs", "peaks", "sweep", "export", "kpb-build", "kpb-verify", "matroska", "isobmff"]);
 
 function rustBinDefault() {
   try {

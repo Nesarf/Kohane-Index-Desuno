@@ -26,8 +26,8 @@ pub fn tools() -> Vec<ToolSurface> {
         ToolSurface { name: "library_vcs", rust_ops: &[], dispatched: &[] },
         ToolSurface {
             name: "library_audio",
-            rust_ops: &["kbs", "kbw", "kbm", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export", "matroska"],
-            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "kbs", "peaks", "sweep", "export", "matroska"],
+            rust_ops: &["kbs", "kbw", "kbm", "kba", "kbb", "kbi", "ztdw", "mix", "peaks", "sweep", "export", "matroska", "isobmff"],
+            dispatched: &["kba", "kbb", "ztdw", "kbi", "mix", "kbm", "kbw", "kbs", "peaks", "sweep", "export", "matroska", "isobmff"],
         },
         // Three names used to sit in library_audio's list above and none of them was an op of this
         // tool - the same mistake sf2/fxp/lm4 made for library_format one entry down.
@@ -109,12 +109,13 @@ mod tests {
         assert!(all.iter().any(|t| t.name == "library_format"));
         assert!(all.iter().any(|t| t.name == "analyze_object"));
         let audio = all.iter().find(|t| t.name == "library_audio").unwrap();
-        // Twelve names in each list, and they are the same twelve. This is the state the whole line
-        // of work was for: nothing in library_audio is absorbed without a branch that reaches it.
-        // The twelfth is matroska, which arrived with its own reader rather than being wired from
-        // one that already existed, so the name comparison below is what proves the arm is real.
-        assert_eq!(audio.rust_ops.len(), 12);
-        assert_eq!(audio.dispatched.len(), 12);
+        // Thirteen names in each list, and they are the same thirteen. This is the state the whole
+        // line of work was for: nothing in library_audio is absorbed without a branch that reaches
+        // it. The last two are matroska and isobmff, which arrived with their own readers rather
+        // than being wired from ones that already existed, so the name comparison below is what
+        // proves each arm is real.
+        assert_eq!(audio.rust_ops.len(), 13);
+        assert_eq!(audio.dispatched.len(), 13);
         // A count can be right while the lists disagree, so the judge compares the names. A name
         // added to rust_ops without a dispatch arm fails here rather than sitting unnoticed as
         // "absorbed but unwired", which is the exact failure the four rounds before this one were

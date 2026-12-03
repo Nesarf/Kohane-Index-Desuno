@@ -7,6 +7,7 @@ pub mod decode;
 pub mod dispatch;
 pub mod export;
 pub mod flac;
+pub mod isobmff;
 pub mod json;
 pub mod kba;
 pub mod kbb;

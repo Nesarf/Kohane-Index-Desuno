@@ -6213,6 +6213,77 @@ section("rust cross-check");
         mtOut === null ? "the rust reader gave no answer to compare" : (mtDiffs.join("; ") || "every field agrees"));
     }
 
+    // ------------------------------------------------ isobmff: the same box tree, two readers
+    // Same method as matroska above: build the file here, hand the bytes to both, compare field by
+    // field. The entry layout is spelled out because getting it wrong is the exact mistake the JS
+    // reader's own comment records - channels sit at entry+24, past reserved, data reference index
+    // and version/vendor, not at entry+16.
+    {
+      const bx = (ty, body) => {
+        const b = Buffer.alloc(8 + body.length);
+        b.writeUInt32BE(b.length, 0);
+        b.write(ty, 4, "latin1");
+        body.copy(b, 8);
+        return b;
+      };
+      const be32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+      const be16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16BE(n); return b; };
+      const fixed = (n) => be32(Math.round(n * 65536));
+      const mvhd = (scale, dur) => bx("mvhd", Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.alloc(8), be32(scale), be32(dur), Buffer.alloc(76)]));
+      const mdhd = (scale, dur) => bx("mdhd", Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.alloc(8), be32(scale), be32(dur), Buffer.alloc(4)]));
+      const hdlr = (code) => bx("hdlr", Buffer.concat([Buffer.alloc(8), Buffer.from(code, "latin1"), Buffer.alloc(12)]));
+      const tkhd = (id, w, h) => bx("tkhd", Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.alloc(8), be32(id), Buffer.alloc(4), Buffer.alloc(4), Buffer.alloc(8), Buffer.alloc(4), Buffer.alloc(36), fixed(w), fixed(h)]));
+      const stsdAudio = (code, ch, bits, rate) => {
+        const entry = Buffer.concat([
+          be32(0), Buffer.from(code, "latin1"),
+          Buffer.alloc(6), Buffer.alloc(2), Buffer.alloc(8),
+          be16(ch), be16(bits), Buffer.alloc(4), fixed(rate),
+        ]);
+        return bx("stsd", Buffer.concat([Buffer.alloc(8), entry]));
+      };
+      const ftyp = bx("ftyp", Buffer.concat([Buffer.from("isom", "latin1"), be32(0x200), Buffer.from("isomiso2", "latin1")]));
+      const trak = bx("trak", Buffer.concat([tkhd(1, 0, 0), mdhd(48000, 144000), hdlr("soun"), bx("mdia", Buffer.alloc(0)), stsdAudio("mp4a", 2, 16, 48000)]));
+      const moov = bx("moov", Buffer.concat([mvhd(1000, 3000), trak]));
+      const mp4File = path.join(TMP, "rust-x.mp4");
+      fs.writeFileSync(mp4File, Buffer.concat([ftyp, moov]));
+
+      const { readIsoBmff } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "isobmff.mjs")).href);
+      const jsIso = readIsoBmff(mp4File);
+      const { run: isoRun, out: isoOut } = rustOp("library_audio", "isobmff", { path: mp4File });
+      ok("the rust isobmff reader runs on the shared box tree",
+        isoRun.status === 0 && !!isoOut && isoOut.container === "isobmff",
+        JSON.stringify({ status: isoRun.status, error: isoRun.error && isoRun.error.message, container: isoOut && isoOut.container }));
+
+      // The fields an index would read off an MP4, compared one at a time. Two are worth naming:
+      // sampleRate proves the audio entry was walked to the right offset, and durationSec proves the
+      // timing fields were divided by their timescale rather than copied raw.
+      const isoFields = [
+        ["majorBrand", (r) => r.majorBrand],
+        ["timescale", (r) => r.timescale],
+        ["durationSec", (r) => r.durationSec],
+        ["tracks.length", (r) => (r.tracks || []).length],
+        ["tracks[0].id", (r) => r.tracks && r.tracks[0] && r.tracks[0].id],
+        ["tracks[0].handler", (r) => r.tracks && r.tracks[0] && r.tracks[0].handler],
+        ["tracks[0].codec", (r) => r.tracks && r.tracks[0] && r.tracks[0].codec],
+        ["tracks[0].timescale", (r) => r.tracks && r.tracks[0] && r.tracks[0].timescale],
+        ["tracks[0].durationSec", (r) => r.tracks && r.tracks[0] && r.tracks[0].durationSec],
+        ["tracks[0].sampleRate", (r) => r.tracks && r.tracks[0] && r.tracks[0].sampleRate],
+        ["tracks[0].channels", (r) => r.tracks && r.tracks[0] && r.tracks[0].channels],
+        ["tracks[0].bitsPerSample", (r) => r.tracks && r.tracks[0] && r.tracks[0].bitsPerSample],
+      ];
+      const isoDiffs = [];
+      if (isoOut) {
+        for (const [name, get] of isoFields) {
+          const a = get(jsIso);
+          const b = get(isoOut);
+          if (a !== b) isoDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
+        }
+      }
+      ok("the two isobmff readers say the same thing about one file (field by field)",
+        isoOut !== null && isoDiffs.length === 0,
+        isoOut === null ? "the rust reader gave no answer to compare" : (isoDiffs.join("; ") || "every field agrees"));
+    }
+
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
     // the same PCM recipe the rust fixture uses: both sides encode these exact bytes
     const n = 4096;
