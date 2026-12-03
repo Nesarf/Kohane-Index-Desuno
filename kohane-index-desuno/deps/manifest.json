@@ -42,54 +42,6 @@
       "note": "verified against a real 150 MB master: 48 kHz, stereo, 24 bit, 30,543,355 samples, 636.32 s - matching the duration recorded independently | hash updated deliberately on 2026-10-15: the module gained its own capabilities declaration | hash updated deliberately on 2026-12-01: the kohaneName this module publishes changed, and nothing else did. KID's own parts carry KID's own names, so the wavetable set became a library and the keygen synth became a voice once it grew four modulated modes; a name that still described the nine recipes would have been a description of last year."
     },
     {
-      "id": "decoder-matroska",
-      "kind": "decoder",
-      "name": "kohane matroska reader",
-      "origin": "built here (kohane-index-desuno)",
-      "licence": "MIT (this project)",
-      "purpose": "read Matroska/WebM container metadata: duration, timecode scale, and each track's type, codec id, video size and audio rate/channels/bit depth",
-      "usedBy": [
-        "lib/core.mjs (library_audio op=info)",
-        "deps/media-registry.mjs"
-      ],
-      "file": "deps/decoders/matroska.mjs",
-      "sha256": "3da5ff13cd198faba3295e936675a13fe72b3ed65a9f342a70060ab220dc9090",
-      "bytes": 9393,
-      "note": "verified against a synthesised stream whose values were chosen in advance; elementary streams are not decoded | hash updated deliberately on 2026-12-01: the kohaneName this module publishes changed, and nothing else did. KID's own parts carry KID's own names, so the wavetable set became a library and the keygen synth became a voice once it grew four modulated modes; a name that still described the nine recipes would have been a description of last year."
-    },
-    {
-      "id": "decoder-isobmff",
-      "kind": "decoder",
-      "name": "kohane isobmff reader",
-      "origin": "built here (kohane-index-desuno)",
-      "licence": "MIT (this project)",
-      "purpose": "read MP4/MOV/M4A/3GP container metadata: movie timescale and duration, each track's handler, codec four-character code, pixel size and audio rate/channels",
-      "usedBy": [
-        "lib/core.mjs (library_audio op=info)",
-        "deps/media-registry.mjs"
-      ],
-      "file": "deps/decoders/isobmff.mjs",
-      "sha256": "b30e5b3ba74e668de24ba0377e4fdd2f623989bd4ed4ffb470d629abf2b82657",
-      "bytes": 7063,
-      "note": "verified against a synthesised file whose values were chosen in advance (3.000 s, avc1 1920x1080, mp4a 48 kHz stereo); samples are not decoded | hash updated deliberately on 2026-12-01: the kohaneName this module publishes changed, and nothing else did. KID's own parts carry KID's own names, so the wavetable set became a library and the keygen synth became a voice once it grew four modulated modes; a name that still described the nine recipes would have been a description of last year."
-    },
-    {
-      "id": "decoder-ogg",
-      "kind": "decoder",
-      "name": "kohane ogg reader",
-      "origin": "built here (kohane-index-desuno)",
-      "licence": "MIT (this project)",
-      "purpose": "walk an Ogg page chain and identify what each logical stream carries (Vorbis, Opus, FLAC-in-Ogg, Theora, Skeleton, Speex) with its stated rate and channel count",
-      "usedBy": [
-        "lib/core.mjs (library_audio op=info)",
-        "deps/media-registry.mjs"
-      ],
-      "file": "deps/decoders/ogg.mjs",
-      "sha256": "f50b2fc9b0b1e75e5b5d2ee114c8e23dc9d5e7c4f22fce80abbf3d9784485609",
-      "bytes": 5317,
-      "note": "verified against a two-stream synthesised chain; packet payloads are located but not decoded, and page CRCs are not verified"
-    },
-    {
       "id": "decoder-riff",
       "kind": "decoder",
       "name": "kohane riff reader",
@@ -357,21 +309,6 @@
       "sha256": "228d7a8556258de907fdb55f36850078ebc7680b84ec30d84ea02e99bec1d1eb",
       "bytes": 101457920,
       "note": "not shipped with KID: it is borrowed where it exists and looked up from KOHANE_FFMPEG first, then from this recorded path; when neither resolves, the engine says so instead of failing silently"
-    },
-    {
-      "id": "reader-unity-asset",
-      "kind": "decoder",
-      "name": "kohane unity asset reader",
-      "origin": "built here (kohane-index-desuno)",
-      "licence": "MIT (this project)",
-      "purpose": "read a Unity scene, prefab, asset or .meta file: the document stream, class ids, object names, GUID references and the meta guid with its importer",
-      "usedBy": [
-        "lib/core.mjs (analyze_object, the unity-asset provider)"
-      ],
-      "file": "deps/decoders/unity-asset.mjs",
-      "sha256": "98a42016eed3f803e69d7f361970ad4071acf48a1d1f741647153a67c1269b42",
-      "bytes": 5001,
-      "note": "verified against a synthesised scene (ten documents, two guids, one prefab instance) and a synthesised .meta; the format is Unity's own documented YAML, not something recovered from a binary"
     }
   ],
   "planned": [

@@ -55,7 +55,6 @@ import { panCoeffs } from "../deps/decoders/mix.mjs";
 import { readLm4Kit, scanLm4Content } from "../deps/decoders/lm4.mjs";
 import { kitStem } from "../deps/decoders/lm4render.mjs";
 import { decodeExternally, resolveExternalDecoder, renderOpna } from "../deps/external.mjs";
-import { readUnityAsset } from "../deps/decoders/unity-asset.mjs";
 import { mediaCapabilities } from "../deps/media-registry.mjs";
 // Runtime portability: worker threads are the one thing a runtime may not provide, so they are resolved
 // here instead of imported outright. A runtime without them loads this module and takes the
@@ -1196,11 +1195,13 @@ function registerDefaultAnalyzer() {
       } catch { return false; }
     },
     async analyze(target) {
-      // The reader went to Rust first, and the JS one is the fallback for a machine without the
-      // binary as well as the other side of the cross-engine judge. Both answer the same shape -
-      // that is what the judge has been holding them to since the port - so this is a fallback
-      // rather than a second behaviour.
-      const r = rustBridgeOp("library_audio", "unity-asset", { path: target }) || readUnityAsset(target);
+      // The reader lives in the Rust binary. No JS fallback: a machine without the binary gets a
+      // refusal that says so, rather than a second implementation of the same reader kept alive to
+      // answer for it. That is the whole point of the port - one implementation, one place to fix.
+      const r = rustBridgeOp("library_audio", "unity-asset", { path: target });
+      if (!r) {
+        return { ok: false, kind: "unity-asset", note: "the unity-asset reader runs in the Rust binary and it is not built here" };
+      }
       const bits = [`${r.documents} document(s)`];
       const top = Object.entries(r.classes).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => `${r.classNames[id]} ${n}`);
       if (top.length) bits.push(top.join(", "));

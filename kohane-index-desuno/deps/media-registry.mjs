@@ -5,9 +5,6 @@
 // distinction it keeps is the one that matters: READING a container's description, DECODING frames to
 // samples, and ENCODING samples back are three different claims, and a module states which it makes.
 import { capabilities as flac } from "./decoders/flac.mjs";
-import { capabilities as matroska } from "./decoders/matroska.mjs";
-import { capabilities as isobmff } from "./decoders/isobmff.mjs";
-import { capabilities as ogg } from "./decoders/ogg.mjs";
 import { capabilities as riff } from "./decoders/riff.mjs";
 import { capabilities as flacWriter } from "./decoders/flac-encoder.mjs";
 import { capabilities as synth } from "./decoders/synth.mjs";
@@ -27,7 +24,7 @@ import { capabilities as daw } from "./decoders/daw.mjs";
 
 /** Every decoder KID owns. A decoder not listed here is not part of the surface, whatever it does.
  *  One module may declare a whole family (kb-media speaks for the .kbs/.kbw/.kbv/.kbm containers). */
-export const MEDIA_MODULES = [flac, matroska, isobmff, ogg, riff, flacWriter, synth, sf2, fxp, kbMedia, mix, kba, kbb, kbi, ztdw, lm4, sample, lm4Render, wavetable, daw];
+export const MEDIA_MODULES = [flac, riff, flacWriter, synth, sf2, fxp, kbMedia, mix, kba, kbb, kbi, ztdw, lm4, sample, lm4Render, wavetable, daw];
 
 const LEVEL_ORDER = { none: 0, metadata: 1, partial: 2, full: 3 };
 

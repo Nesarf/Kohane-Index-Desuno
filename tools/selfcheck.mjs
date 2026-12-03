@@ -6177,40 +6177,16 @@ section("rust cross-check");
       const webmFile = path.join(TMP, "rust-x.webm");
       fs.writeFileSync(webmFile, webm);
 
-      const { readMatroska } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "matroska.mjs")).href);
-      const jsMt = readMatroska(webmFile);
+      // The JS reader this block used to compare against is gone with the port, so there is no
+      // second answer to hold the Rust one against. What remains is the intent check below, which
+      // states the values this judge chose when it built the document.
       const { run: mtRun, out: mtOut } = rustOp("library_audio", "matroska", { path: webmFile });
       ok("the rust matroska reader runs on the shared EBML document",
         mtRun.status === 0 && !!mtOut && mtOut.container === "matroska",
         JSON.stringify({ status: mtRun.status, error: mtRun.error && mtRun.error.message, container: mtOut && mtOut.container }));
 
-      // Every field an index would actually use, compared one at a time. These keys are the contract
-      // between the two readers; a value that differs is a bug in one of them, and a value only one
-      // side reports is a bug in the contract.
-      const mtFields = [
-        ["docType", (r) => r.docType],
-        ["docTypeVersion", (r) => r.docTypeVersion],
-        ["durationSec", (r) => r.info && r.info.durationSec],
-        ["timecodeScaleNs", (r) => r.info && r.info.timecodeScaleNs],
-        ["tracks.length", (r) => (r.tracks || []).length],
-        ["tracks[0].number", (r) => r.tracks && r.tracks[0] && r.tracks[0].number],
-        ["tracks[0].type", (r) => r.tracks && r.tracks[0] && r.tracks[0].type],
-        ["tracks[0].codec", (r) => r.tracks && r.tracks[0] && r.tracks[0].codec],
-        ["tracks[0].sampleRate", (r) => r.tracks && r.tracks[0] && r.tracks[0].sampleRate],
-        ["tracks[0].channels", (r) => r.tracks && r.tracks[0] && r.tracks[0].channels],
-        ["decoded", (r) => r.decoded],
-      ];
-      const mtDiffs = [];
-      if (mtOut) {
-        for (const [name, get] of mtFields) {
-          const a = get(jsMt);
-          const b = get(mtOut);
-          if (a !== b) mtDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
-        }
-      }
-      ok("the two matroska readers say the same thing about one document (field by field)",
-        mtOut !== null && mtDiffs.length === 0,
-        mtOut === null ? "the rust reader gave no answer to compare" : (mtDiffs.join("; ") || "every field agrees"));
+      // The field-by-field comparison that stood here is gone: it needed two readers, and the JS
+      // one was deleted when the port landed. The intent check below is what carries this block now.
 
       // The values below are the ones this judge chose when it built the document, not the values the
       // other reader happened to produce. That distinction is the whole point: an assertion against an
@@ -6282,41 +6258,13 @@ section("rust cross-check");
       const mp4File = path.join(TMP, "rust-x.mp4");
       fs.writeFileSync(mp4File, Buffer.concat([ftyp, moov]));
 
-      const { readIsoBmff } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "isobmff.mjs")).href);
-      const jsIso = readIsoBmff(mp4File);
+      // The JS isobmff reader is gone with the port; the intent check below carries this block.
       const { run: isoRun, out: isoOut } = rustOp("library_audio", "isobmff", { path: mp4File });
       ok("the rust isobmff reader runs on the shared box tree",
         isoRun.status === 0 && !!isoOut && isoOut.container === "isobmff",
         JSON.stringify({ status: isoRun.status, error: isoRun.error && isoRun.error.message, container: isoOut && isoOut.container }));
 
-      // The fields an index would read off an MP4, compared one at a time. Two are worth naming:
-      // sampleRate proves the audio entry was walked to the right offset, and durationSec proves the
-      // timing fields were divided by their timescale rather than copied raw.
-      const isoFields = [
-        ["majorBrand", (r) => r.majorBrand],
-        ["timescale", (r) => r.timescale],
-        ["durationSec", (r) => r.durationSec],
-        ["tracks.length", (r) => (r.tracks || []).length],
-        ["tracks[0].id", (r) => r.tracks && r.tracks[0] && r.tracks[0].id],
-        ["tracks[0].handler", (r) => r.tracks && r.tracks[0] && r.tracks[0].handler],
-        ["tracks[0].codec", (r) => r.tracks && r.tracks[0] && r.tracks[0].codec],
-        ["tracks[0].timescale", (r) => r.tracks && r.tracks[0] && r.tracks[0].timescale],
-        ["tracks[0].durationSec", (r) => r.tracks && r.tracks[0] && r.tracks[0].durationSec],
-        ["tracks[0].sampleRate", (r) => r.tracks && r.tracks[0] && r.tracks[0].sampleRate],
-        ["tracks[0].channels", (r) => r.tracks && r.tracks[0] && r.tracks[0].channels],
-        ["tracks[0].bitsPerSample", (r) => r.tracks && r.tracks[0] && r.tracks[0].bitsPerSample],
-      ];
-      const isoDiffs = [];
-      if (isoOut) {
-        for (const [name, get] of isoFields) {
-          const a = get(jsIso);
-          const b = get(isoOut);
-          if (a !== b) isoDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
-        }
-      }
-      ok("the two isobmff readers say the same thing about one file (field by field)",
-        isoOut !== null && isoDiffs.length === 0,
-        isoOut === null ? "the rust reader gave no answer to compare" : (isoDiffs.join("; ") || "every field agrees"));
+      // The field-by-field comparison that stood here needed the JS reader, which the port deleted.
 
       // Against the intent, not against the other implementation - same reasoning as matroska above.
       const isoExpected = {
@@ -6391,40 +6339,13 @@ section("rust cross-check");
         oggPage(0x00, 48000, 0x1234, 1, Buffer.from([0xfc, 0x01, 0x02])),
       ]));
 
-      const { readOgg } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "ogg.mjs")).href);
-      const jsOgg = readOgg(oggFile);
+      // The JS ogg reader is gone with the port; the intent check below carries this block.
       const { run: oggRun, out: oggOut } = rustOp("library_audio", "ogg", { path: oggFile });
       ok("the rust ogg reader runs on the shared page chain",
         oggRun.status === 0 && !!oggOut && oggOut.container === "ogg",
         JSON.stringify({ status: oggRun.status, error: oggRun.error && oggRun.error.message, container: oggOut && oggOut.container }));
 
-      // pageCount and lastGranule are the chain-level facts; codec, channels and sampleRate are what
-      // the first page's payload declares. A reader that stops before the identification header still
-      // names the codec, so the rate and channel count are the fields that say it read the payload.
-      const oggFields = [
-        ["codec", (r) => r.codec],
-        ["streams.length", (r) => (r.streams || []).length],
-        ["streams[0].codec", (r) => r.streams && r.streams[0] && r.streams[0].codec],
-        ["streams[0].codecName", (r) => r.streams && r.streams[0] && r.streams[0].codecName],
-        ["streams[0].channels", (r) => r.streams && r.streams[0] && r.streams[0].channels],
-        ["streams[0].sampleRate", (r) => r.streams && r.streams[0] && r.streams[0].sampleRate],
-        ["streams[0].preSkip", (r) => r.streams && r.streams[0] && r.streams[0].preSkip],
-        ["pageCount", (r) => r.pageCount],
-        ["lastGranule", (r) => r.lastGranule],
-        ["truncatedProbe", (r) => r.truncatedProbe],
-        ["decoded", (r) => r.decoded],
-      ];
-      const oggDiffs = [];
-      if (oggOut) {
-        for (const [name, get] of oggFields) {
-          const a = get(jsOgg);
-          const b = get(oggOut);
-          if (a !== b) oggDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
-        }
-      }
-      ok("the two ogg readers say the same thing about one chain (field by field)",
-        oggOut !== null && oggDiffs.length === 0,
-        oggOut === null ? "the rust reader gave no answer to compare" : (oggDiffs.join("; ") || "every field agrees"));
+      // The field-by-field comparison that stood here needed the JS reader, which the port deleted.
 
       // Against the intent - the header was written with 2 channels, pre-skip 312 and 48 kHz, and the
       // second page declares granule 48000. Those numbers are the assertion, not the JS reader answer.
@@ -6496,39 +6417,14 @@ section("rust cross-check");
       fs.writeFileSync(sceneFile, sceneText);
       fs.writeFileSync(metaFile, metaText);
 
-      const { readUnityAsset } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "unity-asset.mjs")).href);
-      const jsScene = readUnityAsset(sceneFile);
-      const jsMeta = readUnityAsset(metaFile);
+      // The JS unity-asset reader is gone with the port; the intent check below carries this block.
       const { run: uaRun, out: uaScene } = rustOp("library_audio", "unity-asset", { path: sceneFile });
       const { out: uaMeta } = rustOp("library_audio", "unity-asset", { path: metaFile });
       ok("the rust unity-asset reader runs on the shared scene",
         uaRun.status === 0 && !!uaScene && uaScene.kind === "unity-asset",
         JSON.stringify({ status: uaRun.status, error: uaRun.error && uaRun.error.message, kind: uaScene && uaScene.kind }));
 
-      // Whole-structure comparison, because every field here is a structure: classes is an object of
-      // counts, guids is an ordered list, and the order is what a naive set comparison would lose.
-      const uaFields = [
-        ["scene.documents", jsScene.documents, uaScene && uaScene.documents],
-        ["scene.classes", jsScene.classes, uaScene && uaScene.classes],
-        ["scene.classNames", jsScene.classNames, uaScene && uaScene.classNames],
-        ["scene.guids", jsScene.guids, uaScene && uaScene.guids],
-        ["scene.guidCount", jsScene.guidCount, uaScene && uaScene.guidCount],
-        ["scene.names", jsScene.names, uaScene && uaScene.names],
-        ["scene.scriptGuids", jsScene.scriptGuids, uaScene && uaScene.scriptGuids],
-        ["scene.hasPrefabInstance", jsScene.hasPrefabInstance, uaScene && uaScene.hasPrefabInstance],
-        ["meta.metaGuid", jsMeta.metaGuid, uaMeta && uaMeta.metaGuid],
-        ["meta.importer", jsMeta.importer, uaMeta && uaMeta.importer],
-        ["meta.guidCount", jsMeta.guidCount, uaMeta && uaMeta.guidCount],
-      ];
-      const uaDiffs = [];
-      for (const [name, a, b] of uaFields) {
-        if (JSON.stringify(a) !== JSON.stringify(b)) {
-          uaDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
-        }
-      }
-      ok("the two unity-asset readers say the same thing about one scene and one meta",
-        uaScene !== null && uaMeta !== null && uaDiffs.length === 0,
-        uaScene === null || uaMeta === null ? "the rust reader gave no answer to compare" : (uaDiffs.join("; ") || "every field agrees"));
+      // The whole-structure comparison that stood here needed the JS reader, which the port deleted.
 
       // Against what the scene was written to contain. Five documents is 1, 4, 114, 1004 and 223 in
       // that order; the names are the four m_Name values with one wrapped in quotes to prove the

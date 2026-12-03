@@ -71,6 +71,16 @@
           "Held against this tree: 52,478 lines with 32,576 of them JS. Keep that ratio and a 100,000-line KID would carry 62,000 lines of JS, already past the line. The migration is arithmetic that has not been done, not a preference someone has to defend.",
           "The timing is part of the statement, not an aside: waiting until a 100,000-line tree needs the change is itself the trouble he named. So pieces move now, while each one is still small enough to move whole."
         ]
+      },
+      {
+        "kind": "sensei",
+        "quote": "尽量删减js，甚至可以不用，然后用C++/C/Java等编更核心的部分，包括Lua、Ruby、Kotlin等也可，js、ts、py这三个尽量不要使用，如果有需要的话，把hmyr目前的windows版转变为C加Java的形态然后用hmyr优化kid也可以",
+        "implies": [
+          "This is a direction rather than a preference, and it settles the question round 95 was blocked on: the JS readers go, and a machine that has not built the binary loses that path rather than keeping it through a fallback.",
+          "The three languages named as unwanted are js, ts and py together. So a new Python script is the same problem as a new JavaScript one, and the existing measuring tools written in JS are in scope too.",
+          "The target languages for the core are C++, C and Java, with Lua, Ruby and Kotlin allowed. That is a wider set than Rust alone, and it means the next port can pick whichever of them fits the piece rather than defaulting to Rust because this crate already exists.",
+          "hmyr has a Windows form that could become C plus Java, and once it does it could be used to optimise KID. That is a second project feeding this one rather than a tool to fetch, so it is a candidate direction and not a step in the current line of work."
+        ]
       }
     ],
     "notRequested": [
