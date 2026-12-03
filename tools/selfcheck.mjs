@@ -4517,6 +4517,36 @@ section("kbi preset conversion");
       withoutFilter: bare && bare.samplesMd5,
     }));
 
+  // The slide is the last of the five and the only one that needed the renderer to change: a glide
+  // reads the note that was still down, which is state no single note carries. Two notes that touch
+  // are what a slide is for, and the judge proves the recipe reaches the samples by dropping it and
+  // requiring the render to move.
+  const glideFile = path.join(TMP, "glide-bass.fxp");
+  fs.writeFileSync(glideFile, makeFxp("Glide Bass", "syl1", 32));
+  const glideOut = path.join(TMP, "glide-bass.kbi");
+  const glideArgsPath = path.join(TMP, "glide-args.json");
+  fs.writeFileSync(glideArgsPath, JSON.stringify({ source: glideFile, out: glideOut, recipe: "auto" }));
+  spawnSync(RUST_BIN, ["op", "library_audio", "kbi", glideArgsPath], { encoding: "utf8", windowsHide: true });
+  let glideDoc = null;
+  try { glideDoc = kbiMod.readKbi(fs.readFileSync(glideOut)); } catch { glideDoc = null; }
+  const glideNotes = [{ t: 0, dur: 0.1, pitch: 48 }, { t: 0.1, dur: 0.3, pitch: 60 }];
+  const glideScore = (dropGlide) => {
+    const docScore = Object.assign({}, glideDoc && glideDoc.recipe, { sampleRate: 8000, notes: glideNotes });
+    if (dropGlide) delete docScore.glide;
+    return docScore;
+  };
+  const withGlide = playScore(glideScore(false), "glide-on.json");
+  const withoutGlide = playScore(glideScore(true), "glide-off.json");
+  ok("a preset named as a slide slides between two notes that touch",
+    !!(glideDoc && glideDoc.recipe && glideDoc.recipe.glide) &&
+    !!withGlide && !!withoutGlide &&
+    withGlide.samplesMd5 !== withoutGlide.samplesMd5,
+    JSON.stringify({
+      glide: glideDoc && glideDoc.recipe && glideDoc.recipe.glide,
+      withGlide: withGlide && withGlide.samplesMd5,
+      withoutGlide: withoutGlide && withoutGlide.samplesMd5,
+    }));
+
   // The real corpora, where present: the Sylenth1 preset library and the FabFilter presets.
   const sylDir = "D:/Sylenth1";
   if (fs.existsSync(sylDir)) {

@@ -414,6 +414,37 @@ fn arp_steps(t: f64, dur: f64, arp: Option<&Arp>) -> Vec<(f64, f64)> {
     out
 }
 
+/// A move from the previous note's pitch into this one.
+///
+/// This is the first thing in the renderer that outlives a single voice, and the rules are written
+/// down here rather than discovered later. A glide starts when the note starts and lasts `time`
+/// seconds; after that the note is at its own pitch and nothing about it differs from a note that
+/// never glided. The move is even in *pitch*, not in frequency: two notes an octave apart pass
+/// through the tritone at the halfway point, because that is what a slide sounds like when it is
+/// played on a keyboard rather than on a signal generator.
+///
+/// `from` is not a parameter. It is the pitch of the note that was still sounding, which is what a
+/// player pressing a key on a held note hears; a note that starts after the previous one has ended
+/// glides from nothing and is left alone. That is the whole of the state: one previous pitch, used
+/// only while its note is still down.
+struct Glide {
+    time: f64,
+}
+
+fn parse_glide(spec: Option<&Json>) -> Result<Option<Glide>, String> {
+    let spec = match spec {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Obj(_)) => spec.unwrap(),
+        Some(_) => return Err("glide needs { time }".into()),
+    };
+    let time = match num_of(spec, "time") {
+        Some(t) if t.is_finite() && t > 0.0 => t,
+        Some(_) => return Err("glide.time must be a positive number of seconds".into()),
+        None => return Err("glide needs a time in seconds".into()),
+    };
+    Ok(Some(Glide { time }))
+}
+
 // ---------------------------------------------------------------- automation
 //
 // A lane is a named breakpoint curve in the same second-based time as the notes. Two parameters are
@@ -578,6 +609,7 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
     let default_pitch_env = parse_pitch_env(score.get("pitchEnv"))?;
     let automation = parse_automation(score.get("automation"))?;
     let arp = parse_arp(score.get("arp"))?;
+    let glide = parse_glide(score.get("glide"))?;
     let notes: Vec<&Json> = match score.get("notes") {
         Some(Json::Arr(items)) => items.iter().collect(),
         _ => Vec::new(),
@@ -585,15 +617,42 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
     if notes.is_empty() {
         return Err("a score needs at least one note".into());
     }
+    // Glide needs one fact no single note carries: which note was still down when this one started.
+    // The notes arrive in whatever order the document wrote them, so they are ordered by onset
+    // first - stably, so two notes that begin together keep their written order. A note glides from
+    // the note immediately before it in that order, and only if that one had not ended yet: a gap
+    // between two notes is silence, and silence is not a pitch to glide from.
+    let glide_from: Vec<Option<f64>> = if glide.is_some() {
+        let mut order: Vec<usize> = (0..notes.len()).collect();
+        order.sort_by(|a, b| {
+            let ta = num_of(notes[*a], "t").unwrap_or(0.0);
+            let tb = num_of(notes[*b], "t").unwrap_or(0.0);
+            ta.partial_cmp(&tb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut from = vec![None; notes.len()];
+        for w in 1..order.len() {
+            let (cur, prev) = (order[w], order[w - 1]);
+            let prev_end = num_of(notes[prev], "t").unwrap_or(0.0) + num_of(notes[prev], "dur").unwrap_or(0.0);
+            if prev_end >= num_of(notes[cur], "t").unwrap_or(0.0) {
+                from[cur] = num_of(notes[prev], "pitch");
+            }
+        }
+        from
+    } else {
+        Vec::new()
+    };
     // The step layer runs here, before anything else looks at a note: every field below is still
     // read from the note it came from, and only the timing has been replaced. A score without `arp`
-    // gets one step per note, which is the pair it declared.
-    let steps: Vec<(f64, f64, &Json)> = notes
+    // gets one step per note, which is the pair it declared. Every step of one note inherits that
+    // note's glide source, so an arpeggio's pulses do not glide into each other.
+    let steps: Vec<(f64, f64, &Json, Option<f64>)> = notes
         .iter()
-        .flat_map(|n| {
+        .enumerate()
+        .flat_map(|(ni, n)| {
             let t = num_of(n, "t").unwrap_or(0.0).max(0.0);
             let dur = num_of(n, "dur").unwrap_or(0.0).max(0.0);
-            arp_steps(t, dur, arp.as_ref()).into_iter().map(move |(st, sl)| (st, sl, *n))
+            let from = glide_from.get(ni).copied().flatten();
+            arp_steps(t, dur, arp.as_ref()).into_iter().map(move |(st, sl)| (st, sl, *n, from))
         })
         .collect();
 
@@ -601,7 +660,13 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         t: f64,
         dur: f64,
         vel: f64,
+        /// The note's own pitch in semitones, kept beside the step because a glide moves in pitch
+        /// space and would have to undo `pitch_hz` to get here otherwise.
+        pitch: f64,
         step: f64,
+        /// The pitch this voice slides in from, and how long the slide takes. `None` when nothing was
+        /// sounding when it began.
+        glide: Option<(f64, f64)>,
         wave: u8, // 0 sine, 1 square, 2 saw, 3 triangle, 4 noise
         noise_state: Option<u32>,
         phase: f64,
@@ -618,10 +683,14 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
     }
     let mut end = 0.0f64;
     let mut prepared: Vec<Prepared> = Vec::with_capacity(steps.len());
-    for (si, (step_t, step_dur, n)) in steps.iter().enumerate() {
+    for (si, (step_t, step_dur, n, from_pitch)) in steps.iter().enumerate() {
         let t = *step_t;
         let dur = *step_dur;
         let n = *n;
+        let glide_here = match (glide.as_ref(), from_pitch) {
+            (Some(g), Some(from)) => Some((*from, g.time)),
+            _ => None,
+        };
         let pitch = match num_of(n, "pitch") {
             Some(p) if p.is_finite() => p,
             _ => return Err("every note needs a pitch".into()),
@@ -693,7 +762,9 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             t,
             dur,
             vel,
+            pitch,
             step: pitch_hz(pitch) / sample_rate as f64,
+            glide: glide_here,
             wave,
             noise_state: if wave == 4 { Some(noise_seed(pitch, si)) } else { None },
             phase: 0.0,
@@ -729,9 +800,20 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             }
             // The pitch ramp is applied to the oscillator's step, so the phase stays continuous
             // across the sweep and the note never clicks when the frequency jumps at the start.
+            // A glide replaces the resting frequency while it lasts and then stops existing: from
+            // `time` onward `base` is the note's own step again, which is what makes a glided note
+            // indistinguishable from a plain one after the slide. The pitch envelope multiplies on
+            // top of either, because it is a ratio and the glide is an absolute pitch.
+            let base = match n.glide {
+                Some((from_pitch, window)) if local < window => {
+                    let p = local / window;
+                    pitch_hz(from_pitch + (n.pitch - from_pitch) * p) / rate
+                }
+                _ => n.step,
+            };
             let step = match n.pitch_env {
-                Some((amount, time)) => n.step * (1.0 + amount * pitch_env_at(local, time)),
-                None => n.step,
+                Some((amount, time)) => base * (1.0 + amount * pitch_env_at(local, time)),
+                None => base,
             };
             // A modulated mode runs a second oscillator, so the master's wrap has to be known before
             // the slave's phase is written: that wrap is exactly what resets it in hard sync.
@@ -1071,6 +1153,67 @@ mod tests {
         .unwrap();
         assert_eq!(out.notes, 2);
         assert_eq!(out.last_end_sec, 0.3);
+    }
+
+    /// A glide is the one piece of state in the renderer that crosses notes, so both of its edges
+    /// are pinned: it starts at the previous note's pitch, and it stops existing once its window has
+    /// passed. 48 is an octave below 60, and the window below is a tenth of a second at 8 kHz.
+    #[test]
+    fn a_glide_starts_at_the_previous_pitch_and_arrives() {
+        let score = |extra: &str| {
+            parse(&format!(
+                r#"{{"sampleRate":8000,"wave":"sine","adsr":{{"a":0,"d":0,"s":1,"r":0}},
+                    "notes":[{{"t":0,"dur":0.1,"pitch":48}},{{"t":0.1,"dur":0.3,"pitch":60}}]{extra}}}"#
+            ))
+        };
+        let plain = synthesize(&score("")).unwrap();
+        let slid = synthesize(&score(r#","glide":{"time":0.1}"#)).unwrap();
+        // The first half of the slide: a fixed 261.63 Hz voice crosses zero about 13 times in 0.05 s,
+        // and one climbing semitone-wise from 130.81 Hz manages about eight.
+        let head_plain = crossings(&plain.samples[800..], 400);
+        let head_slid = crossings(&slid.samples[800..], 400);
+        assert!(
+            head_slid * 3 < head_plain * 2,
+            "the glide should start about an octave low: {head_slid} against {head_plain}"
+        );
+        // After the window the two voices run at the same frequency. Their phases differ - a slide
+        // accumulates phase a plain note never did - so the count is allowed to differ by one.
+        let tail_plain = crossings(&plain.samples[3200..], 400);
+        let tail_slid = crossings(&slid.samples[3200..], 400);
+        assert!(
+            (tail_plain as i64 - tail_slid as i64).abs() <= 1,
+            "after the slide the note is at its own pitch: {tail_slid} against {tail_plain}"
+        );
+    }
+
+    /// A gap between two notes is silence, and silence is not a pitch to glide from.
+    #[test]
+    fn a_glide_needs_a_note_that_was_still_down() {
+        let score = |extra: &str| {
+            parse(&format!(
+                r#"{{"sampleRate":8000,"wave":"sine","adsr":{{"a":0,"d":0,"s":1,"r":0}},
+                    "notes":[{{"t":0,"dur":0.05,"pitch":48}},{{"t":0.2,"dur":0.3,"pitch":60}}]{extra}}}"#
+            ))
+        };
+        let plain = synthesize(&score("")).unwrap();
+        let slid = synthesize(&score(r#","glide":{"time":0.1}"#)).unwrap();
+        assert_eq!(plain.samples, slid.samples, "the first note had ended, so there was nothing to glide from");
+    }
+
+    #[test]
+    fn a_glide_time_that_is_not_a_time_refuses() {
+        let e = synthesize(&parse(
+            r#"{"notes":[{"t":0,"dur":0.5,"pitch":60},{"t":0,"dur":0.5,"pitch":67}],"glide":{"time":0}}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(e, "glide.time must be a positive number of seconds");
+        let e = synthesize(&parse(
+            r#"{"notes":[{"t":0,"dur":0.5,"pitch":60}],"glide":{}}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(e, "glide needs a time in seconds");
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.5,"pitch":60}],"glide":0.1}"#)).unwrap_err();
+        assert_eq!(e, "glide needs { time }");
     }
 
     #[test]

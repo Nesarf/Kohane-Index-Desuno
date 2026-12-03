@@ -302,17 +302,18 @@ pub struct BatchFacts {
 /// `gain`, `pan` - which is why this is a merge rather than a translator. What the score does not
 /// say, the recipe says; what the score does say wins, because a score that named a wave meant it.
 ///
-/// Only `wave`, `adsr`, `arp` and `filter` travel. Those four are what `synth::synthesize` reads as
-/// score-wide defaults. `gain` and `pan` in a recipe describe a part inside a multi-part `.kbs`; a
-/// JSON score sets them per note or not at all, so carrying them here would put a number where
-/// nothing reads it - and a default nobody reads is the kind of field that later looks like it
-/// works.
+/// Only `wave`, `adsr`, `arp`, `filter` and `glide` travel. Those five are what
+/// `synth::synthesize` reads as score-wide defaults. `gain` and `pan` in a recipe describe a part
+/// inside a multi-part `.kbs`; a JSON score sets them per note or not at all, so carrying them here
+/// would put a number where nothing reads it - and a default nobody reads is the kind of field that
+/// later looks like it works.
 ///
 /// `arp` is here for the reason the rule gives: the step layer reads it. Without it a preset named
 /// "ARP Psycho Bass" would be played as one long note, which is not the thing the name describes.
 /// `filter` is here for the same reason and was the one a listener notices first: a bass and a pad
 /// that differ only in waveform still sound like the same instrument, while the lowpass is what
-/// makes a bass a bass.
+/// makes a bass a bass. `glide` waited a round because the renderer had no way to slide from a note
+/// that was already gone - the field arrived when the renderer could answer it, not before.
 pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     let own = match score {
         Json::Obj(pairs) => pairs.clone(),
@@ -324,7 +325,7 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     };
     let mut merged: Vec<(String, Json)> = own.into_iter().filter(|(k, _)| k != "instrument").collect();
     for (key, value) in fillable {
-        if key != "wave" && key != "adsr" && key != "arp" && key != "filter" {
+        if key != "wave" && key != "adsr" && key != "arp" && key != "filter" && key != "glide" {
             continue;
         }
         if merged.iter().any(|(k, _)| *k == key) {
@@ -367,12 +368,13 @@ pub fn auto_recipe(name: &str) -> Option<Json> {
     let tone = RECIPE_HINTS.iter().find(|row| says(row.0));
     let step = STEP_WORDS.iter().any(|word| says(word));
     let filter = FILTER_HINTS.iter().find(|row| says(row.0));
-    if tone.is_none() && !step && filter.is_none() {
+    let glide = GLIDE_HINTS.iter().find(|row| says(row.0));
+    if tone.is_none() && !step && filter.is_none() && glide.is_none() {
         return None;
     }
-    // A name that named only a style or only a filter still needs a tone to play. A style's fallback
-    // is short and bright, because a sound that repeats is; a filter on its own keeps the synth's own
-    // default, so the filter is the one thing the recipe changed.
+    // A name that named only a style, a filter or a slide still needs a tone to play. A style's
+    // fallback is short and bright, because a sound that repeats is; anything else keeps the synth's
+    // own default, so the one thing the recipe changed is the thing the name asked for.
     let (wave, a, d, s, r) = match tone {
         Some((_, wave, a, d, s, r)) => (*wave, *a, *d, *s, *r),
         None if step => ("square", 0.001, 0.08, 0.20, 0.05),
@@ -405,6 +407,9 @@ pub fn auto_recipe(name: &str) -> Option<Json> {
                 ("q", Json::num(*q)),
             ]),
         ));
+    }
+    if let Some((_, time)) = glide {
+        fields.push(("glide", Json::obj(vec![("time", Json::num(*time))])));
     }
     fields.push(("approximate", Json::str("name")));
     Some(Json::obj(fields))
@@ -477,6 +482,21 @@ const FILTER_HINTS: &[(&str, f64, f64)] = &[
     ("warm", 1200.0, 0.8),
     ("smooth", 2000.0, 0.6),
     ("bright", 6000.0, 0.7),
+];
+
+/// A word that names a slide into the note. The number is how long the slide takes, and it is a
+/// choice: `porta` is the slowest because portamento is the word for a slide you can hear happening.
+///
+/// These three were refused a round earlier and the refusal was right at the time. `pitchEnv` is a
+/// bend inside one note, and nothing in the renderer could slide from a note that had already ended,
+/// so a `glide` recipe would have promised a state the renderer did not keep. The round that taught
+/// it to read the note still sounding is the round that makes these words honest, so they arrive
+/// with it rather than before it. Counted over the same 56,194 names, exact matches: `glide` 50,
+/// `slide` 38, `porta` 22.
+const GLIDE_HINTS: &[(&str, f64)] = &[
+    ("glide", 0.08),
+    ("slide", 0.10),
+    ("porta", 0.15),
 ];
 
 /// What a name gets when it named a filter and no sound. These are `synth::synthesize`'s own
@@ -800,6 +820,27 @@ mod tests {
         }
     }
 
+    /// The glide travels under the same rule, and it is the last of the five that do.
+    #[test]
+    fn a_recipe_carries_its_glide_into_the_score() {
+        let recipe = parse(r#"{"wave":"saw","glide":{"time":0.08}}"#);
+        let score = parse(r#"{"instrument":"x.kbi","notes":[{"t":0,"dur":0.5,"pitch":60}]}"#);
+        let merged = merge_recipe(&score, &recipe);
+        assert!(
+            matches!(merged.get("glide"), Some(Json::Obj(_))),
+            "a slide the score does not name comes from the instrument"
+        );
+
+        let own = parse(r#"{"glide":{"time":0.3},"notes":[{"t":0,"dur":0.5,"pitch":60}]}"#);
+        let kept = merge_recipe(&own, &recipe);
+        match kept.get("glide") {
+            Some(Json::Obj(fields)) => {
+                assert!(fields.iter().any(|(k, v)| k == "time" && matches!(v, Json::Num(n) if *n == 0.3)));
+            }
+            other => panic!("the score's own glide should survive the merge, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_name_suggests_a_tone_and_only_when_it_does() {
         let bass = auto_recipe("ARP Psycho Bass").expect("the bass word decides the waveform");
@@ -841,6 +882,19 @@ mod tests {
             }
             other => panic!("an acid bass should carry a filter, got {other:?}"),
         }
+
+        // The slide arrives with the renderer that can perform it: the three words refused a round
+        // earlier are in the table now, and a name that says "glide" gets a real one.
+        let glided = auto_recipe("Glide Bass").expect("glide is a move and bass is a sound");
+        assert_eq!(glided.get("wave").unwrap().render(), "\"saw\"");
+        match glided.get("glide") {
+            Some(Json::Obj(fields)) => {
+                assert_eq!(fields.len(), 1);
+                assert!(fields.iter().any(|(k, v)| k == "time" && matches!(v, Json::Num(n) if *n == 0.08)));
+            }
+            other => panic!("a glide bass should carry a glide, got {other:?}"),
+        }
+        assert!(glided.get("arp").is_none(), "sliding into a note is not repeating it");
 
         // A filter word with no sound word keeps the synth's own tone, so the filter is the only
         // thing the recipe chose.
