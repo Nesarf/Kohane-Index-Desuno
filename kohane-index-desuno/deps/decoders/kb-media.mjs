@@ -35,7 +35,7 @@ const isStr = (v) => typeof v === "string";
 // voices keyed by MIDI number, so the notes are hits rather than pitches and this renderer skips
 // the lane instead of playing it as a pitched noise burst. The kit itself travels beside the score
 // (the .kbm names it), so the field is a mark, not a path.
-const INSTRUMENT_KEYS = new Set(["wave", "adsr", "gain", "pan", "sampler"]);
+const INSTRUMENT_KEYS = new Set(["wave", "adsr", "gain", "pan", "sampler", "filter", "arp", "glide"]);
 const ADSR_KEYS = new Set(["a", "d", "s", "r"]);
 
 /**
@@ -44,10 +44,17 @@ const ADSR_KEYS = new Set(["a", "d", "s", "r"]);
  * with the score's own wave and envelope. An object that asks for anything else is refused here
  * rather than ignored: silently dropping a field would change the sound while claiming it played
  * what was written.
+ *
+ * `filter`, `arp` and `glide` are the three a `.kbi` recipe could already carry. Only their shape
+ * is checked here; the numbers inside are checked by the synth when the part is rendered, because
+ * copying the filter's cutoff and slope rules into a second place is how two readers start
+ * disagreeing about what a valid filter is.
  */
 function parseInstrument(name, raw) {
   const where = `instruments["${name}"]`;
-  if (isStr(raw)) return { name: raw, wave: null, adsr: null, gain: 1, pan: 0, sampler: null };
+  if (isStr(raw)) {
+    return { name: raw, wave: null, adsr: null, gain: 1, pan: 0, sampler: null, filter: null, arp: null, glide: null };
+  }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`not a kohane score (${where} is neither an instrument name nor a parameter set)`);
   }
@@ -99,7 +106,19 @@ function parseInstrument(name, raw) {
     }
     sampler = raw.sampler;
   }
-  return { name: null, wave, adsr, gain, pan, sampler };
+  const optionalObject = (key) => {
+    if (raw[key] === undefined || raw[key] === null) return null;
+    if (typeof raw[key] !== "object" || Array.isArray(raw[key])) {
+      throw new Error(`not a kohane score (${where}.${key} is not an object)`);
+    }
+    return raw[key];
+  };
+  return {
+    name: null, wave, adsr, gain, pan, sampler,
+    filter: optionalObject("filter"),
+    arp: optionalObject("arp"),
+    glide: optionalObject("glide"),
+  };
 }
 
 function envelope(kind) {
@@ -275,7 +294,7 @@ export function renderKbs(buf, options = {}) {
   let frames = 0;
   for (const [name, notes] of lanes) {
     const inst = score.instruments[name] === undefined
-      ? { name: null, wave: null, adsr: null, gain: 1, pan: 0, sampler: null }
+      ? { name: null, wave: null, adsr: null, gain: 1, pan: 0, sampler: null, filter: null, arp: null, glide: null }
       : parseInstrument(name, score.instruments[name]);
     const { panL, panR } = panCoeffs(inst.pan);
     if (inst.sampler) {
@@ -296,6 +315,13 @@ export function renderKbs(buf, options = {}) {
       notes: notes.map(({ part: _part, ...rest }) => rest),
       wave: inst.wave || score.wave,
       adsr: inst.adsr || score.adsr,
+      // The lane's own filter, step and slide, falling back to the score's - the same two levels the
+      // synth reads. A part that declares one is rendered with it; the receipt's four-field
+      // instrument stays as it was because these three are optional layers whose only proof is the
+      // samples.
+      filter: inst.filter || score.filter,
+      arp: inst.arp || score.arp,
+      glide: inst.glide || score.glide,
     });
     if (rendered.frames > frames) frames = rendered.frames;
     parts.push({ name, notes: notes.length, instrument: inst, frames: rendered.frames, peaks: rendered.peaks, panL, panR, samples: rendered.samples });

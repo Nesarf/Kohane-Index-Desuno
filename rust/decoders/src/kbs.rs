@@ -22,6 +22,14 @@ pub struct LaneOut {
     pub gain: f64,
     pub pan: f64,
     pub sampler: Option<String>,
+    /// The three fields that used to be a `.kbi` recipe's alone. A lane that declares one is
+    /// rendered with it. They stay out of the receipt's four-field instrument on purpose: wave,
+    /// adsr, gain and pan are always there and always mean the same thing, while these three are
+    /// optional layers whose only proof is the samples - a judge compares the render with and
+    /// without one rather than reading a field back.
+    pub filter: Option<Json>,
+    pub arp: Option<Json>,
+    pub glide: Option<Json>,
     pub frames: usize,
     pub peak_min: f64,
     pub peak_max: f64,
@@ -94,7 +102,13 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
             Json::Obj(_) => m.get(name),
             _ => None,
         });
-        let (instrument_name, wave, adsr, gain, pan, sampler) = instrument_of(raw);
+        let part = instrument_of(raw);
+        let instrument_name = part.name.clone();
+        let wave = part.wave.clone();
+        let adsr = part.adsr.clone();
+        let gain = part.gain;
+        let pan = part.pan;
+        let sampler = part.sampler.clone();
         let (pan_l, pan_r) = pan_coeffs(pan);
         let notes_here = &lane_notes[i];
 
@@ -112,6 +126,9 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
                 gain,
                 pan,
                 sampler: Some(kit.clone()),
+                filter: part.filter.clone(),
+                arp: part.arp.clone(),
+                glide: part.glide.clone(),
                 frames: 0,
                 peak_min: 0.0,
                 peak_max: 0.0,
@@ -133,6 +150,9 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
                 gain,
                 pan,
                 sampler: None,
+                filter: part.filter.clone(),
+                arp: part.arp.clone(),
+                glide: part.glide.clone(),
                 frames: 0,
                 peak_min: 0.0,
                 peak_max: 0.0,
@@ -165,6 +185,18 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
         if let Some(a) = adsr.clone().or_else(|| object_at(score, "adsr")) {
             fields.push(("adsr".to_string(), a));
         }
+        // The three that used to travel only in a `.kbi` recipe. Each falls back to the score's own
+        // field, which is the level the synth reads them at, so a score that states a filter once
+        // applies it to every part that did not declare its own.
+        if let Some(f) = part.filter.clone().or_else(|| object_at(score, "filter")) {
+            fields.push(("filter".to_string(), f));
+        }
+        if let Some(a) = part.arp.clone().or_else(|| object_at(score, "arp")) {
+            fields.push(("arp".to_string(), a));
+        }
+        if let Some(g) = part.glide.clone().or_else(|| object_at(score, "glide")) {
+            fields.push(("glide".to_string(), g));
+        }
         let rendered = synth::synthesize(&Json::Obj(fields))?;
         if rendered.frames > frames {
             frames = rendered.frames;
@@ -178,6 +210,9 @@ pub fn render_kbs(score: &Json) -> Result<RenderOut, String> {
             gain,
             pan,
             sampler: None,
+            filter: part.filter.clone(),
+            arp: part.arp.clone(),
+            glide: part.glide.clone(),
             frames: rendered.frames,
             peak_min: rendered.peak_min,
             peak_max: rendered.peak_max,
@@ -316,24 +351,54 @@ pub fn replay_kbs(score: &Json, sample_rate: u32) -> Result<ReplayOut, String> {
     })
 }
 
-/// What one part's instrument entry says about its sound. A bare string is an instrument name with
-/// no parameters, which is what a patch reference looks like; an absent entry is the same as an
-/// empty one. read_kbs has already refused anything malformed here, so nothing is re-validated.
-fn instrument_of(raw: Option<&Json>) -> (Option<String>, Option<String>, Option<Json>, f64, f64, Option<String>) {
+/// What one part's instrument entry says about its sound.
+///
+/// This carries the same five shaping fields a `.kbi` recipe carries, because the two containers
+/// were claiming one vocabulary while spelling different subsets of it: a part could name a filter
+/// and had nowhere to put one. A bare string is an instrument name with no parameters, which is
+/// what a patch reference looks like; an absent entry is the same as an empty one. read_kbs has
+/// already refused anything malformed here, so nothing is re-validated.
+struct PartSound {
+    name: Option<String>,
+    wave: Option<String>,
+    adsr: Option<Json>,
+    gain: f64,
+    pan: f64,
+    sampler: Option<String>,
+    filter: Option<Json>,
+    arp: Option<Json>,
+    glide: Option<Json>,
+}
+
+fn instrument_of(raw: Option<&Json>) -> PartSound {
+    let empty = PartSound {
+        name: None,
+        wave: None,
+        adsr: None,
+        gain: 1.0,
+        pan: 0.0,
+        sampler: None,
+        filter: None,
+        arp: None,
+        glide: None,
+    };
     match raw {
-        Some(Json::Str(s)) => (Some(s.clone()), None, None, 1.0, 0.0, None),
-        Some(obj @ Json::Obj(_)) => (
-            None,
-            string_at(obj, "wave"),
-            object_at(obj, "adsr"),
-            num_of(obj, "gain").unwrap_or(1.0),
-            num_of(obj, "pan").unwrap_or(0.0),
-            match obj.get("sampler") {
+        Some(Json::Str(s)) => PartSound { name: Some(s.clone()), ..empty },
+        Some(obj @ Json::Obj(_)) => PartSound {
+            name: None,
+            wave: string_at(obj, "wave"),
+            adsr: object_at(obj, "adsr"),
+            gain: num_of(obj, "gain").unwrap_or(1.0),
+            pan: num_of(obj, "pan").unwrap_or(0.0),
+            sampler: match obj.get("sampler") {
                 Some(Json::Str(s)) if !s.is_empty() => Some(s.clone()),
                 _ => None,
             },
-        ),
-        _ => (None, None, None, 1.0, 0.0, None),
+            filter: object_at(obj, "filter"),
+            arp: object_at(obj, "arp"),
+            glide: object_at(obj, "glide"),
+        },
+        _ => empty,
     }
 }
 
@@ -365,6 +430,45 @@ mod tests {
 
     fn lane_named<'a>(out: &'a RenderOut, name: &str) -> &'a LaneOut {
         out.lanes.iter().find(|l| l.name == name).expect("a lane by that name")
+    }
+
+    /// The three a `.kbi` recipe could already carry, and a part could not. Each one has to change
+    /// the samples: a field the renderer accepts and then ignores would change the document while
+    /// leaving the sound alone, which is the failure this shared vocabulary exists to avoid.
+    #[test]
+    fn a_part_can_say_the_three_a_recipe_could() {
+        let render = |inst: &str| {
+            let text = format!(
+                r#"{{"format":"kohane-score","version":1,"title":"shapes","bpm":120,"key":"C",
+                    "sampleRate":8000,"parts":["lead"],
+                    "instruments":{{"lead":{inst}}},
+                    "notes":[{{"t":0,"dur":0.1,"pitch":60}},{{"t":0.1,"dur":0.3,"pitch":67}}]}}"#
+            );
+            render_kbs(&parse(&text).unwrap()).unwrap()
+        };
+        let base = render(r#"{"wave":"saw"}"#);
+        assert!(base.frames > 0);
+        let filtered = render(r#"{"wave":"saw","filter":{"type":"lowpass","cutoff":400,"q":1.2}}"#);
+        let stepped = render(r#"{"wave":"saw","arp":{"rate":0.125,"gate":0.5}}"#);
+        let glided = render(r#"{"wave":"saw","glide":{"time":0.08}}"#);
+        assert_ne!(filtered.left, base.left, "a part's filter did not reach the render");
+        assert_ne!(stepped.left, base.left, "a part's step did not reach the render");
+        assert_ne!(glided.left, base.left, "a part's slide did not reach the render");
+
+        // The score's own field is the level under the part's, exactly as the synth reads it, so a
+        // score that states a filter once renders the same as a part that declares the same one.
+        let at_score = parse(
+            r#"{"format":"kohane-score","version":1,"title":"shapes","bpm":120,"key":"C",
+                "sampleRate":8000,"parts":["lead"],"filter":{"type":"lowpass","cutoff":400,"q":1.2},
+                "instruments":{"lead":{"wave":"saw"}},
+                "notes":[{"t":0,"dur":0.1,"pitch":60},{"t":0.1,"dur":0.3,"pitch":67}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            render_kbs(&at_score).unwrap().left,
+            filtered.left,
+            "the score's filter is the level below the part's"
+        );
     }
 
     #[test]

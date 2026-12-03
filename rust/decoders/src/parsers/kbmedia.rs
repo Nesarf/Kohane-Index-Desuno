@@ -149,9 +149,23 @@ fn parse_instrument(name: &str, raw: &Json) -> Result<(), String> {
                     return Err(format!("not a kohane score (instruments[\"{name}\"].sampler is not a name)"));
                 }
             }
+            // The three a `.kbi` recipe could already say and a part could not. Only the shape is
+            // checked here: the numbers inside are checked by the synth when the part is rendered,
+            // because copying the filter's cutoff and slope rules into a second place is how two
+            // readers start disagreeing about what a valid filter is.
+            "filter" | "arp" | "glide" => {
+                if matches!(v, Json::Null) {
+                    continue;
+                }
+                if !matches!(v, Json::Obj(_)) {
+                    return Err(format!(
+                        "not a kohane score (instruments[\"{name}\"].{k} is not an object)"
+                    ));
+                }
+            }
             other => {
                 return Err(format!(
-                    "not a kohane score (instruments[\"{name}\"] does not take \"{other}\" - a part takes wave, adsr, gain, pan, sampler)"
+                    "not a kohane score (instruments[\"{name}\"] does not take \"{other}\" - a part takes wave, adsr, gain, pan, sampler, filter, arp, glide)"
                 ));
             }
         }
@@ -1153,12 +1167,42 @@ mod tests {
         );
         assert_eq!(
             bad(obj(vec![("room", Json::num(1.0))])),
-            "not a kohane score (instruments[\"a\"] does not take \"room\" - a part takes wave, adsr, gain, pan, sampler)"
+            "not a kohane score (instruments[\"a\"] does not take \"room\" - a part takes wave, adsr, gain, pan, sampler, filter, arp, glide)"
         );
         assert_eq!(
             bad(Json::num(7.0)),
             "not a kohane score (instruments[\"a\"] is neither an instrument name nor a parameter set)"
         );
+
+        // The three a `.kbi` recipe could already say. Only the shape is held here; the numbers
+        // inside belong to the synth, which is the one place that knows what a valid filter is.
+        for key in ["filter", "arp", "glide"] {
+            assert_eq!(
+                bad(obj(vec![(key, Json::num(1.0))])),
+                format!("not a kohane score (instruments[\"a\"].{key} is not an object)")
+            );
+            // Null means the same as absent, which is the rule every other optional field follows.
+            let nulled = read_kbs(&write_kbs(&obj(vec![
+                ("notes", Json::arr(vec![])),
+                ("instruments", obj(vec![("a", obj(vec![(key, Json::Null)]))])),
+            ])));
+            assert!(nulled.is_ok(), "a null {key} should read as no {key}");
+        }
+        let carried = obj(vec![
+            ("notes", Json::arr(vec![])),
+            (
+                "instruments",
+                obj(vec![(
+                    "a",
+                    obj(vec![
+                        ("filter", obj(vec![("type", Json::str("lowpass")), ("cutoff", Json::num(400.0))])),
+                        ("arp", obj(vec![("rate", Json::num(0.125))])),
+                        ("glide", obj(vec![("time", Json::num(0.08))])),
+                    ]),
+                )]),
+            ),
+        ]);
+        assert_eq!(read_kbs(&write_kbs(&carried)).unwrap().get("parts").unwrap().render(), "[\"a\"]");
 
         // `sampler` marks a lane the oscillator cannot make; it is a name, not a path, and a
         // non-name is refused like any other field.

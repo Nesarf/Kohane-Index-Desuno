@@ -3480,6 +3480,30 @@ section("kpb media (stage 3)");
     renderedScore.parts[1].peaks.min === quietMono.peaks.min && renderedScore.parts[1].peaks.max === quietMono.peaks.max,
     JSON.stringify({ parts: renderedScore.parts.map((p) => [p.name, p.instrument.wave, p.peaks]) }));
 
+  // The two containers spell one vocabulary now. A .kbi recipe could say five things and a .kbs
+  // part could say two of them; the three that were missing are the shaping layers. This judge
+  // proves each one reaches the stem rather than being accepted and then dropped, which is what a
+  // field the reader honours and the renderer ignores looks like from the outside.
+  const partNotes = [{ t: 0, dur: 0.1, pitch: 60 }, { t: 0.1, dur: 0.3, pitch: 67 }];
+  const partLayer = (instrument) => media.renderKbs(media.writeKbs({
+    parts: ["lead"], wave: "saw", notes: partNotes,
+    ...(instrument ? { instruments: { lead: instrument } } : {}),
+  }), { sampleRate: 8000 });
+  const plainPart = partLayer(null);
+  const filteredPart = partLayer({ wave: "saw", filter: { type: "lowpass", cutoff: 400, q: 1.2 } });
+  const steppedPart = partLayer({ wave: "saw", arp: { rate: 0.125, gate: 0.5 } });
+  const slidPart = partLayer({ wave: "saw", glide: { time: 0.08 } });
+  const sameStem = (a, b) => a.l.length === b.l.length && a.l.every((v, i) => v === b.l[i]);
+  ok("a part can declare the three layers a recipe could, and all three reach the stem",
+    plainPart.l.length > 0 &&
+    !sameStem(filteredPart, plainPart) && !sameStem(steppedPart, plainPart) && !sameStem(slidPart, plainPart),
+    JSON.stringify({
+      frames: plainPart.l.length,
+      filter: filteredPart.parts[0].peaks,
+      step: steppedPart.parts[0].peaks,
+      glide: slidPart.parts[0].peaks,
+    }));
+
   const loudPan = mixForPan.panCoeffs(-0.6);
   const quietPan = mixForPan.panCoeffs(0.7);
   const glL = 0.5 * loudPan.panL;
@@ -7490,6 +7514,42 @@ section("rust cross-check");
           rust: r && { frames: r.frames, md5: r.samplesMd5, peaks: r.peaks },
           digestMatches: !!r && r.samplesMd5 === jsDigest,
           status: run.status,
+        }));
+    }
+    {
+      // The step layer and the slide are the two the JS side was missing for three rounds, and the
+      // judge that found that lives in the kbs section. This is the other half of the same claim:
+      // one score must render one shape through both engines, so a part's step and a score's slide
+      // mean a single thing rather than two.
+      const layers = {
+        sampleRate: 8000,
+        wave: "saw",
+        adsr: { a: 0.001, d: 0.01, s: 1, r: 0.02 },
+        arp: { rate: 0.125, gate: 0.5 },
+        glide: { time: 0.08 },
+        notes: [
+          { t: 0, dur: 0.1, pitch: 48 },
+          { t: 0.1, dur: 0.3, pitch: 60 },
+        ],
+      };
+      const jsLayers = synthMod.synthesize(layers);
+      const jsLayersDigest = createHash("md5")
+        .update(Buffer.from(jsLayers.samples.buffer, jsLayers.samples.byteOffset, jsLayers.samples.byteLength))
+        .digest("hex");
+      const layersFile = path.join(TMP, "rust-x-synth-layers.json");
+      fs.writeFileSync(layersFile, JSON.stringify(layers));
+      const layersRun = spawnSync(rustBin, ["synth", layersFile], { encoding: "utf8", windowsHide: true });
+      let lr = null;
+      try { lr = layersRun.status === 0 ? JSON.parse(layersRun.stdout) : null; } catch { lr = null; }
+      ok("the rust synth steps and slides to the same shape as the JS side",
+        !!lr && lr.frames === jsLayers.frames &&
+        Math.abs(lr.peaks.min - jsLayers.peaks.min) < 1e-12 &&
+        Math.abs(lr.peaks.max - jsLayers.peaks.max) < 1e-12,
+        JSON.stringify({
+          js: { frames: jsLayers.frames, md5: jsLayersDigest, peaks: jsLayers.peaks },
+          rust: lr && { frames: lr.frames, md5: lr.samplesMd5, peaks: lr.peaks },
+          digestMatches: !!lr && lr.samplesMd5 === jsLayersDigest,
+          status: layersRun.status,
         }));
     }
     {

@@ -257,6 +257,73 @@ function parsePitchEnv(spec) {
   return { amount, time };
 }
 
+// ---------------------------------------------------------------- the step layer and the slide
+//
+// Both are the Rust core's, sentence for sentence, because a score that renders one way through the
+// binary and another way here is two documents wearing one name. `arp` cuts a note into equal pulses
+// at its own pitch; `glide` slides into it from the pitch of the note that was still down. Neither
+// is an arpeggiator in the ordering sense: a JSON score gives every note exactly one pitch.
+
+function parseArp(spec) {
+  if (spec === undefined || spec === null) return null;
+  if (typeof spec !== "object" || Array.isArray(spec)) throw new Error("arp needs { rate, gate }");
+  const rate = spec.rate === undefined ? 0.125 : Number(spec.rate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new Error("arp.rate must be a positive number of seconds per step");
+  }
+  const gate = spec.gate === undefined ? 0.5 : Number(spec.gate);
+  if (!Number.isFinite(gate) || gate <= 0 || gate > 1) {
+    throw new Error("arp.gate must be above 0 and at most 1");
+  }
+  return { rate, gate };
+}
+
+/**
+ * The (start, length) pairs one note occupies once the step layer has cut it. The last step is
+ * shortened rather than allowed past the note it came from, so a stepped note never sounds longer
+ * than the held one it replaced; a note that fits inside a single step is left whole, because `gate`
+ * describes the gap between repeats and a note with no repeat has no gap to leave.
+ */
+function arpSteps(t, dur, arp) {
+  if (!arp) return [[t, dur]];
+  const count = Math.max(1, Math.ceil(dur / arp.rate));
+  if (count === 1) return [[t, dur]];
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const start = t + i * arp.rate;
+    const left = t + dur - start;
+    out.push([start, Math.max(0, Math.min(arp.rate * arp.gate, left))]);
+  }
+  return out;
+}
+
+function parseGlide(spec) {
+  if (spec === undefined || spec === null) return null;
+  if (typeof spec !== "object" || Array.isArray(spec)) throw new Error("glide needs { time }");
+  if (spec.time === undefined) throw new Error("glide needs a time in seconds");
+  const time = Number(spec.time);
+  if (!Number.isFinite(time) || time <= 0) {
+    throw new Error("glide.time must be a positive number of seconds");
+  }
+  return { time };
+}
+
+/**
+ * The pitch each note slides in from, or null where nothing was sounding. The notes are ordered by
+ * onset with a stable sort, and a note glides only from the note immediately before it when that one
+ * had not ended yet: a gap between two notes is silence, and silence is not a pitch to glide from.
+ */
+function glideSources(notes) {
+  const order = notes.map((_, i) => i).sort((a, b) => notes[a].t - notes[b].t);
+  const from = new Array(notes.length).fill(null);
+  for (let w = 1; w < order.length; w++) {
+    const cur = order[w];
+    const prev = order[w - 1];
+    if (notes[prev].t + notes[prev].dur >= notes[cur].t) from[cur] = notes[prev].pitch;
+  }
+  return from;
+}
+
 // ---------------------------------------------------------------- wavetable voices
 const TABLE_FRAME_SIZE = 2048;
 
@@ -510,7 +577,7 @@ export function synthesize(score) {
   const cutoffCeiling = sampleRate * 0.45;
 
   let end = 0;
-  const prepared = notes.map((n, ni) => {
+  const parsed = notes.map((n, ni) => {
     const t = Math.max(0, Number(n.t) || 0);
     const dur = Math.max(0, Number(n.dur) || 0);
     const pitch = Number(n.pitch);
@@ -577,6 +644,33 @@ export function synthesize(score) {
     };
   });
 
+  // The step layer runs after a note is fully parsed, so every field is still the one the note
+  // declared and only the timing is replaced. Every step of one note inherits that note's glide
+  // source, so an arpeggio's pulses do not glide into each other - they are one pitch.
+  const arp = parseArp(score.arp);
+  const glide = parseGlide(score.glide);
+  const glideFrom = glide ? glideSources(parsed) : [];
+  const prepared = [];
+  for (let ni = 0; ni < parsed.length; ni++) {
+    const source = parsed[ni];
+    const from = glide ? glideFrom[ni] : null;
+    for (const [st, sl] of arpSteps(source.t, source.dur, arp)) {
+      prepared.push({
+        ...source,
+        t: st,
+        dur: sl,
+        glide: from === null ? null : { from, time: glide.time },
+      });
+    }
+  }
+  // The end is recomputed from the steps rather than kept from the notes: the layer changes the
+  // timing inside a note, and the score's length has to follow what will actually be rendered.
+  end = 0;
+  for (const n of prepared) {
+    const noteEnd = n.t + n.dur + env.r;
+    if (noteEnd > end) end = noteEnd;
+  }
+
   const frames = Math.ceil(end * sampleRate);
   const samples = new Float64Array(frames);
   for (const n of prepared) {
@@ -625,8 +719,16 @@ export function synthesize(score) {
       const level = envelopeAt(env, local, n.dur) * n.vel;
       if (level === 0 && t > n.t + n.dur) continue;
       // The pitch ramp is applied to the oscillator's step, so the phase stays continuous across
-      // the sweep and the note never clicks when the frequency jumps at the start.
-      const step = pe ? n.step * (1 + pe.amount * pitchEnvAt(local, pe.time)) : n.step;
+      // the sweep and the note never clicks when the frequency jumps at the start. A glide replaces
+      // the resting frequency while it lasts and then stops existing, which is what makes a glided
+      // note indistinguishable from a plain one after the slide; the pitch envelope multiplies on
+      // top of either, because it is a ratio and a glide is an absolute pitch.
+      let base = n.step;
+      if (n.glide && local < n.glide.time) {
+        const p = local / n.glide.time;
+        base = pitchHz(n.glide.from + (n.pitch - n.glide.from) * p) / sampleRate;
+      }
+      const step = pe ? base * (1 + pe.amount * pitchEnvAt(local, pe.time)) : base;
       let wv;
       if (n.tbl) {
         // The morph axis is read per frame when a lane drives it: that is what turns one held note
