@@ -1,8 +1,10 @@
 # "湯の岡" — an oriental trance in 256 bars
 
-The first piece KID renders at length: **148 BPM, 256 bars, 415.1 s of score and 418.3 s of audio**
-(the extra three seconds are the reverb and delay tails). 148 rather than 150 because the reference
-sets measure 147.7 by onset autocorrelation — see the comparison section below. Built by
+The first piece KID renders at length: **150 BPM, 256 bars, 409.6 s of score and 412.8 s of audio**
+(the extra three seconds are the reverb and delay tails). 150 is the tempo it was asked for. An
+earlier version ran at 148 because the two reference mixes measure 147.7 by onset autocorrelation,
+and that was a change the specification had not asked for: the measurement describes those mixes,
+not this piece. Both numbers stay in the comparison section below, and the piece is 150. Built by
 `tools/tranche-build.mjs` from KID's own decoders — no plugin, no DAW, no external renderer.
 
 ## Why these notes
@@ -18,17 +20,17 @@ solo over that pentatonic is narrower and older than the riff it replaces.
 
 ## The shape
 
-| section | bars | at 148 BPM | what happens |
+| section | bars | at 150 BPM | what happens |
 | --- | --- | --- | --- |
-| intro | 0–23 | 38.9 s | pad and open hats, no kick |
-| groove | 24–39 | 25.9 s | kick and clap arrive, offbeat bass on the back half |
-| build 1 | 40–55 | 25.9 s | sixteenth hats, bass in, arpeggio doubles |
-| drop 1 | 56–103 | 77.8 s | full groove, lead riff, crash every eight bars |
-| breakdown | 104–135 | 51.9 s | drums out, solo over miyako-bushi, heartbeat in the last eight bars |
-| build 2 | 136–159 | 38.9 s | kick returns under a snare roll that thickens with the section |
-| drop 2 | 160–207 | 77.8 s | lead an octave up, bass into sixteenths, snare roll into the outro |
-| outro | 208–231 | 38.9 s | drums thin out, pad continues |
-| tail | 232–255 | 38.9 s | pad fades, nothing else |
+| intro | 0–23 | 38.4 s | pad and open hats, no kick |
+| groove | 24–39 | 25.6 s | kick and clap arrive, offbeat bass on the back half |
+| build 1 | 40–55 | 25.6 s | sixteenth hats, bass in, arpeggio doubles |
+| drop 1 | 56–103 | 76.8 s | full groove, lead riff, crash every eight bars |
+| breakdown | 104–135 | 51.2 s | drums out, solo over miyako-bushi, heartbeat in the last eight bars |
+| build 2 | 136–159 | 38.4 s | kick returns under a snare roll that thickens with the section |
+| drop 2 | 160–207 | 76.8 s | lead an octave up, bass into sixteenths, snare roll into the outro |
+| outro | 208–231 | 38.4 s | drums thin out, pad continues |
+| tail | 232–255 | 38.4 s | pad fades, nothing else |
 
 ## Voices and what renders them
 
@@ -97,8 +99,10 @@ applied, and the three-note overlap in the breakdown momentarily reaches it ther
 gain of 0.40, the solo bus at 0.85 and the master at 0.78 it contributes about 0.35 to the mix, so
 the clamp never reaches the file. The other seven stems are below 0.95 before their gains.
 
-The first render's wav is 72,814,436 bytes (412.78 s, 44.1 kHz, 16-bit stereo); the final build is
-73,791,028 bytes and 418.32 s, which is the figure every later table in this file uses. Packed through the ADPCM
+The wav is 72,814,436 bytes (412.78 s, 44.1 kHz, 16-bit stereo), which is the figure every later
+table in this file uses. Those bytes double as this round's own check on the tempo: the build ran at
+150 first, then at 148 for a few rounds, and coming back to 150 reproduces the original first render
+exactly - the same wav and the same 412.78 s. Packed through the ADPCM
 tier it becomes 18,310,276 bytes — **25.1 %**, which is what 16-bit to 4-bit costs and matches the
 figure `piece-3` reported for the same reason.
 
@@ -110,7 +114,8 @@ piece on its first drop.
 
 **Tempo.** Both sets come back at **147.7 BPM** from onset autocorrelation, and the piece's own drop
 reads 152 against a nominal 150 (the autocorrelation favours the half-beat, which is why a 150 BPM
-render reports 152). The piece was written at 148 after that measurement.
+render reports 152). The piece is 150, which is what it was asked for. An earlier build was written
+at 148 after that measurement, and that was the measurement being read as an instruction.
 
 **Where the energy sits.** This is the number a single square-wave bass gets wrong, and it is not a
 matter of taste:
@@ -166,7 +171,7 @@ bundle is sealed with this installation's key and nothing outside `lib/core.mjs`
 
 | | |
 | --- | --- |
-| source | the rendered wav, 73,791,028 bytes, plus the 11,415,618 bytes of kit samples the piece plays |
+| source | the rendered wav, 72,814,436 bytes, plus the 11,415,618 bytes of kit samples the piece plays |
 | audio | `tranche.kba`, 18,555,855 bytes — 25.2% of the wav, the ADPCM tier |
 | score | `tranche.kbs`, 831,822 bytes, 9,699 notes in 8 parts, each part with its own sound |
 | mix | `tranche.kbm`, 1,267 bytes, 8 tracks over 4 buses, master gain 0.78 |
@@ -233,7 +238,7 @@ do was read a score kohane itself wrote. It only knew `.mid`.
 the panel hands numbers to a bitmap and has no business knowing what a bar is. The two shapes differ
 on four axes: the container stores seconds, a pitch and a 0..1 velocity in one flat list, while the
 panel draws ticks under a `ppq`, a note out of 127, and separate lanes. ppq 960 is this side's choice,
-which makes the arithmetic checkable — at 148 BPM one second is 2368 ticks.
+which makes the arithmetic checkable — at 150 BPM one second is 2400 ticks.
 
 The lanes are cut by the `part` a note names. A note used to be `{t, dur, pitch, vel}` with nothing
 to attach it to a lane, so the container held the lead line alone while the header listed names that
@@ -250,8 +255,8 @@ says which part it played rather than leaving the reader to assume it was everyt
 | | |
 | --- | --- |
 | title | tranche - an oriental trance in 256 bars |
-| ppq / tempo | 960 / 148 |
-| lastTick | 983,232 → 415.216 s |
+| ppq / tempo | 960 / 150 |
+| lastTick | 983,232 → 409.68 s |
 | lanes | 7 — `lead` 816, `bassSub` 960, `bassBody` 960, `bassClick` 960, `pad` 768, `arp` 960, `solo` 192 |
 | notes | 5,616, from pitch 22 to 108 |
 | first note | tick 215,040, 441.6 ticks long, velocity 43, in `lead` |
@@ -299,9 +304,9 @@ same peak normalisation:
 
 | | |
 | --- | --- |
-| frames | 18,447,746, equal on both sides |
+| frames | 18,203,598, equal on both sides |
 | largest difference | 1 unit of 16-bit |
-| samples differing by more than 1 | 0 of 36,895,492 |
+| samples differing by more than 1 | 0 of 36,407,196 |
 
 That one unit is the quantisation the comparison itself introduces. The two containers are therefore
 not a description of this piece: they are enough to reproduce it.

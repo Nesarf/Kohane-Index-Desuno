@@ -2160,7 +2160,7 @@ section("the piece's containers");
   ok("the score reads back with every part and note the build wrote",
     kbsRead.status === 0 && kbsRead.doc !== null && kbsRead.doc.ok === true &&
       Array.isArray(kbsRead.doc.parts) && JSON.stringify(kbsRead.doc.parts) === JSON.stringify(wantParts) &&
-      kbsRead.doc.notes === 9699 && kbsRead.doc.bpm === 148,
+      kbsRead.doc.notes === 9699 && kbsRead.doc.bpm === 150,
     JSON.stringify({ status: kbsRead.status, parts: kbsRead.doc && kbsRead.doc.parts, notes: kbsRead.doc && kbsRead.doc.notes, bpm: kbsRead.doc && kbsRead.doc.bpm, stderr: kbsRead.stderr }));
 
   // The routing is the half of the piece the score cannot say: which lane went to which bus, at what
@@ -2184,14 +2184,14 @@ section("the piece's containers");
 
   // The envelope is the one container that pins the render's length rather than its contents, which
   // is why it is the cheapest check that the piece in the repository is the piece that was rendered.
-  // Its coverage stops two frames short of the frame count, and that is the container being honest
-  // rather than a loss: 64 buckets of 288,246 frames reach 18,447,744, so the last two frames fall
-  // outside every bucket. The check pins the coverage itself, not a claim that it covers all.
+  // Its coverage stops short of the frame count, and that is the container being honest rather than
+  // a loss: 64 buckets of 284,431 frames reach 18,203,584, so the last fourteen frames fall outside
+  // every bucket. The check pins the coverage itself, not a claim that it covers all.
   const kbwRead = ask("kbw", { path: path.join(dir, "tranche.kbw") });
-  ok("its envelope still covers the 18,447,746 frames the build rendered",
+  ok("its envelope still covers the 18,203,598 frames the build rendered",
     kbwRead.status === 0 && kbwRead.doc !== null && kbwRead.doc.ok === true &&
-      kbwRead.doc.frames === 18447746 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
-      kbwRead.doc.coverage === 18447744 && kbwRead.doc.bucketSize === 288246,
+      kbwRead.doc.frames === 18203598 && Array.isArray(kbwRead.doc.buckets) && kbwRead.doc.buckets.length === 64 &&
+      kbwRead.doc.coverage === 18203584 && kbwRead.doc.bucketSize === 284431,
     JSON.stringify({ status: kbwRead.status, frames: kbwRead.doc && kbwRead.doc.frames, buckets: kbwRead.doc && kbwRead.doc.buckets && kbwRead.doc.buckets.length, coverage: kbwRead.doc && kbwRead.doc.coverage, coversAll: kbwRead.doc && kbwRead.doc.coversAll, stderr: kbwRead.stderr }));
 
   // The sixth container is the one this repository added rather than ported. It exists because the
@@ -2212,13 +2212,13 @@ section("the piece's containers");
       field("waveChannelCount").value === 1 && field("opnaSeconds").value === 30,
     JSON.stringify({ status: kboRead.status, fields: kbo && kbo.fields && kbo.fields.map((f) => [f.key, f.value]), stderr: kboRead.stderr.slice(0, 200) }));
 
-  // The claim that costs something. 288,246 frames per bucket came from the piece rather than from
+  // The claim that costs something. 284,431 frames per bucket came from the piece rather than from
   // the default table, so a writer that invented defaults would read `changed: false` here - and
   // the same three numbers must be the ones the envelope actually carries, read back from a
   // different container through a different code path.
   const bucketField = field("waveBucketFrames");
   ok("and the one condition the build moved says it moved, and agrees with the envelope it wrote",
-    bucketField.value === 288246 && bucketField.default === 512 && bucketField.changed === true &&
+    bucketField.value === 284431 && bucketField.default === 512 && bucketField.changed === true &&
       kbwRead.doc && kbwRead.doc.bucketSize === bucketField.value &&
       kbwRead.doc.sampleRate === field("sampleRate").value &&
       kbwRead.doc.channelCount === field("waveChannelCount").value,
@@ -2307,7 +2307,7 @@ section("the piece's containers");
   const opFile = opRun({ path: path.join(dir, "tranche.kbo") });
   ok("and reading the piece's file through the op lands on the conditions it states",
     opFile.status === 0 && opFile.doc !== null && opFile.doc.ok === true && opFile.doc.source === "file" &&
-      opOf(opFile.doc, "waveBucketFrames").value === 288246 && opOf(opFile.doc, "waveBucketFrames").changed === true,
+      opOf(opFile.doc, "waveBucketFrames").value === 284431 && opOf(opFile.doc, "waveBucketFrames").changed === true,
     JSON.stringify({ status: opFile.status, source: opFile.doc && opFile.doc.source, bucket: opOf(opFile.doc, "waveBucketFrames") }));
 
   // The one number that cannot be read out of the table where it is documented: a tool schema is a
