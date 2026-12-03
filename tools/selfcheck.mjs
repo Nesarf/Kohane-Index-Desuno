@@ -6144,6 +6144,75 @@ section("rust cross-check");
 {
   const rustBin = RUST_BIN;
   if (fs.existsSync(rustBin)) {
+    // ------------------------------------------------ matroska: one document, two readers
+    // Four format readers are moving out of the JS deps tree one at a time, and a reader only one
+    // side owns cannot be judged at all. So this builds one EBML document by hand and hands the same
+    // bytes to both, comparing the answer field by field rather than as a digest - a digest says the
+    // two differ without saying where, and the failure worth catching here is a key one side simply
+    // leaves out, which a digest over a canonical form would hide.
+    {
+      const el = (id, body) => Buffer.concat([Buffer.from(id), Buffer.from([0x80 | body.length]), body]);
+      const f64 = (n) => { const b = Buffer.alloc(8); b.writeDoubleBE(n); return b; };
+      const webm = Buffer.concat([
+        el([0x1a, 0x45, 0xdf, 0xa3], Buffer.concat([
+          el([0x42, 0x82], Buffer.from("webm")),
+          el([0x42, 0x87], Buffer.from([4])),
+        ])),
+        el([0x18, 0x53, 0x80, 0x67], Buffer.concat([
+          el([0x15, 0x49, 0xa9, 0x66], Buffer.concat([
+            el([0x2a, 0xd7, 0xb1], Buffer.from([0x0f, 0x42, 0x40])), // TimecodeScale 1,000,000 ns
+            el([0x44, 0x89], f64(2500)),                             // Duration in scale units, so 2.5 s
+          ])),
+          el([0x16, 0x54, 0xae, 0x6b], el([0xae], Buffer.concat([
+            el([0xd7], Buffer.from([1])),
+            el([0x83], Buffer.from([2])),                             // track type 2 is audio
+            el([0x86], Buffer.from("A_OPUS")),
+            el([0xe1], Buffer.concat([
+              el([0xb5], f64(48000)),
+              el([0x9f], Buffer.from([2])),
+            ])),
+          ]))),
+        ])),
+      ]);
+      const webmFile = path.join(TMP, "rust-x.webm");
+      fs.writeFileSync(webmFile, webm);
+
+      const { readMatroska } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "matroska.mjs")).href);
+      const jsMt = readMatroska(webmFile);
+      const { run: mtRun, out: mtOut } = rustOp("library_audio", "matroska", { path: webmFile });
+      ok("the rust matroska reader runs on the shared EBML document",
+        mtRun.status === 0 && !!mtOut && mtOut.container === "matroska",
+        JSON.stringify({ status: mtRun.status, error: mtRun.error && mtRun.error.message, container: mtOut && mtOut.container }));
+
+      // Every field an index would actually use, compared one at a time. These keys are the contract
+      // between the two readers; a value that differs is a bug in one of them, and a value only one
+      // side reports is a bug in the contract.
+      const mtFields = [
+        ["docType", (r) => r.docType],
+        ["docTypeVersion", (r) => r.docTypeVersion],
+        ["durationSec", (r) => r.info && r.info.durationSec],
+        ["timecodeScaleNs", (r) => r.info && r.info.timecodeScaleNs],
+        ["tracks.length", (r) => (r.tracks || []).length],
+        ["tracks[0].number", (r) => r.tracks && r.tracks[0] && r.tracks[0].number],
+        ["tracks[0].type", (r) => r.tracks && r.tracks[0] && r.tracks[0].type],
+        ["tracks[0].codec", (r) => r.tracks && r.tracks[0] && r.tracks[0].codec],
+        ["tracks[0].sampleRate", (r) => r.tracks && r.tracks[0] && r.tracks[0].sampleRate],
+        ["tracks[0].channels", (r) => r.tracks && r.tracks[0] && r.tracks[0].channels],
+        ["decoded", (r) => r.decoded],
+      ];
+      const mtDiffs = [];
+      if (mtOut) {
+        for (const [name, get] of mtFields) {
+          const a = get(jsMt);
+          const b = get(mtOut);
+          if (a !== b) mtDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
+        }
+      }
+      ok("the two matroska readers say the same thing about one document (field by field)",
+        mtOut !== null && mtDiffs.length === 0,
+        mtOut === null ? "the rust reader gave no answer to compare" : (mtDiffs.join("; ") || "every field agrees"));
+    }
+
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
     // the same PCM recipe the rust fixture uses: both sides encode these exact bytes
     const n = 4096;
