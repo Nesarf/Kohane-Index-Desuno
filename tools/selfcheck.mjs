@@ -6046,6 +6046,99 @@ section("daw project");
   }
 }
 
+// ---------------------------------------------------------------- linux portable build
+section("linux portable build");
+{
+  // A cross build answers a question no local build can: whether any of this code is Windows-only.
+  // What it cannot do is decide for a machine that has not arranged for it, so this section reports
+  // skipped when the toolchain is not set up - the same rule the corpus judges follow. What it never
+  // does is pass without having built something, which is the difference between a judge and a note.
+  const muslTarget = "x86_64-unknown-linux-musl";
+  const exeSuffix = process.platform === "win32" ? ".exe" : "";
+  const cargoExe = (() => {
+    if (process.env.KOHANE_CARGO) return process.env.KOHANE_CARGO;
+    const probe = spawnSync(process.platform === "win32" ? "where" : "which", ["cargo"], { encoding: "utf8", windowsHide: true });
+    const hit = String((probe && probe.stdout) || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+    if (probe && probe.status === 0 && hit) return hit;
+    const fallback = path.join(process.env.USERPROFILE || process.env.HOME || "", ".cargo", "bin", "cargo" + exeSuffix);
+    return fs.existsSync(fallback) ? fallback : null;
+  })();
+  const rustupExe = cargoExe ? path.join(path.dirname(cargoExe), "rustup" + exeSuffix) : null;
+  // A toolchain can live beside cargo instead of in the home directory, which is how this machine is
+  // arranged: rustup then needs RUSTUP_HOME or it looks in a directory that is not there and answers
+  // an empty target list, so a judge that forgot the variable would report skipped on a machine where
+  // the target is installed. Take the environment when it is set, infer the sibling directory
+  // otherwise, and let a machine with neither report skipped.
+  const rustEnv = { ...process.env };
+  if (cargoExe) {
+    if (!rustEnv.CARGO_HOME) rustEnv.CARGO_HOME = path.resolve(path.dirname(cargoExe), "..");
+    if (!rustEnv.RUSTUP_HOME) {
+      const beside = path.resolve(path.dirname(cargoExe), "..", "..", "rustup");
+      if (fs.existsSync(beside)) rustEnv.RUSTUP_HOME = beside;
+    }
+  }
+  const targets = rustupExe && fs.existsSync(rustupExe)
+    ? String(spawnSync(rustupExe, ["target", "list", "--installed"], { encoding: "utf8", windowsHide: true, env: rustEnv }).stdout || "")
+      .split(/\r?\n/).map((s) => s.trim())
+    : [];
+  // No .exe: the target is Linux, so the artefact carries no extension even though cargo ran here.
+  const artefact = path.join(ROOT, "rust", "decoders", "target", muslTarget, "release", "kohane-decoder");
+
+  if (!cargoExe || !targets.includes(muslTarget)) {
+    ok("the decoder crate builds for linux (skipped: no cargo, or the target is not installed)", true, "skipped");
+    ok("the linux binary says what the Windows one says (skipped: nothing built)", true, "skipped");
+  } else {
+    // rust-lld is the linker a musl cross build needs here, and it ships inside the toolchain: without
+    // it cargo looks for `cc`, which a Windows machine does not have, and the build stops after the
+    // library. Setting the variable is the whole difference between a failed build and a finished one.
+    const rustcExe = path.join(path.dirname(cargoExe), "rustc" + exeSuffix);
+    const print = (flag) => String(spawnSync(rustcExe, ["--print", flag], { encoding: "utf8", windowsHide: true, env: rustEnv }).stdout || "").trim();
+    const sysroot = print("sysroot");
+    const hostTriple = print("host-tuple");
+    const rustLld = sysroot
+      ? path.join(sysroot, "lib", "rustlib", hostTriple, "bin", "rust-lld" + exeSuffix)
+      : null;
+    const buildEnv = { ...rustEnv };
+    if (rustLld && fs.existsSync(rustLld)) buildEnv["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] = rustLld;
+    const build = spawnSync(cargoExe, [
+      "build", "--release", "--target", muslTarget,
+      "--manifest-path", path.join(ROOT, "rust", "decoders", "Cargo.toml"),
+    ], { encoding: "utf8", windowsHide: true, env: buildEnv, timeout: 600000 });
+    // The four bytes are the claim: a Windows PE starts with MZ, an ELF with 0x7f ELF, so reading them
+    // answers "did the target take" without trusting the exit status alone.
+    const head = fs.existsSync(artefact) ? fs.readFileSync(artefact).subarray(0, 4) : null;
+    const isElf = Boolean(head && head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46);
+    const bytes = isElf ? fs.statSync(artefact).size : null;
+    ok("the decoder crate cross-builds for linux, and what comes out is an ELF rather than a Windows PE",
+      build.status === 0 && isElf && bytes > 1_000_000,
+      JSON.stringify({ status: build.status, elf: isElf, bytes, stderr: String(build.stderr || "").slice(-300) }));
+
+    // The second half is the one a compile cannot answer. wsl -l -q answers in UTF-16LE, and /tmp is a
+    // tmpfs that does not survive an idling instance, so the copy and the run have to share one call.
+    const wslRaw = spawnSync("wsl", ["-l", "-q"], { encoding: "buffer", windowsHide: true });
+    const distro = wslRaw && wslRaw.stdout
+      ? wslRaw.stdout.toString("utf16le").replace(/\0/g, "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0]
+      : "";
+    if (!isElf || !distro) {
+      ok("the linux binary says what the Windows one says (skipped: no linux host reachable)", true, "skipped");
+    } else {
+      const mntPath = "/mnt/" + artefact[0].toLowerCase() + artefact.slice(2).replace(/\\/g, "/");
+      const winCaps = spawnSync(RUST_BIN, ["capabilities"], { encoding: "utf8", windowsHide: true });
+      const run = spawnSync("wsl", ["-d", distro, "--", "bash", "-lc",
+        `cp '${mntPath}' /tmp/kid-portable && chmod +x /tmp/kid-portable && /tmp/kid-portable capabilities`,
+      ], { encoding: "utf8", windowsHide: true, timeout: 120000 });
+      const same = String(run.stdout || "").trim() === String(winCaps.stdout || "").trim();
+      ok("the linux binary says what the Windows one says, capability for capability",
+        run.status === 0 && same && String(winCaps.stdout || "").length > 100,
+        JSON.stringify({
+          distro, status: run.status, identical: same,
+          windowsBytes: String(winCaps.stdout || "").length, linuxBytes: String(run.stdout || "").length,
+          stderr: String(run.stderr || "").slice(-300),
+        }));
+    }
+  }
+}
+
 // ---------------------------------------------------------------- rust cross-check
 section("rust cross-check");
 {
