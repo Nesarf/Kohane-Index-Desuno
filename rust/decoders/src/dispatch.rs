@@ -54,6 +54,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "kbw") => dispatch_kbw(params),
         ("library_audio", "kbm") => dispatch_kbm(params),
         ("library_audio", "mix") => dispatch_mix(params),
+        ("library_audio", "matroska") => dispatch_matroska(params),
         ("library_audio", "peaks") => dispatch_peaks(params),
         ("library_audio", "sweep") => dispatch_sweep(params),
         ("library_audio", "export") => dispatch_export(params),
@@ -803,6 +804,34 @@ fn dispatch_kbi_write_back(params: &Json, source: &str) -> Json {
 // op=peaks: one audio file's wave envelope. The key order is the JS side's `Object.assign({op,
 // buckets}, measured)`, because the cross-check compares the two answers as strings - a field out of
 // order reads as a difference even when the numbers agree.
+// op=matroska read: the container's own description of its tracks, not its frames. The success shape
+// is the JS reader's shape key for key, because a cross-engine judge compares these two answers over
+// one file and a field only one side reports is how such a judge quietly stops comparing anything.
+// The failure path differs on purpose: the JS reader throws and the tool layer catches, while this
+// returns {ok:false, error} because a dispatch arm cannot throw across the boundary.
+fn dispatch_matroska(params: &Json) -> Json {
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("error", Json::str("matroska needs a path")),
+        ]);
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("error", Json::str(format!("cannot read {}: {}", path, e))),
+            ])
+        }
+    };
+    match crate::matroska::read_matroska(&bytes, None) {
+        Ok(v) => v,
+        Err(e) => Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::str(e))]),
+    }
+}
+
 fn dispatch_peaks(params: &Json) -> Json {
     let path = str_arg(params, "path");
     if path.is_empty() {

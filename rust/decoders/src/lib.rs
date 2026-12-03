@@ -15,6 +15,7 @@ pub mod kbo;
 pub mod kbs;
 pub mod kpb;
 pub mod lm4render;
+pub mod matroska;
 pub mod md5;
 pub mod mix;
 pub mod parsers;
