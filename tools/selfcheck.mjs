@@ -4447,6 +4447,33 @@ section("kbi preset conversion");
     !!quietReceipt && quietReceipt.ok === true && !!quietDoc && quietDoc.recipe === undefined,
     JSON.stringify({ recipe: quietDoc && quietDoc.recipe }));
 
+  // A word that names a playing style puts a step in the recipe, and that step is the part which
+  // makes the name true: the preset is played as a repeated note instead of one held one. This is
+  // the end-to-end version of the rule - convert from the name, then play what came out.
+  const arpFile = path.join(TMP, "arp-bass.fxp");
+  fs.writeFileSync(arpFile, makeFxp("ARP Psycho Bass", "syl1", 32));
+  const arpOut = path.join(TMP, "arp-bass.kbi");
+  const arpArgsPath = path.join(TMP, "arp-args.json");
+  fs.writeFileSync(arpArgsPath, JSON.stringify({ source: arpFile, out: arpOut, recipe: "auto" }));
+  spawnSync(RUST_BIN, ["op", "library_audio", "kbi", arpArgsPath], { encoding: "utf8", windowsHide: true });
+  let arpDoc = null;
+  try { arpDoc = kbiMod.readKbi(fs.readFileSync(arpOut)); } catch { arpDoc = null; }
+  const arpScorePath = path.join(TMP, "arp-score.json");
+  fs.writeFileSync(arpScorePath, JSON.stringify({
+    sampleRate: 8000, instrument: arpOut.replace(/\\/g, "/"), notes: [{ t: 0, dur: 0.5, pitch: 45 }],
+  }));
+  const arpPlay = spawnSync(RUST_BIN, ["synth", arpScorePath], { encoding: "utf8", windowsHide: true });
+  let arpReceipt = null;
+  try { arpReceipt = JSON.parse(arpPlay.stdout); } catch { arpReceipt = null; }
+  ok("a preset named as a playing style is played as one, not as a held note",
+    !!(arpDoc && arpDoc.recipe && arpDoc.recipe.arp) && arpPlay.status === 0 &&
+    !!arpReceipt && arpReceipt.notes >= 2,
+    JSON.stringify({
+      step: arpDoc && arpDoc.recipe && arpDoc.recipe.arp,
+      status: arpPlay.status,
+      notes: arpReceipt && arpReceipt.notes,
+    }));
+
   // The real corpora, where present: the Sylenth1 preset library and the FabFilter presets.
   const sylDir = "D:/Sylenth1";
   if (fs.existsSync(sylDir)) {

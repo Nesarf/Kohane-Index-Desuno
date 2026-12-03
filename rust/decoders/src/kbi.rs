@@ -302,10 +302,14 @@ pub struct BatchFacts {
 /// `gain`, `pan` - which is why this is a merge rather than a translator. What the score does not
 /// say, the recipe says; what the score does say wins, because a score that named a wave meant it.
 ///
-/// Only `wave` and `adsr` travel. Those two are what `synth::synthesize` reads as score-wide
-/// defaults. `gain` and `pan` in a recipe describe a part inside a multi-part `.kbs`; a JSON score
-/// sets them per note or not at all, so carrying them here would put a number where nothing reads
-/// it - and a default nobody reads is the kind of field that later looks like it works.
+/// Only `wave`, `adsr` and `arp` travel. Those three are what `synth::synthesize` reads as
+/// score-wide defaults. `gain` and `pan` in a recipe describe a part inside a multi-part `.kbs`; a
+/// JSON score sets them per note or not at all, so carrying them here would put a number where
+/// nothing reads it - and a default nobody reads is the kind of field that later looks like it
+/// works.
+///
+/// `arp` is here for the reason the rule gives: the step layer reads it. Without it a preset named
+/// "ARP Psycho Bass" would be played as one long note, which is not the thing the name describes.
 pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     let own = match score {
         Json::Obj(pairs) => pairs.clone(),
@@ -317,7 +321,7 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
     };
     let mut merged: Vec<(String, Json)> = own.into_iter().filter(|(k, _)| k != "instrument").collect();
     for (key, value) in fillable {
-        if key != "wave" && key != "adsr" {
+        if key != "wave" && key != "adsr" && key != "arp" {
             continue;
         }
         if merged.iter().any(|(k, _)| *k == key) {
@@ -336,9 +340,14 @@ pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
 ///
 /// The words are the corpus's own, counted over 56,194 filenames rather than guessed: `bass` 8,306,
 /// `lead` 7,985, `ld` 5,448, `pluck` 2,812, `pad` 2,787, `arp` 2,771, and the abbreviations this
-/// library leans on (`bs`, `pd`, `pl`, `ba`, `ky`). The order is specific before general, because
-/// "ARP Psycho Bass" is a bass played as an arpeggio and the bass is what decides the sound, while
-/// "ARP Flying Saucer" names nothing but the playing style and gets that.
+/// library leans on (`bs`, `pd`, `pl`, `ba`, `ky`). The order is specific before general: a `stab`
+/// is not a `pad` and a `sub` is not a `bass`.
+///
+/// The sound and the playing style are two lookups, because a name can ask both. "ARP Psycho Bass"
+/// is a bass played as an arpeggio - the bass decides the waveform, the arpeggio decides that the
+/// key repeats - so the recipe carries the first from `RECIPE_HINTS` and the step from `STEP_WORDS`,
+/// and neither cancels the other. An earlier version kept the style as a table row and let the first
+/// match win, which made that name a held note; the judge that caught it is the one below.
 ///
 /// `None` when nothing matches. A default invented for a name that says nothing would be a guess
 /// wearing a reading's clothes, and the `.kbi` it went into would look like it knew.
@@ -349,29 +358,51 @@ pub fn auto_recipe(name: &str) -> Option<Json> {
         .filter(|w| w.len() >= 2)
         .map(str::to_string)
         .collect();
-    for (word, wave, a, d, s, r) in RECIPE_HINTS {
-        if words.iter().any(|w| w == word) {
-            return Some(Json::obj(vec![
-                ("wave", Json::str(*wave)),
-                (
-                    "adsr",
-                    Json::obj(vec![
-                        ("a", Json::num(*a)),
-                        ("d", Json::num(*d)),
-                        ("s", Json::num(*s)),
-                        ("r", Json::num(*r)),
-                    ]),
-                ),
-                ("approximate", Json::str("name")),
-            ]));
-        }
+    let says = |word: &str| words.iter().any(|w| w.as_str() == word);
+    let tone = RECIPE_HINTS.iter().find(|row| says(row.0));
+    let step = STEP_WORDS.iter().any(|word| says(word));
+    if tone.is_none() && !step {
+        return None;
     }
-    None
+    // A name that names only the style still needs a tone to play. Those rows in the table are the
+    // fallback for it, and this default matches them: a sound that repeats is short and bright.
+    let (wave, a, d, s, r) = match tone {
+        Some((_, wave, a, d, s, r)) => (*wave, *a, *d, *s, *r),
+        None => ("square", 0.001, 0.08, 0.20, 0.05),
+    };
+    let mut fields: Vec<(&str, Json)> = vec![
+        ("wave", Json::str(wave)),
+        (
+            "adsr",
+            Json::obj(vec![
+                ("a", Json::num(a)),
+                ("d", Json::num(d)),
+                ("s", Json::num(s)),
+                ("r", Json::num(r)),
+            ]),
+        ),
+    ];
+    if step {
+        fields.push((
+            "arp",
+            Json::obj(vec![("rate", Json::num(STEP_RATE)), ("gate", Json::num(0.5))]),
+        ));
+    }
+    fields.push(("approximate", Json::str("name")));
+    Some(Json::obj(fields))
 }
 
-/// One row per word: the word, the oscillator, and the envelope's four numbers. Specific first:
-/// a `stab` is not a `pad`, a `sub` is not a `bass`, and both of those are decided before the
-/// playing style (`arp`, `seq`) gets a say.
+/// One row per word: the word, the oscillator, the envelope's four numbers. Specific first: a
+/// `stab` is not a `pad`, a `sub` is not a `bass`, and both of those are decided before the playing
+/// style gets a say.
+///
+/// A playing style is not a row in this table. It used to be - `arp` and `seq` sat here with the
+/// other words and the first match won - and that was wrong in a way a judge found: "ARP Psycho
+/// Bass" matched `bass` and came out as a held note, which is the one thing that name says it is
+/// not. The style and the sound answer two different questions and a name can ask both, so the
+/// style lives in `STEP_WORDS` below and the two answers are merged. The rows for `arp` and `seq`
+/// stay here as the fallback tone for a name that names only the style, which is what "ARP Flying
+/// Saucer" is.
 const RECIPE_HINTS: &[(&str, &str, f64, f64, f64, f64)] = &[
     ("sub", "sine", 0.004, 0.30, 0.85, 0.10),
     ("kick", "sine", 0.001, 0.10, 0.00, 0.05),
@@ -399,6 +430,18 @@ const RECIPE_HINTS: &[(&str, &str, f64, f64, f64, f64)] = &[
     ("sfx", "noise", 0.001, 0.30, 0.00, 0.30),
     ("fx", "noise", 0.001, 0.30, 0.00, 0.30),
 ];
+
+/// The words that name a playing style rather than a sound.
+///
+/// Kept apart from `RECIPE_HINTS` because a name can ask both questions at once. "ARP Psycho Bass"
+/// names a bass played as an arpeggio, and neither half may cancel the other: the table answers what
+/// it sounds like, this answers how it is played, and a recipe carries both.
+const STEP_WORDS: &[&str] = &["arp", "seq"];
+
+/// A sixteenth of a 120 BPM bar, in seconds. The name says the sound repeats and does not say how
+/// fast, so this is a choice rather than a reading, and it travels under the same `approximate`
+/// stamp as the rest of the recipe.
+const STEP_RATE: f64 = 0.125;
 
 impl BatchFacts {
     fn empty() -> Self {
@@ -665,18 +708,59 @@ mod tests {
         assert!(merged.get("notes").is_some(), "everything the score said stays");
     }
 
+    /// The step is the one thing a score cannot infer for itself, so it has to travel - and travel
+    /// under the same rule as the rest: the score wins where it speaks.
+    #[test]
+    fn a_recipe_carries_its_step_into_the_score() {
+        let recipe = parse(r#"{"wave":"square","arp":{"rate":0.125,"gate":0.5},"approximate":"name"}"#);
+        let score = parse(r#"{"instrument":"x.kbi","notes":[{"t":0,"dur":0.5,"pitch":60}]}"#);
+        let merged = merge_recipe(&score, &recipe);
+        assert!(
+            matches!(merged.get("arp"), Some(Json::Obj(_))),
+            "the step layer needs a step to read, and only the recipe has one"
+        );
+        assert!(
+            merged.get("approximate").is_none(),
+            "the stamp describes where the tone came from, so it stays in the instrument"
+        );
+
+        let own = parse(r#"{"arp":{"rate":0.25},"notes":[{"t":0,"dur":0.5,"pitch":60}]}"#);
+        let kept = merge_recipe(&own, &recipe);
+        match kept.get("arp") {
+            Some(Json::Obj(fields)) => {
+                assert_eq!(fields.len(), 1, "the score's own step replaced the recipe's");
+            }
+            other => panic!("the score's arp should survive the merge, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_name_suggests_a_tone_and_only_when_it_does() {
-        let bass = auto_recipe("ARP Psycho Bass").expect("the bass word decides, not the playing style");
+        let bass = auto_recipe("ARP Psycho Bass").expect("the bass word decides the waveform");
         assert_eq!(bass.get("wave").unwrap().render(), "\"saw\"");
         assert_eq!(
             bass.get("approximate").unwrap().render(),
             "\"name\"",
             "the recipe says where it came from, so a reader can disagree with it"
         );
+        assert!(
+            matches!(bass.get("arp"), Some(Json::Obj(_))),
+            "the style and the sound are two answers, and this name asks both"
+        );
 
         let arp = auto_recipe("ARP Flying Saucer").expect("an arp with no other word is an arp");
         assert_eq!(arp.get("wave").unwrap().render(), "\"square\"");
+        assert!(
+            matches!(arp.get("arp"), Some(Json::Obj(_))),
+            "a word that names a playing style also says the sound repeats"
+        );
+
+        let plain = auto_recipe("Deep Bass").expect("a bass with no style word is still a bass");
+        assert_eq!(plain.get("wave").unwrap().render(), "\"saw\"");
+        assert!(
+            plain.get("arp").is_none(),
+            "a name that asked only for a sound gets no step it did not ask for"
+        );
 
         let sub = auto_recipe("Deep Sub").expect("sub is checked before the bass family");
         assert_eq!(sub.get("wave").unwrap().render(), "\"sine\"");

@@ -357,6 +357,63 @@ fn parse_pitch_env(spec: Option<&Json>) -> Result<Option<(f64, f64)>, String> {
     Ok(Some((amount, time)))
 }
 
+// ---------------------------------------------------------------- the step layer
+//
+// A preset whose name says `arp` or `seq` is not played as one held note: the key goes down and the
+// sound repeats at a tempo. A JSON score carries no tempo, so the step is given in seconds - 0.125
+// is a sixteenth at 120 BPM, which is the density those two words usually mean.
+//
+// This is a step, and the field is named for it. It cuts each note into equal pulses at that note's
+// own pitch. There is no chord to walk, because a JSON score gives every note exactly one pitch;
+// calling it an arpeggiator would promise an ordering it has nothing to order.
+struct Arp {
+    rate: f64,
+    gate: f64,
+}
+
+fn parse_arp(spec: Option<&Json>) -> Result<Option<Arp>, String> {
+    let spec = match spec {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Obj(_)) => spec.unwrap(),
+        Some(_) => return Err("arp needs { rate, gate }".into()),
+    };
+    let rate = match num_of(spec, "rate") {
+        Some(r) if r.is_finite() && r > 0.0 => r,
+        Some(_) => return Err("arp.rate must be a positive number of seconds per step".into()),
+        None => 0.125,
+    };
+    let gate = match num_of(spec, "gate") {
+        Some(g) if g.is_finite() && g > 0.0 && g <= 1.0 => g,
+        Some(_) => return Err("arp.gate must be above 0 and at most 1".into()),
+        None => 0.5,
+    };
+    Ok(Some(Arp { rate, gate }))
+}
+
+/// The (start, length) pairs one note occupies once the step layer has cut it.
+///
+/// Two boundaries are held. The last step is shortened rather than allowed past the note it came
+/// from, so a stepped note never sounds longer than the held one it replaced. And a note that fits
+/// inside a single step is left whole: `gate` describes the gap between repeats, and a note with no
+/// repeat has no gap to leave.
+fn arp_steps(t: f64, dur: f64, arp: Option<&Arp>) -> Vec<(f64, f64)> {
+    let arp = match arp {
+        None => return vec![(t, dur)],
+        Some(a) => a,
+    };
+    let count = ((dur / arp.rate).ceil() as usize).max(1);
+    if count == 1 {
+        return vec![(t, dur)];
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let start = t + i as f64 * arp.rate;
+        let left = t + dur - start;
+        out.push((start, (arp.rate * arp.gate).min(left).max(0.0)));
+    }
+    out
+}
+
 // ---------------------------------------------------------------- automation
 //
 // A lane is a named breakpoint curve in the same second-based time as the notes. Two parameters are
@@ -520,6 +577,7 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
     let default_filter = parse_filter(score.get("filter"))?;
     let default_pitch_env = parse_pitch_env(score.get("pitchEnv"))?;
     let automation = parse_automation(score.get("automation"))?;
+    let arp = parse_arp(score.get("arp"))?;
     let notes: Vec<&Json> = match score.get("notes") {
         Some(Json::Arr(items)) => items.iter().collect(),
         _ => Vec::new(),
@@ -527,6 +585,17 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
     if notes.is_empty() {
         return Err("a score needs at least one note".into());
     }
+    // The step layer runs here, before anything else looks at a note: every field below is still
+    // read from the note it came from, and only the timing has been replaced. A score without `arp`
+    // gets one step per note, which is the pair it declared.
+    let steps: Vec<(f64, f64, &Json)> = notes
+        .iter()
+        .flat_map(|n| {
+            let t = num_of(n, "t").unwrap_or(0.0).max(0.0);
+            let dur = num_of(n, "dur").unwrap_or(0.0).max(0.0);
+            arp_steps(t, dur, arp.as_ref()).into_iter().map(move |(st, sl)| (st, sl, *n))
+        })
+        .collect();
 
     struct Prepared {
         t: f64,
@@ -548,10 +617,11 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
         pitch_env: Option<(f64, f64)>,
     }
     let mut end = 0.0f64;
-    let mut prepared: Vec<Prepared> = Vec::with_capacity(notes.len());
-    for (ni, n) in notes.iter().enumerate() {
-        let t = num_of(n, "t").unwrap_or(0.0).max(0.0);
-        let dur = num_of(n, "dur").unwrap_or(0.0).max(0.0);
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(steps.len());
+    for (si, (step_t, step_dur, n)) in steps.iter().enumerate() {
+        let t = *step_t;
+        let dur = *step_dur;
+        let n = *n;
         let pitch = match num_of(n, "pitch") {
             Some(p) if p.is_finite() => p,
             _ => return Err("every note needs a pitch".into()),
@@ -625,7 +695,7 @@ pub fn synthesize(score: &Json) -> Result<SynthOut, String> {
             vel,
             step: pitch_hz(pitch) / sample_rate as f64,
             wave,
-            noise_state: if wave == 4 { Some(noise_seed(pitch, ni)) } else { None },
+            noise_state: if wave == 4 { Some(noise_seed(pitch, si)) } else { None },
             phase: 0.0,
             mode,
             mod_ratio,
@@ -958,6 +1028,62 @@ mod tests {
     fn an_unknown_wave_refuses() {
         let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.1,"pitch":60,"wave":"warp"}]}"#)).unwrap_err();
         assert_eq!(e, "unknown wave \"warp\" (sine, square, saw, triangle, noise, fm, am, sync, pwm)");
+    }
+
+    /// A step layer is a timing change and nothing else: every pulse carries the pitch, wave and
+    /// envelope of the note it came from, and the numbers below are exact because each is a sum of
+    /// powers of two. 0.5 s at 0.125 s per step is four pulses of 0.0625 s.
+    #[test]
+    fn a_stepped_note_is_cut_into_pulses_of_its_own_pitch() {
+        let score = |extra: &str| {
+            parse(&format!(
+                r#"{{"sampleRate":8000,"wave":"sine","adsr":{{"a":0,"d":0,"s":1,"r":0}},
+                    "notes":[{{"t":0,"dur":0.5,"pitch":60}}]{extra}}}"#
+            ))
+        };
+        let held = synthesize(&score("")).unwrap();
+        let stepped = synthesize(&score(r#","arp":{"rate":0.125,"gate":0.5}"#)).unwrap();
+        assert_eq!(held.notes, 1);
+        assert_eq!(stepped.notes, 4, "0.5 s in 0.125 s steps is four pulses");
+        assert_eq!(stepped.last_end_sec, 0.4375, "the last pulse is 0.0625 s at 0.375 s");
+        assert!(stepped.frames < held.frames, "a gated pulse ends earlier than the held note, never later");
+    }
+
+    #[test]
+    fn a_note_that_fits_in_one_step_is_left_whole() {
+        let out = synthesize(&parse(
+            r#"{"sampleRate":8000,"adsr":{"a":0,"d":0,"s":1,"r":0},"arp":{"rate":0.25,"gate":0.5},
+                "notes":[{"t":0,"dur":0.1,"pitch":60}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(out.notes, 1);
+        assert_eq!(out.last_end_sec, 0.1, "a note with no repeat has no gap to leave");
+    }
+
+    /// A note that runs into the next step gets a short final pulse, and it stops at the note's own
+    /// end instead of rounding up to another whole step.
+    #[test]
+    fn a_note_just_over_a_step_ends_inside_itself() {
+        let out = synthesize(&parse(
+            r#"{"sampleRate":8000,"adsr":{"a":0,"d":0,"s":1,"r":0},"arp":{"rate":0.25,"gate":0.5},
+                "notes":[{"t":0,"dur":0.3,"pitch":60}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(out.notes, 2);
+        assert_eq!(out.last_end_sec, 0.3);
+    }
+
+    #[test]
+    fn a_step_rate_that_is_not_a_rate_refuses() {
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.5,"pitch":60}],"arp":{"rate":0}}"#)).unwrap_err();
+        assert_eq!(e, "arp.rate must be a positive number of seconds per step");
+        let e = synthesize(&parse(
+            r#"{"notes":[{"t":0,"dur":0.5,"pitch":60}],"arp":{"rate":0.125,"gate":2}}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(e, "arp.gate must be above 0 and at most 1");
+        let e = synthesize(&parse(r#"{"notes":[{"t":0,"dur":0.5,"pitch":60}],"arp":0.125}"#)).unwrap_err();
+        assert_eq!(e, "arp needs { rate, gate }");
     }
 
     /// A4 for 0.4 seconds at 48 kHz is 176 cycles, so every count below is a multiple of that or a
