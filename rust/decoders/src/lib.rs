@@ -19,6 +19,7 @@ pub mod lm4render;
 pub mod matroska;
 pub mod md5;
 pub mod mix;
+pub mod ogg;
 pub mod parsers;
 pub mod peaks;
 pub mod registry;

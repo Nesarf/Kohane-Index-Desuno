@@ -6284,6 +6284,78 @@ section("rust cross-check");
         isoOut === null ? "the rust reader gave no answer to compare" : (isoDiffs.join("; ") || "every field agrees"));
     }
 
+    // ------------------------------------------------ ogg: the same page chain, two readers
+    // A page chain carrying an OpusHead. The header is nineteen bytes, which is the length the
+    // `payload >= 19` check is about: a fixture that stops after the input rate looks like a header
+    // and is read as one with no rate, and that is what this judge would then report as a difference.
+    {
+      const oggPage = (headerType, granule, serial, sequence, payload) => {
+        const b = Buffer.alloc(27 + 1 + payload.length);
+        b.write("OggS", 0, "latin1");
+        b.writeUInt8(0, 4); // version
+        b.writeUInt8(headerType, 5);
+        b.writeBigUInt64LE(BigInt(granule), 6);
+        b.writeUInt32LE(serial, 14);
+        b.writeUInt32LE(sequence, 18);
+        b.writeUInt32LE(0, 22); // crc, which neither reader verifies
+        b.writeUInt8(1, 26); // one lacing value
+        b.writeUInt8(payload.length, 27);
+        payload.copy(b, 28);
+        return b;
+      };
+      const beOpusHead = () => {
+        const h = Buffer.alloc(19);
+        h.write("OpusHead", 0, "latin1");
+        h.writeUInt8(1, 8); // version
+        h.writeUInt8(2, 9); // channels
+        h.writeUInt16LE(312, 10); // pre-skip
+        h.writeUInt32LE(48000, 12); // input rate
+        h.writeUInt16LE(0, 16); // output gain
+        h.writeUInt8(0, 18); // channel mapping family
+        return h;
+      };
+      const oggFile = path.join(TMP, "rust-x.ogg");
+      fs.writeFileSync(oggFile, Buffer.concat([
+        oggPage(0x02, 0, 0x1234, 0, beOpusHead()),
+        oggPage(0x00, 48000, 0x1234, 1, Buffer.from([0xfc, 0x01, 0x02])),
+      ]));
+
+      const { readOgg } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "ogg.mjs")).href);
+      const jsOgg = readOgg(oggFile);
+      const { run: oggRun, out: oggOut } = rustOp("library_audio", "ogg", { path: oggFile });
+      ok("the rust ogg reader runs on the shared page chain",
+        oggRun.status === 0 && !!oggOut && oggOut.container === "ogg",
+        JSON.stringify({ status: oggRun.status, error: oggRun.error && oggRun.error.message, container: oggOut && oggOut.container }));
+
+      // pageCount and lastGranule are the chain-level facts; codec, channels and sampleRate are what
+      // the first page's payload declares. A reader that stops before the identification header still
+      // names the codec, so the rate and channel count are the fields that say it read the payload.
+      const oggFields = [
+        ["codec", (r) => r.codec],
+        ["streams.length", (r) => (r.streams || []).length],
+        ["streams[0].codec", (r) => r.streams && r.streams[0] && r.streams[0].codec],
+        ["streams[0].codecName", (r) => r.streams && r.streams[0] && r.streams[0].codecName],
+        ["streams[0].channels", (r) => r.streams && r.streams[0] && r.streams[0].channels],
+        ["streams[0].sampleRate", (r) => r.streams && r.streams[0] && r.streams[0].sampleRate],
+        ["streams[0].preSkip", (r) => r.streams && r.streams[0] && r.streams[0].preSkip],
+        ["pageCount", (r) => r.pageCount],
+        ["lastGranule", (r) => r.lastGranule],
+        ["truncatedProbe", (r) => r.truncatedProbe],
+        ["decoded", (r) => r.decoded],
+      ];
+      const oggDiffs = [];
+      if (oggOut) {
+        for (const [name, get] of oggFields) {
+          const a = get(jsOgg);
+          const b = get(oggOut);
+          if (a !== b) oggDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
+        }
+      }
+      ok("the two ogg readers say the same thing about one chain (field by field)",
+        oggOut !== null && oggDiffs.length === 0,
+        oggOut === null ? "the rust reader gave no answer to compare" : (oggDiffs.join("; ") || "every field agrees"));
+    }
+
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
     // the same PCM recipe the rust fixture uses: both sides encode these exact bytes
     const n = 4096;
