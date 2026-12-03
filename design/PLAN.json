@@ -37,10 +37,18 @@
       },
       {
         "kind": "sensei",
-        "quote": "我之前说要降低js的使用率也是因为kid本身的期望对js来说负担太大，Rust和C++就明显更好",
+        "quote": "一个文件索引+打开+读写，软件开发与编程、DAW、系统监测等功能堆在一起的软件本身就不是js能够承担的，所以我一开始才说Java、C#、C++会更好，甚至还可以用C和Assembly这些",
         "implies": [
-          "Moving off JS is neither housekeeping nor taste: the load KID is expected to carry is heavier than JS bears well, and Rust or C++ carry it.",
-          "So the JS share is a measure with a target, and the target follows from that load rather than from an aesthetic. lang-plan is the goal that carries this, and it is marked sensei now rather than left to be inferred."
+          "The scope is named: file indexing with open and read/write, software development and programming, a DAW, and system monitoring, all in one program. That combination is what JS cannot carry.",
+          "The languages sensei named are Java, C# and C++, and beyond those C and Assembly. Rust is not on that list. It is the language this work chose, and writing it down as his instruction would be one more time an engineering choice is recorded as a requirement.",
+          "So the JS share is a measure with a target, and the target follows from the scope rather than from taste. lang-plan carries this and is marked sensei."
+        ]
+      },
+      {
+        "kind": "correction",
+        "quote": "One round earlier this block carried: 降低js的使用率...Rust和C++就明显更好",
+        "implies": [
+          "Those were the wrong languages and that was the wrong scope. sensei had named Java, C#, C++ and then C and Assembly, and the load he described was the whole program rather than one subsystem. The wrong entry is corrected in place and left visible, because a provenance block that quietly repairs itself is evidence of nothing."
         ]
       }
     ],
@@ -108,7 +116,7 @@
       "parent": "standalone",
       "after": [],
       "source": "research/notes/2026-11-22-language-plan-rust-core.md",
-      "notes": "Rust carries the engine, decoders, DSP and judges (one binary, MCP and CLI entries, same-source WASM); the C# WinUI workstation stays on the HTTP bridge. Migration is stage-by-stage, never big-bang: decoder kernel first, then the tool surface, then the shell. research/ probes stay JS and are not migrated. **As of this round the sentence that read 'JS keeps only the DSH plugin thin shell' was not true and is corrected here rather than left standing.** Measured by area: kohane-index-desuno/lib is 9,714 lines, which is the implementation of all 17 tools plus core.mjs; kohane-index-desuno/deps is 7,025 lines, which is the JS decoder family; tools/selfcheck.mjs is 6,409 lines, which is a judge and belongs in JS by the plan. Against that, rust/decoders is 11,610 lines. So the decoders exist twice - once in Rust and once in JS - and only ten ops have an exec dispatch, which is why the JS copy has not been retired. The bridge is a route that works (see thin-shell); retiring the JS originals is a separate step that has not been taken, and until it is, the split measures the size of two implementations rather than the progress of a migration. The one honest way to read the GitHub bar is this: Rust went from nothing to roughly a quarter of the repository, and everything still in JS is either the judge, a probe, or a second copy of something Rust already does.",
+      "notes": "Rust is this work's choice of language, not a requirement: sensei asked for the JS share to come down and named Java, C#, C++, and beyond those C and Assembly, leaving the pick to the engineering. What is settled here is the shape rather than the letter of it. Rust carries the engine, decoders, DSP and judges (one binary, MCP and CLI entries, same-source WASM); the C# WinUI workstation stays on the HTTP bridge. Migration is stage-by-stage, never big-bang: decoder kernel first, then the tool surface, then the shell. research/ probes stay JS and are not migrated. **As of this round the sentence that read 'JS keeps only the DSH plugin thin shell' was not true and is corrected here rather than left standing.** Measured by area: kohane-index-desuno/lib is 9,714 lines, which is the implementation of all 17 tools plus core.mjs; kohane-index-desuno/deps is 7,025 lines, which is the JS decoder family; tools/selfcheck.mjs is 6,409 lines, which is a judge and belongs in JS by the plan. Against that, rust/decoders is 11,610 lines. So the decoders exist twice - once in Rust and once in JS - and only ten ops have an exec dispatch, which is why the JS copy has not been retired. The bridge is a route that works (see thin-shell); retiring the JS originals is a separate step that has not been taken, and until it is, the split measures the size of two implementations rather than the progress of a migration. The one honest way to read the GitHub bar is this: Rust went from nothing to roughly a quarter of the repository, and everything still in JS is either the judge, a probe, or a second copy of something Rust already does.",
       "touches": [
         "research/notes/2026-11-22-language-plan-rust-core.md"
       ],
