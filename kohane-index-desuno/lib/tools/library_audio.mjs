@@ -87,15 +87,18 @@ export const library_audio =   {
               return Object.assign({ ok: true, op, path: args.path, format: "riff" }, rf);
             }
             if (read >= 4 && head.toString("latin1", 0, 4) === "OggS") {
-              const og = readOgg(String(args.path));
+              // Rust first, the JS reader as the fallback - the same rule analyze() follows in core.
+              // The two answer the same shape, which is what the cross-engine judge holds them to,
+              // so the fallback is the same behaviour on a machine without the binary.
+              const og = rustBridgeOp("library_audio", "ogg", { path: String(args.path) }) || readOgg(String(args.path));
               return Object.assign({ ok: true, op, path: args.path, format: "ogg" }, og);
             }
             if (read === 8 && head.toString("latin1", 4, 8) === "ftyp") {
-              const mp4 = readIsoBmff(String(args.path));
+              const mp4 = rustBridgeOp("library_audio", "isobmff", { path: String(args.path) }) || readIsoBmff(String(args.path));
               return Object.assign({ ok: true, op, path: args.path, format: "isobmff" }, mp4);
             }
             if (read === 4 && [0x1a, 0x45, 0xdf, 0xa3].every((b, i) => head[i] === b)) {
-              const mk = readMatroska(String(args.path));
+              const mk = rustBridgeOp("library_audio", "matroska", { path: String(args.path) }) || readMatroska(String(args.path));
               return Object.assign({ ok: true, op, path: args.path, format: "matroska" }, mk);
             }
             if (read === 4 && head.toString("latin1") === "fLaC") {
