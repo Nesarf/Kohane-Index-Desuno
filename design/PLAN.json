@@ -50,6 +50,16 @@
         "implies": [
           "Those were the wrong languages and that was the wrong scope. sensei had named Java, C#, C++ and then C and Assembly, and the load he described was the whole program rather than one subsystem. The wrong entry is corrected in place and left visible, because a provenance block that quietly repairs itself is evidence of nothing."
         ]
+      },
+      {
+        "kind": "discipline",
+        "quote": "你可能很执著于js，可能是因为dsh是在node上运行的，让你习惯性用js跑开发，除非一开始就有专门目的，你才会用C#、C++和Dart等，不然你默认用js和py",
+        "implies": [
+          "This describes how the work gets written rather than what the product needs. JS is the default here because the agent runs on Node, and another language is only reached for when a purpose is stated before the first line is written.",
+          "So a JS line count is not evidence that JS was the right answer. Measured 2026-12-03: 52,478 code lines total, JS 32,576 (62.1%), Rust 18,273 (34.8%), C# 1,629 (3.1%). lang-plan targets 40-45% JS against 45-50% Rust, so the gap is 17 points of JS that has to leave.",
+          "Every JS file here has to be one of three things: a judge, which lang-plan keeps in JS by design (tools/selfcheck.mjs, 8,328 lines, plus the check-* scripts); the thin shell (cli, 102 lines); or debt. The debt is measurable - kohane-index-desuno/lib at 9,680 lines is the 17 tools not yet moved, deps at 7,418 lines is the decoder family implemented twice, and tools/update-plan.mjs at 2,280 lines rewrites a JSON document by hand in a language nobody chose for that job.",
+          "A new file starts by asking what it is for, not by defaulting to the language already open."
+        ]
       }
     ],
     "notRequested": [
