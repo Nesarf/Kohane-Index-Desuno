@@ -28,6 +28,7 @@ pub mod roles;
 pub mod sha256;
 pub mod sweep;
 pub mod synth;
+pub mod unity_asset;
 pub mod zlib;
 pub mod ztdw;
 pub mod wasm;

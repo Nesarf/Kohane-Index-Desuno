@@ -57,6 +57,7 @@ pub fn dispatch(tool: &str, op: &str, params: &Json) -> Json {
         ("library_audio", "isobmff") => dispatch_isobmff(params),
         ("library_audio", "matroska") => dispatch_matroska(params),
         ("library_audio", "ogg") => dispatch_ogg(params),
+        ("library_audio", "unity-asset") => dispatch_unity_asset(params),
         ("library_audio", "peaks") => dispatch_peaks(params),
         ("library_audio", "sweep") => dispatch_sweep(params),
         ("library_audio", "export") => dispatch_export(params),
@@ -806,6 +807,33 @@ fn dispatch_kbi_write_back(params: &Json, source: &str) -> Json {
 // op=peaks: one audio file's wave envelope. The key order is the JS side's `Object.assign({op,
 // buckets}, measured)`, because the cross-check compares the two answers as strings - a field out of
 // order reads as a difference even when the numbers agree.
+// op=unity-asset read: the document stream, the classes it counts and the GUIDs it depends on. This
+// is the only one of the four readers whose input is text, so the failure path also covers a file
+// that is not UTF-8 - the JS side reads it into a string, and so does this, with the same lossy
+// replacement rather than a refusal.
+fn dispatch_unity_asset(params: &Json) -> Json {
+    let path = str_arg(params, "path");
+    if path.is_empty() {
+        return Json::obj(vec![
+            ("ok", Json::Bool(false)),
+            ("error", Json::str("unity-asset needs a path")),
+        ]);
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Json::obj(vec![
+                ("ok", Json::Bool(false)),
+                ("error", Json::str(format!("cannot read {}: {}", path, e))),
+            ])
+        }
+    };
+    match crate::unity_asset::read_unity_asset(&bytes, None) {
+        Ok(v) => v,
+        Err(e) => Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::str(e))]),
+    }
+}
+
 // op=ogg read: the page chain and the codec identity the first page's payload declares. Same
 // success shape as the JS reader; the failure path returns {ok:false, error} for the reason the
 // other two readers do.

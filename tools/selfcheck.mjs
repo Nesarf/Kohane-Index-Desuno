@@ -6356,6 +6356,77 @@ section("rust cross-check");
         oggOut === null ? "the rust reader gave no answer to compare" : (oggDiffs.join("; ") || "every field agrees"));
     }
 
+    // ------------------------------------------------ unity-asset: the same text, two readers
+    // This one's input is text rather than bytes, so the judge writes a scene and a .meta and compares
+    // whole structures instead of scalars - classes and classNames are objects whose key order is part
+    // of what the two readers agree on, and comparing them field by field would hide a reordering.
+    {
+      const sceneText = [
+        "%YAML 1.1",
+        "%TAG !u! tag:unity3d.com,2011:",
+        "--- !u!1 &100",
+        "GameObject:",
+        "  m_ObjectHideFlags: 0",
+        "  m_Name: Main Camera",
+        "--- !u!4 &101",
+        "Transform:",
+        "  m_Name: \"Quoted Name\"",
+        "--- !u!114 &102",
+        "MonoBehaviour:",
+        "  m_Script: {fileID: 11500000, guid: 0123456789abcdef0123456789abcdef, type: 3}",
+        "--- !u!1004 &103",
+        "PrefabInstance:",
+        "  m_Name: Instance",
+        "--- !u!223 &104",
+        "Canvas:",
+        "  m_Name: UI",
+      ].join("\n");
+      const metaText = [
+        "fileFormatVersion: 2",
+        "guid: fedcba9876543210fedcba9876543210",
+        "TextureImporter:",
+        "  externalObjects: {}",
+      ].join("\n");
+      const sceneFile = path.join(TMP, "rust-x.unity");
+      const metaFile = path.join(TMP, "rust-x.meta");
+      fs.writeFileSync(sceneFile, sceneText);
+      fs.writeFileSync(metaFile, metaText);
+
+      const { readUnityAsset } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "unity-asset.mjs")).href);
+      const jsScene = readUnityAsset(sceneFile);
+      const jsMeta = readUnityAsset(metaFile);
+      const { run: uaRun, out: uaScene } = rustOp("library_audio", "unity-asset", { path: sceneFile });
+      const { out: uaMeta } = rustOp("library_audio", "unity-asset", { path: metaFile });
+      ok("the rust unity-asset reader runs on the shared scene",
+        uaRun.status === 0 && !!uaScene && uaScene.kind === "unity-asset",
+        JSON.stringify({ status: uaRun.status, error: uaRun.error && uaRun.error.message, kind: uaScene && uaScene.kind }));
+
+      // Whole-structure comparison, because every field here is a structure: classes is an object of
+      // counts, guids is an ordered list, and the order is what a naive set comparison would lose.
+      const uaFields = [
+        ["scene.documents", jsScene.documents, uaScene && uaScene.documents],
+        ["scene.classes", jsScene.classes, uaScene && uaScene.classes],
+        ["scene.classNames", jsScene.classNames, uaScene && uaScene.classNames],
+        ["scene.guids", jsScene.guids, uaScene && uaScene.guids],
+        ["scene.guidCount", jsScene.guidCount, uaScene && uaScene.guidCount],
+        ["scene.names", jsScene.names, uaScene && uaScene.names],
+        ["scene.scriptGuids", jsScene.scriptGuids, uaScene && uaScene.scriptGuids],
+        ["scene.hasPrefabInstance", jsScene.hasPrefabInstance, uaScene && uaScene.hasPrefabInstance],
+        ["meta.metaGuid", jsMeta.metaGuid, uaMeta && uaMeta.metaGuid],
+        ["meta.importer", jsMeta.importer, uaMeta && uaMeta.importer],
+        ["meta.guidCount", jsMeta.guidCount, uaMeta && uaMeta.guidCount],
+      ];
+      const uaDiffs = [];
+      for (const [name, a, b] of uaFields) {
+        if (JSON.stringify(a) !== JSON.stringify(b)) {
+          uaDiffs.push(`${name}: js=${JSON.stringify(a)} rust=${JSON.stringify(b)}`);
+        }
+      }
+      ok("the two unity-asset readers say the same thing about one scene and one meta",
+        uaScene !== null && uaMeta !== null && uaDiffs.length === 0,
+        uaScene === null || uaMeta === null ? "the rust reader gave no answer to compare" : (uaDiffs.join("; ") || "every field agrees"));
+    }
+
     const { encodeKba } = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "kba.mjs")).href);
     // the same PCM recipe the rust fixture uses: both sides encode these exact bytes
     const n = 4096;
