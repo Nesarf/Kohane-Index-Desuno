@@ -4381,6 +4381,37 @@ section("kbi preset conversion");
     batch.plugins.some((p) => p.id === "syl1" && p.count === 8) && batch.plugins.some((p) => p.id === "XfsX" && p.count === 2),
     JSON.stringify({ converted: batch.converted, failed: batch.failed, plugins: batch.plugins.map((p) => [p.id, p.count]) }));
 
+  // A `.kbi` with a recipe is something the synth can play. This is the whole of the connection
+  // between the two containers, and it is a merge rather than a translator because they already
+  // share the vocabulary: what the score leaves out, the recipe says.
+  const recipeKbi = path.join(TMP, "recipe.kbi");
+  fs.writeFileSync(recipeKbi, kbiMod.writeKbi({
+    name: "recipe pad", kind: "preset", role: "pad", params: "AAAA", paramBytes: 3,
+    recipe: { wave: "saw", adsr: { a: 0.05, d: 0.2, s: 0.6, r: 0.3 } },
+  }));
+  const recipeScore = path.join(TMP, "recipe-score.json");
+  fs.writeFileSync(recipeScore, JSON.stringify({
+    sampleRate: 8000, instrument: recipeKbi.replace(/\\/g, "/"), notes: [{ t: 0, dur: 0.2, pitch: 60 }],
+  }));
+  const played = spawnSync(RUST_BIN, ["synth", recipeScore], { encoding: "utf8", windowsHide: true });
+  let playedReceipt = null;
+  try { playedReceipt = JSON.parse(played.stdout); } catch { playedReceipt = null; }
+  ok("a .kbi with a recipe is something the synth can play",
+    played.status === 0 && !!playedReceipt && playedReceipt.frames > 0 && playedReceipt.peaks && playedReceipt.peaks.max > 0,
+    JSON.stringify({ status: played.status, frames: playedReceipt && playedReceipt.frames, peaks: playedReceipt && playedReceipt.peaks }));
+
+  // And the other direction: a `.kbi` that carries no recipe has no tone, and saying so beats
+  // rendering silence that looks like it worked.
+  const plainKbi = path.join(TMP, "no-tone.kbi");
+  fs.writeFileSync(plainKbi, kbiMod.writeKbi({ name: "no tone", kind: "preset", role: "pad", params: "AAAA", paramBytes: 3 }));
+  const plainScore = path.join(TMP, "no-tone-score.json");
+  fs.writeFileSync(plainScore, JSON.stringify({
+    sampleRate: 8000, instrument: plainKbi.replace(/\\/g, "/"), notes: [{ t: 0, dur: 0.2, pitch: 60 }],
+  }));
+  const toneMissing = spawnSync(RUST_BIN, ["synth", plainScore], { encoding: "utf8", windowsHide: true });
+  ok("a .kbi with no recipe is refused with a sentence instead of rendered silent",
+    toneMissing.status === 1 && /carries no recipe/.test(toneMissing.stderr || ""), (toneMissing.stderr || "").trim());
+
   // The real corpora, where present: the Sylenth1 preset library and the FabFilter presets.
   const sylDir = "D:/Sylenth1";
   if (fs.existsSync(sylDir)) {

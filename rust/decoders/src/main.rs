@@ -1146,12 +1146,43 @@ fn cmd_synth(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let score = match kohane_decoder::json::parse(&text) {
+    let score = match parse_json(&text) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(1);
         }
+    };
+    // A score may name a `.kbi` instead of spelling its tone out. The two containers already share
+    // the vocabulary - `wave`, `adsr` - so what this needs is a merge and not a translator: the
+    // recipe fills what the score leaves out, and the score wins where it speaks. That is how a
+    // preset stops being a document and becomes something that can be played.
+    let score = match score.get("instrument") {
+        Some(Json::Str(path)) => {
+            let path = path.clone();
+            let buf = match fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("cannot read {path}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let doc = match kbi::read_kbi(&buf) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            match doc.get("recipe") {
+                Some(recipe @ Json::Obj(_)) => kbi::merge_recipe(&score, recipe),
+                _ => {
+                    eprintln!("{path} carries no recipe, so it has no tone to play");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        _ => score,
     };
     match synth::synthesize(&score) {
         Ok(out) => {

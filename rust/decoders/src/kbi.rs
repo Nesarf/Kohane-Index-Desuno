@@ -275,6 +275,38 @@ pub struct BatchFacts {
     pub failed_names: Vec<String>,
 }
 
+/// Merge an instrument's recipe into a score, so a `.kbi` can be played instead of described.
+///
+/// The recipe a `.kbi` carries is the same vocabulary a `.kbs` part declares - `wave`, `adsr`,
+/// `gain`, `pan` - which is why this is a merge rather than a translator. What the score does not
+/// say, the recipe says; what the score does say wins, because a score that named a wave meant it.
+///
+/// Only `wave` and `adsr` travel. Those two are what `synth::synthesize` reads as score-wide
+/// defaults. `gain` and `pan` in a recipe describe a part inside a multi-part `.kbs`; a JSON score
+/// sets them per note or not at all, so carrying them here would put a number where nothing reads
+/// it - and a default nobody reads is the kind of field that later looks like it works.
+pub fn merge_recipe(score: &Json, recipe: &Json) -> Json {
+    let own = match score {
+        Json::Obj(pairs) => pairs.clone(),
+        _ => return score.clone(),
+    };
+    let fillable = match recipe {
+        Json::Obj(pairs) => pairs.clone(),
+        _ => return Json::Obj(own),
+    };
+    let mut merged: Vec<(String, Json)> = own.into_iter().filter(|(k, _)| k != "instrument").collect();
+    for (key, value) in fillable {
+        if key != "wave" && key != "adsr" {
+            continue;
+        }
+        if merged.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        merged.push((key, value));
+    }
+    Json::Obj(merged)
+}
+
 impl BatchFacts {
     fn empty() -> Self {
         BatchFacts {
@@ -510,6 +542,34 @@ mod tests {
         let with_recipe = parse(r#"{"name":"x","params":"","recipe":{"a":1}}"#);
         let bytes = write_kbi(&with_recipe);
         assert!(String::from_utf8_lossy(&bytes).contains("\"recipe\":{\"a\":1}"));
+    }
+
+    #[test]
+    fn a_recipe_fills_only_what_the_score_leaves_out() {
+        let recipe = parse(
+            r#"{"wave":"saw","adsr":{"a":0.1,"d":0.2,"s":0.5,"r":0.3},"gain":2,"pan":-1}"#,
+        );
+        let score = parse(r#"{"wave":"square","instrument":"x.kbi","notes":[{"t":0,"dur":1,"pitch":60}]}"#);
+        let merged = merge_recipe(&score, &recipe);
+        assert_eq!(
+            merged.get("wave").unwrap().render(),
+            "\"square\"",
+            "a score that named a wave meant it"
+        );
+        assert!(
+            merged.get("adsr").is_some(),
+            "the envelope the score does not name comes from the recipe"
+        );
+        assert!(
+            merged.get("gain").is_none(),
+            "gain is per note in a json score, so the recipe's does not travel"
+        );
+        assert!(merged.get("pan").is_none());
+        assert!(
+            merged.get("instrument").is_none(),
+            "the reference itself is not carried into the score it points at"
+        );
+        assert!(merged.get("notes").is_some(), "everything the score said stays");
     }
 
     #[test]

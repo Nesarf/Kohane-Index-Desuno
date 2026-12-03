@@ -75,6 +75,22 @@ GUI 绑定、`AudioProcessorValueTreeState` 的 XML 写出、以及 listener 那
 
 写测试时抓到两个自己的错：一是给离散参数用了固定容差，二是以为 skew=2 的中点是 0.5。真 bug 有一个 —— `valueForText` 不认 "On"，把它当空串转成了 0。
 
+## 音色：`.kbi` 的 recipe
+
+`.kbi` 从建立那天起就带着一个 `recipe` 字段，注释写着「reserved for the day the parameters are written as a kohane synthesis recipe」。这一轮它开始有内容。
+
+形状没有新造。`.kbs` 的 `instruments[part]` 早就是 `{wave, adsr, gain, pan, sampler}`，`deps/decoders/kb-media.mjs` 的 `parseInstrument` 逐字段校验它。`.kbi` 的 recipe 用同一套词汇，于是两边是**接上**而不是**翻译**：同一个 `wave`、同一个 `adsr`，一个校验器能同时看住两个容器。
+
+入口是 `synth` 的一个分支。score 里写 `"instrument": "x.kbi"`，读到它就取那个 `.kbi` 的 recipe 当默认音色。
+
+只有 `wave` 与 `adsr` 会从 recipe 走进 score。`gain` 与 `pan` 在 `.kbs` 里描述一个声部，而 JSON score 是按音符给的，搬过去没有东西读它 —— 一个没人读的默认值，日后会被当成能用。合并的方向也是固定的：score 写了什么就听什么，没写的才轮到 recipe。
+
+拒绝要写明。`.kbi` 不带 recipe 就报 `carries no recipe, so it has no tone to play`，而不是渲染一段静音 —— 静音看起来像成功，是这个仓库最想避免的那种「通过」。
+
+实测（`tools/selfcheck.mjs` 两条判据）：一个 saw 配 0.05 / 0.2 / 0.6 / 0.3 包络的 `.kbi`，score 只写一个音符，渲染出 4,000 帧、峰值 -0.99 到 0.96；一个不带 recipe 的 `.kbi` 退出码 1 并给出那句话。
+
+**这还不是「外部预置能出声」。**从 `.fxp` 转来的 `.kbi` 没有 recipe，而 56,186 个 Sylenth1 预置的参数是 252 个没有名字的 float。要让它们近似可演奏，得按预置的名字或角色配一个默认 recipe —— 那是下一步，前提是这里先通了。
+
 ## 下一步
 
 参数层现在能声明了，但还没有消费者：`mix.mjs` 的 `implementedEffectKinds` 仍是空的。顺序是先把 send bus 接上（一个 reverb、一个 delay 挂到总线上），参数用这里的声明，然后 `assertRenderable` 才放行。
