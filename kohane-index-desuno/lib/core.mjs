@@ -44,23 +44,16 @@ import { library_encoding } from "./tools/library_encoding.mjs";
 import { library_adb } from "./tools/library_adb.mjs";
 import { analyze_object } from "./tools/analyze_object.mjs";
 import { library_environment } from "./tools/library_environment.mjs";
-import { readFlac } from "../deps/decoders/flac.mjs";
-import { readMatroska } from "../deps/decoders/matroska.mjs";
-import { readIsoBmff } from "../deps/decoders/isobmff.mjs";
-import { readOgg } from "../deps/decoders/ogg.mjs";
-import { readRiff } from "../deps/decoders/riff.mjs";
+// Twelve of the fifteen deps decoders this file used to import were never called here. The tool
+// modules import the decoders they need themselves; core reaches exactly three of them - synthesize,
+// panCoeffs and readUnityAsset. Keeping the other twelve made this module load the whole decoder
+// family to satisfy names nothing in it used, which is how the import list came to read like a
+// dependency when it was an inventory.
 import { summarizeFlp, verifyFlpRoundTrip, readFlpContainer, parseFlpEvents, writeFlpContainer, flpEventText } from "./flp.mjs";
-import { encodeFlac, encodeWav16 } from "../deps/decoders/flac-encoder.mjs";
 import { synthesize } from "../deps/decoders/synth.mjs";
-import { readKbs, writeKbs, replayKbs, renderKbs, readKbw, writeKbw, readKbv, writeKbv, readKbm, writeKbm } from "../deps/decoders/kb-media.mjs";
-import { panCoeffs, mixStems, assertRenderable } from "../deps/decoders/mix.mjs";
-import { encodeKba, decodeKba, kbaStats } from "../deps/decoders/kba.mjs";
-import { writeKbi, readKbi, convertPresetToKbi, convertPresetBatch } from "../deps/decoders/kbi.mjs";
-import { parseFpch } from "../deps/decoders/fxp.mjs";
-import { readZtdwConfig, readZtdwSample } from "../deps/decoders/ztdw.mjs";
+import { panCoeffs } from "../deps/decoders/mix.mjs";
 import { readLm4Kit, scanLm4Content } from "../deps/decoders/lm4.mjs";
 import { kitStem } from "../deps/decoders/lm4render.mjs";
-import { readTable } from "../deps/decoders/wavetable.mjs";
 import { decodeExternally, resolveExternalDecoder, renderOpna } from "../deps/external.mjs";
 import { readUnityAsset } from "../deps/decoders/unity-asset.mjs";
 import { mediaCapabilities } from "../deps/media-registry.mjs";
