@@ -80,7 +80,7 @@ export const library_flp =   {
           };
         }
         if (op === "score") {
-          const score = flpToScore(target, { pattern: args.pattern, bpm: args.bpm, title: args.title });
+          const score = flpToScore(target, { pattern: args.pattern, bpm: args.bpm, title: args.title, arrangement: args.arrangement });
           // The channels the score actually used, so a caller can see what each part is without
           // reading the project again: the part name came from here, and so did whether the lane is a
           // sampled instrument or a synth the score can only approximate. The join is done by

@@ -535,6 +535,42 @@ function partNamesFor(channels, usedIids) {
  *    gate, and the default is not in the note. Those are given a sixteenth note and counted, so a
  *    reading that looks sparse can be told apart from one that is short.
  */
+/**
+ * Read the playlist body (event 233) as records.
+ *
+ * Thirty-two bytes per record, measured on three projects (research/fl-studio/notes/flp-event-map.md
+ * 4.2). Four slots carry meaning: `+0` the start tick (u16, high half always zero), `+8` the length
+ * in ticks, `+12` the playlist track, and `+6` a `(type << 8) | reference` pair whose high byte says
+ * what is referenced - 0 a channel, 80 (0x50) a pattern. The remaining slots are constant per kind
+ * and carry nothing this reader needs: `+2` is always 0, `+4` always 20480, `+16` and `+20` constant
+ * per project. Nothing here is assumed about the clip's behaviour beyond those four.
+ *
+ * `kind` is the readable name of the referenced thing; `kindByte` is what the bytes actually said, so
+ * a value this reader has never measured stays visible instead of being folded into a wrong bucket.
+ * Returns null when the project carries no event 233 or its payload is not a whole number of records.
+ */
+export function readFlpPlaylist(file) {
+  const c = readFlpContainer(file);
+  const events = parseFlpEvents(c.data);
+  const target = events.find((e) => e.id === 233);
+  if (!target) return null;
+  if (target.size % PLAYLIST_RECORD_BYTES !== 0) return null;
+  const p = target.payload;
+  const records = [];
+  for (let at = 0; at + PLAYLIST_RECORD_BYTES <= target.size; at += PLAYLIST_RECORD_BYTES) {
+    const kindByte = p[at + 7];
+    records.push({
+      pos: p.readUInt16LE(at + 0),
+      len: p.readUInt32LE(at + 8),
+      lane: p.readUInt32LE(at + 12),
+      kind: kindByte === 80 ? "pattern" : kindByte === 0 ? "channel" : "unknown",
+      kindByte,
+      ref: p[at + 6],
+    });
+  }
+  return records;
+}
+
 export function flpToScore(file, options = {}) {
   const summary = summarizeFlp(file);
   const decoded = decodeFlpNotes(file);
@@ -564,25 +600,54 @@ export function flpToScore(file, options = {}) {
   const notes = [];
   const parts = usedIids.map((iid) => partName.get(iid));
   let zeroLength = 0;
-  let offsetTicks = 0;
+  let clippedNotes = 0;
 
-  for (const p of chosen) {
-    let highestTick = 0;
-    for (const n of p.notes) {
+  const emit = (pattern, startTickBase, clip) => {
+    for (const n of pattern.notes) {
       const part = partName.get(n.channel);
       const lengthTicks = n.length > 0 ? n.length : defaultDurationTicks;
       if (n.length === 0) zeroLength++;
+      const startTick = startTickBase + n.tick;
+      // A clip can be shorter than the pattern it carries; notes past its end are counted rather than
+      // dropped, because the score states what the pattern holds and the count is the honest measure
+      // of how much of it this arrangement uses.
+      if (clip && startTick >= clip.pos + clip.len) clippedNotes++;
       notes.push({
-        t: round6((n.tick + offsetTicks) * secondsPerTick),
+        t: round6(startTick * secondsPerTick),
         dur: round6(lengthTicks * secondsPerTick),
         pitch: n.note,
         vel: round6(n.velocity / 128),
         part,
       });
-      const end = n.tick + lengthTicks;
-      if (end > highestTick) highestTick = end;
     }
-    offsetTicks += highestTick;
+  };
+
+  // The arrangement, when the project's playlist is readable: a pattern clip carries its pattern's id
+  // in `+6`'s low byte, so each clip places that pattern at its own start tick.
+  // `arrangement: "stored"` asks for the stored order on purpose - useful when a project is being
+  // compared against its own arrangement, or when the playlist itself is the thing under suspicion.
+  const playlist = wantedPattern === null && options.arrangement !== "stored" ? readFlpPlaylist(file) : null;
+  const clips = playlist ? playlist.filter((r) => r.kind === "pattern") : [];
+  const byPatternIndex = new Map(decoded.patterns.map((p) => [p.patternIndex, p]));
+  const arranged = clips.length > 0 && clips.every((c) => byPatternIndex.has(c.ref));
+
+  if (arranged) {
+    for (const clip of [...clips].sort((a, b) => a.pos - b.pos || a.lane - b.lane)) {
+      emit(byPatternIndex.get(clip.ref), clip.pos, clip);
+    }
+  } else {
+    // No playlist this reader can place: lay the patterns end to end in stored order. This is the
+    // fallback the assumptions call out, and it is not the arrangement the song plays.
+    let offsetTicks = 0;
+    for (const p of chosen) {
+      emit(p, offsetTicks, null);
+      let highestTick = 0;
+      for (const n of p.notes) {
+        const end = n.tick + (n.length > 0 ? n.length : defaultDurationTicks);
+        if (end > highestTick) highestTick = end;
+      }
+      offsetTicks += highestTick;
+    }
   }
 
   notes.sort((a, b) => a.t - b.t || a.pitch - b.pitch);
@@ -603,16 +668,21 @@ export function flpToScore(file, options = {}) {
     instruments,
     notes,
     assumptions: {
-      arrangement: wantedPattern === null ? "sequential" : "single-pattern",
-      patternOrder: wantedPattern === null ? chosen.map((p) => p.patternName || `#${p.order}`) : undefined,
+      arrangement: wantedPattern !== null ? "single-pattern" : arranged ? "playlist" : "sequential",
+      patternOrder: wantedPattern === null && !arranged ? chosen.map((p) => p.patternName || `#${p.order}`) : undefined,
+      playlistClips: arranged ? clips.length : undefined,
+      playlistFields: arranged ? "event 233: +0 start tick, +8 length, +12 track, +6 = (type << 8) | pattern id" : undefined,
+      clippedNotes: clippedNotes || undefined,
       bpmFrom: Number(options.bpm) > 0 ? "argument" : "event 156",
       partNamesFrom: "the project's channel table (event 203), falling back to ch<iid>",
       partRenames: renamed.length ? renamed : undefined,
       zeroLengthNotes: zeroLength,
       defaultDurationTicks,
-      note: wantedPattern === null
-        ? "patterns are laid end to end in stored order because the playlist body (event 233) is not read; this is not the arrangement the song plays"
-        : "one pattern, starting at tick 0",
+      note: wantedPattern !== null
+        ? "one pattern, starting at tick 0"
+        : arranged
+          ? "the playlist's pattern clips are the arrangement: each pattern starts at its clip's start tick, and notes falling past the clip's end are counted in clippedNotes rather than dropped"
+          : "patterns are laid end to end in stored order because this project's playlist carries no pattern clip the reader can place; this is not the arrangement the song plays",
     },
   };
 }

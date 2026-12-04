@@ -8344,12 +8344,23 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
       Math.abs(first.vel - 100 / 128) < 1e-6,
       `${first.vel} vs ${100 / 128}`);
 
+    // The sample project's playlist carries 71 pattern clips whose references all resolve to a
+    // pattern, so the score follows the arrangement rather than the stored order. Both paths are
+    // asserted here: the playlist one has to reproduce a real timeline, and the stored one must
+    // still be reachable on request and say out loud that it is not the arrangement.
     const whole = await flpTool.execute({ op: "score", path: FL_FLP });
-    const ascending = whole.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
-    ok("laying every pattern end to end gives one ascending timeline and says it is not the arrangement",
-      whole.ok === true && ascending && whole.assumptions.arrangement === "sequential" &&
-      /not the arrangement/.test(whole.assumptions.note || ""),
-      `notes=${whole.noteCount} parts=${whole.partCount} arrangement=${whole.assumptions.arrangement}`);
+    const ascending = whole.ok === true && whole.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
+    ok("the score follows the playlist's pattern clips on one ascending timeline",
+      ascending && whole.assumptions.arrangement === "playlist" &&
+      whole.assumptions.playlistClips > 0 && /pattern clips are the arrangement/.test(whole.assumptions.note || ""),
+      `notes=${whole.noteCount} parts=${whole.partCount} arrangement=${whole.assumptions.arrangement} clips=${whole.assumptions.playlistClips}`);
+
+    const stored = await flpTool.execute({ op: "score", path: FL_FLP, arrangement: "stored" });
+    const storedAscending = stored.ok === true && stored.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
+    ok("stored order is still reachable on request, and it says it is not the arrangement",
+      storedAscending && stored.assumptions.arrangement === "sequential" &&
+      /not the arrangement/.test(stored.assumptions.note || ""),
+      `notes=${stored.noteCount} arrangement=${stored.assumptions.arrangement}`);
 
     const scorePath = path.join(TMP, "flp-score.kbs");
     fs.writeFileSync(scorePath, JSON.stringify(one.score), "utf8");
