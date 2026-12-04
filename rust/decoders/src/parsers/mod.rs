@@ -4,3 +4,4 @@ pub mod fxp;
 pub mod kbmedia;
 pub mod lm4;
 pub mod sf2;
+pub mod sylenth1;

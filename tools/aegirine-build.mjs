@@ -29,7 +29,7 @@ const KIT_SRC = process.env.KOHANE_LM4_KIT || "D:/LM4Mark2/LM4-MarkII Content/Wi
 const { synthesize } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/synth.mjs")).href);
 const { panCoeffs, mixStems } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/mix.mjs")).href);
 const lm4 = await import(pathToFileURL(path.join(ROOT, "deps/decoders/lm4.mjs")).href);
-const { kitStem } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/lm4render.mjs")).href);
+const { readSylenth1Preset, voiceFromPreset } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/sylenth1.mjs")).href);
 
 const BPM = 150;
 const BEAT = 60 / BPM;      // 0.4 s
@@ -285,16 +285,64 @@ const stems = [];
 const stats = {};
 
 const drumGain = 1.0;
-// The kit already carries its own stereo image, and renderKit centres it by 0.707. Multiplying by
-// panCoeffs(0) as well - which is what this did - dropped the whole kit 3 dB and pulled its image
-// toward the middle. kitStem is the join the mixer expects: it applies a balance at the requested
-// pan, so a centred kit passes through unchanged. Using it here also means the .kbm's
-// `gain: 1, pan: 0` for this track describes what the build actually did.
-const drumStem = kitStem(kit, drums.map((n) => ({ t: n.t, midi: n.midi, vel: n.vel, dur: n.dur })), {
-  sampleRate: SR, gain: drumGain, pan: 0, route: "drumbus",
-});
+
+// The drums are Sylenth1 presets now, not a sampled kit. Each MIDI number picks a DR preset, the
+// preset becomes a voice through the core's own mapping (wave, ADSR, filter, pitch sweep), and the
+// hits are rendered by the oscillator every other lane uses. A kick and a hat cannot share one
+// score - the synth takes one ADSR per render - so each drum is its own render, summed here at its
+// own gain. CRASH has no DR preset in the corpus, so its noise is DR Noise Clap, which is broadband
+// and decays long enough to read as a cymbal under this arrangement.
+const DRUM_KITS = [
+  { midi: KICK, preset: "DR Trance Kick 1", role: "kick", pitch: 36, gain: 1.0 },
+  { midi: CLAP, preset: "DR Clap", role: "clap", pitch: 60, gain: 0.55 },
+  { midi: HAT, preset: "DR Closed Hihat", role: "hat", pitch: 78, gain: 0.30 },
+  { midi: OPENHAT, preset: "DR Hihat", role: "openhat", pitch: 78, gain: 0.32 },
+  { midi: SNARE, preset: "DR Snare", role: "snare", pitch: 48, gain: 0.60 },
+  { midi: CRASH, preset: "DR Noise Clap", role: "crash", pitch: 84, gain: 0.30 },
+];
+
+const drumFrames = Math.ceil((BARS * BAR + 4) * SR);
+const drumMix = new Float32Array(drumFrames);
+const drumVoices = {};
+for (const k of DRUM_KITS) {
+  const hits = drums.filter((n) => n.midi === k.midi);
+  if (!hits.length) continue;
+  const preset = readSylenth1Preset(fs.readFileSync(`D:/Sylenth1/${k.preset}.fxp`));
+  const voice = voiceFromPreset(preset, { role: k.role });
+  const rendered = synthesize({
+    sampleRate: SR,
+    wave: voice.wave,
+    adsr: voice.adsr,
+    filter: voice.filter,
+    pitchEnv: voice.pitchEnv,
+    notes: hits.map((n) => ({ t: n.t, dur: n.dur, pitch: k.pitch, vel: n.vel / 127 })),
+  });
+  const span = Math.min(rendered.samples.length, drumMix.length);
+  for (let i = 0; i < span; i++) drumMix[i] += rendered.samples[i] * k.gain;
+  drumVoices[k.role] = {
+    preset: k.preset,
+    wave: voice.wave,
+    hits: hits.length,
+    frames: rendered.frames,
+    peak: Number(rendered.peaks.max.toFixed(4)),
+  };
+}
+
+let drumPeak = 0;
+for (let i = 0; i < drumMix.length; i++) {
+  const v = Math.abs(drumMix[i]);
+  if (v > drumPeak) drumPeak = v;
+}
+const drumScale = drumPeak > 0 ? (0.95 / drumPeak) * drumGain : 1;
+const drumStem = toStereo(drumMix.map((v) => v * drumScale), 0, 1);
 stems.push({ l: drumStem.l, r: drumStem.r, frames: drumStem.frames, route: "drumbus" });
-stats.drums = { notes: drums.length, frames: drumStem.frames, voices: drumStem.receipt && drumStem.receipt.voices };
+stats.drums = {
+  notes: drums.length,
+  frames: drumStem.frames,
+  peakBeforeNorm: Number(drumPeak.toFixed(4)),
+  scale: Number(drumScale.toFixed(4)),
+  voices: drumVoices,
+};
 
 const synthVoice = (name, notes, { wave, adsr, pan = 0, gain = 1, route = "synthbus" }) => {
   if (!notes.length) return;
