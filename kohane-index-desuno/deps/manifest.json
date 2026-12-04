@@ -148,9 +148,9 @@
         "lib/core.mjs (library_audio op=mix, the stems worker task)"
       ],
       "file": "deps/decoders/mix.mjs",
-      "sha256": "bc08f7cf45434e8144cde8b74e857cebf7ce51af718df8f31b19d070a1c1134c",
-      "bytes": 22913,
-      "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render | hash updated deliberately on 2026-12-11: effectsFor expands a named chain before the holder's own inline list, and mixStems now calls assertRenderable itself - until then only the tool did, so a caller that came straight to the engine got a render that dropped an effect it could not run instead of a refusal."
+      "sha256": "1d0374833e5704957400ee76f0c86c60f087bcff4b77d605789e9f14a3dfb698",
+      "bytes": 30724,
+      "note": "verified by the selfcheck kpb mix (stage 4) section: bus routing sums exactly (0.2 + 0.4x0.5 = 0.4), master gain closes the chain, the pan extremes isolate channels, a sine stem exported through op=mix equals the analytic sine x gain x the centre coefficient sample for sample, hard-panned stems isolate by channel, an unexecutable effect refuses the render, and the pooled render equals the one-core render | hash updated deliberately on 2026-12-11: effectsFor expands a named chain before the holder's own inline list, and mixStems now calls assertRenderable itself - until then only the tool did, so a caller that came straight to the engine got a render that dropped an effect it could not run instead of a refusal. | hash updated again for three new effects, each mirrored in mix.rs because op=mix dispatches to the binary and a JS-only effect is one the build cannot render: eq (three bands, RBJ low shelf / bell / high shelf), compressor (stereo-linked peak, one-pole attack and release, no makeup because raising the pre-normalisation peak shrinks the normalisation instead of the crest), and imager (mid/side, width above a one-pole crossover that folds the low end to mono, so a club system summing the file loses nothing it should have kept)."
     },
     {
       "id": "kba",

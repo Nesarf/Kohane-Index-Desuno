@@ -551,6 +551,41 @@ const BASS_SUB = presetVoice("Bass/BS 1/Sylenth1 - BS - Chorus Bass.fxp");
 const BASS_BODY = presetVoice("Bass/BS 1/BS Drive Me.fxp");
 const BASS_CLICK = presetVoice("Bass/!SUB - BASS/BS Sub Click.fxp");
 
+// The lead, chosen by a sweep of 8,707 presets rather than by its name. It was picked out of the
+// family the piece already plays - saw - so the instrument changes while the character does not:
+//
+//   LEAD - Crying   saw, low 0.1 / mid 78.8 / high 20.4 / air 0.6, against the bare saw's own
+//                   low 4.4 / mid 81.6 / high 9.8 / air 4.2. It gives up 4.3 points of low it was
+//                   competing with the bass for, doubles the high band that carries it through the
+//                   mix, and loses the 4.2 % of air that read as hiss.
+//
+// It is also fully expressible: LEAD - Crying carries no pitch envelope, so the render and the .kbs
+// agree on every field. The candidates that scored higher on paper (LD - Heavy Sounds, LD Mega Lead)
+// all carry a pitch sweep the container cannot say, which would have made the round trip disagree
+// with the document by design.
+const LEAD_VOICE = presetVoice("Lead/Lead 4/Sylenth1 - LEAD - Crying.fxp");
+
+// The arp stays a bare square, and that is a measurement the round trip made rather than a
+// preference. ARP - 01 (2) out of !Arp mix scored better on paper - mid 55.0 / high 44.6 / air 0.3
+// against the bare square's 61.9 / 28.1 / 10.0 - but its filter is q 9.78, and a state-variable
+// filter at that resonance is exactly where two engines stop agreeing. With it in the chain the
+// round trip's shape figure went from 0.4666 to 0.7598 and the mean sample difference to 11 % of
+// full scale. The two sides read identical fields (checked one by one against the document), so what
+// differs is how q 9.78 amplifies the last bit of either engine. Rejected for that reason, and the
+// next arp preset to be tried should be checked for its q before anything else.
+
+// The pad stays a bare saw, and that is a measurement rather than an omission. Six presets out of
+// Trance - Pad 1 were rendered as the part's own chord - D3 F3 A3, eight in a row so each release
+// overlaps the next attack as it does in the part - and measured against the saw. The saw reads
+// low 49.4 % / mid 46.2 %; the best preset, PAD - Dirty Windows, reads 48.2 / 46.9, which is 1.2
+// points of low for 0.7 of mid. Every other candidate is worse, 57.2 to 60.8 % low, because a preset
+// arrives through its own lowpass while the saw keeps every harmonic.
+//
+// The single-note ruler said the opposite, which is why it took a second measurement to see it:
+// PD_Trance_Phatt Virus_IR measures 24.4 % low alone, because pitch 54 puts its fundamental at 185 Hz
+// at the edge of the band, and 60.3 % low in the chord, because D3 is at 146.8 and sits inside it. A
+// candidate is judged on the part it will play, not on a note beside it.
+
 synthVoice("bassSub", bassSub, { ...BASS_SUB, pan: 0.0, gain: 0.32, route: "bassbus" });
 synthVoice("bassBody", bassBody, { ...BASS_BODY, pan: -0.05, gain: 0.35, route: "bassbus" });
 // The click is here for the transient, not for the brightness: BS Sub Click measures 68.7 % of its
@@ -558,7 +593,7 @@ synthVoice("bassBody", bassBody, { ...BASS_BODY, pan: -0.05, gain: 0.35, route: 
 // to 9.3 %. Loud enough to be felt as an attack, quiet enough not to be heard as a cymbal.
 synthVoice("bassClick", bassClick, { ...BASS_CLICK, pan: 0.12, gain: 0.18, route: "bassbus" });
 synthVoice("pad", pad, { wave: "saw", adsr: { a: 0.55, d: 0.5, s: 0.88, r: 1.1 }, pan: 0.04, gain: 0.42 });
-synthVoice("lead", lead, { wave: "saw", adsr: { a: 0.012, d: 0.18, s: 0.72, r: 0.16 }, pan: 0.0, gain: 0.50 });
+synthVoice("lead", lead, { wave: LEAD_VOICE.wave, adsr: LEAD_VOICE.adsr, filter: LEAD_VOICE.filter, pan: 0.0, gain: 0.50 });
 // The arpeggio stays a square. It was changed to a triangle for one build, to pull the 2-6 kHz share
 // down toward the reference mixes' 3.5 %, and the measurement did what it was asked: high fell 7.1 to
 // 5.0. It was reverted because that target was wrong. The reference pieces are named references, not
@@ -748,7 +783,7 @@ const media = await import(pathToFileURL(path.join(ROOT, "deps/decoders/kb-media
 // carries a pitch and a time; a part carries a sound.
 const scored = [];
 const voiceWaves = [
-  ["lead", lead, { wave: "saw", adsr: { a: 0.012, d: 0.18, s: 0.72, r: 0.16 }, gain: 0.50, pan: 0.0 }],
+  ["lead", lead, { wave: LEAD_VOICE.wave, adsr: LEAD_VOICE.adsr, filter: LEAD_VOICE.filter, gain: 0.50, pan: 0.0 }],
   // Only the fields a part is allowed to carry. A preset voice also reports where it came from, and
   // a .kbs refuses a field it does not define rather than dropping it silently: "does not take
   // \"from\" - a part takes wave, adsr, gain, pan, sampler, filter, arp, glide".
