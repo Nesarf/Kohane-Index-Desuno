@@ -30,7 +30,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(SCRIPT_DIR);
 const ROOT = path.join(REPO, "kohane-index-desuno");
-const OUT = process.env.KOHANE_aegirine_OUT || "D:/DaShaoHuo/cache/tmp/aegirine-out";
+// The output directory moved under dist/ this round. A finished piece is not a temporary file, and a
+// cache directory is cleared by things that do not know what it holds - so the audio now lands in
+// dist/aegirine (gitignored, because every byte of it is rebuilt from the containers), which leaves
+// the LM4 kit content as the only input still hardened into this file. The four containers this build
+// also writes are copied into design/aegirine to be versioned; that copy is what makes a new take of
+// the piece visible to git, and until it happens a rebuild changes nothing in this repository.
+const OUT = process.env.KOHANE_aegirine_OUT || path.join(REPO, "dist", "aegirine");
 const KIT_SRC = process.env.KOHANE_LM4_KIT || "D:/LM4Mark2/LM4-MarkII Content/Wizoo Acoustic/Wizoo Rock Kit.txt";
 
 const { synthesize } = await import(pathToFileURL(path.join(ROOT, "deps/decoders/synth.mjs")).href);
@@ -48,19 +54,20 @@ const SR = 44100;
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 
-// ---------------------------------------------------------------- the kit, copied in
+// ---------------------------------------------------------------- the kit, read where it lives
+// This loop used to copy every sample into OUT/kits and then never read one of them: the drums in
+// this piece are baked from Sylenth1 presets, so the LM4 kit is measured rather than played. That
+// cost 66 MB per build, and once the output directory moved under dist/ it would have cost a
+// gitignored tree 66 MB that nothing opens. What the loop is for is the two numbers report.json
+// records - how many files the kit names and how many bytes they weigh - and both are read off the
+// source path, so no copy is needed to produce them.
 const kit = lm4.readLm4Kit(KIT_SRC);
-const kitDir = path.join(OUT, "kits");
-const sampleDir = path.join(kitDir, kit.folder);
-fs.mkdirSync(sampleDir, { recursive: true });
-fs.copyFileSync(KIT_SRC, path.join(kitDir, "wizoo-rock.txt"));
 let packBytes = 0;
 const seen = new Set();
 for (const row of lm4.kitSamples(kit)) {
   const key = String(row.sample).toLowerCase();
   if (seen.has(key)) continue;
   seen.add(key);
-  fs.copyFileSync(row.path, path.join(sampleDir, String(row.sample)));
   packBytes += fs.statSync(row.path).size;
 }
 
