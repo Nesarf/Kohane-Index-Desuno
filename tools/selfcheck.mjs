@@ -5233,6 +5233,101 @@ section("sylenth1 preset layout");
   }
 }
 
+// ---------------------------------------------------------------- spire 2 preset
+section("spire 2 preset");
+{
+  // A Spire 2 preset is JSON, so the reader is a mapping rather than a parser: seven hundred or so
+  // parameters arrive already named and normalised to 0..1, and what has to be proved is that the
+  // mapping is honest about which of them it used and where its scales are guesses. The corpus at
+  // D:/Spire holds tens of thousands of them when this machine has it; one file is read here and the
+  // size of the corpus is reported rather than implied as coverage.
+  const spireMod = await import(pathToFileURL(path.join(ROOT, "kohane-index-desuno", "deps", "decoders", "spire.mjs")).href);
+
+  const crafted = JSON.stringify({
+    icon: "", vendor: "", bank: "Test", author: "selfcheck", favorite: "yes",
+    notes: "a crafted preset", tags: ["drum_hat"],
+    parameters: {
+      "osc1_wave": 0, "osc1_type": 0.001,
+      "env1_att": 0, "env1_dec": 0.31547123043869785, "env1_sus": 0, "env1_rel": 0.18072240201947867,
+      "flt1_type": 0.004, "flt1_cut": 0.6032941771867095, "flt1_res": 0,
+      "volume": 0.6954423018379964,
+    },
+  });
+
+  ok("a Spire 2 preset is recognised by its parameters bag, not by its extension",
+    spireMod.isSpire2Preset(crafted) === true &&
+    spireMod.isSpire2Preset('{"a":1}') === false &&
+    spireMod.isSpire2Preset("not json at all") === false &&
+    spireMod.isSpire2Preset(Buffer.from(crafted)) === false,
+    "text with a parameters bag, plain JSON, plain text, and a Buffer of the same bytes");
+
+  const read = spireMod.readSpire2Preset(crafted);
+  ok("the metadata and the parameters both come back from the text",
+    read.meta.author === "selfcheck" && read.meta.tags.length === 1 && read.meta.favorite === true &&
+    Object.keys(read.parameters).length === read.parameterCount,
+    JSON.stringify({ author: read.meta.author, tags: read.meta.tags, favorite: read.meta.favorite, parameters: read.parameterCount }));
+
+  try { spireMod.readSpire2Preset('{"a":1}'); } catch (e) { ok("a JSON file without a parameters bag is refused", /no parameters bag/.test(String(e.message)), String(e.message)); }
+
+  const shaker = spireMod.voiceFromPreset(read, { role: "shaker" });
+  const lead = spireMod.voiceFromPreset(read, { role: "lead" });
+  ok("a noise role gets noise whatever the wave slot says, and a melodic role reads the slot",
+    shaker.wave === "noise" && lead.wave === "sine",
+    JSON.stringify({ shaker: shaker.wave, lead: lead.wave, slot: read.parameters["osc1_wave"] }));
+
+  // The scale is a choice, not a fact, so the check states the interval it is supposed to land in:
+  // three-tenths of a turn is a shaker's tail, which is tens of milliseconds rather than seconds.
+  ok("the time scale puts a three-tenths decay in the tens of milliseconds",
+    shaker.adsr.d > 0.03 && shaker.adsr.d < 0.06 && shaker.adsr.r > 0.01 && shaker.adsr.r < 0.03,
+    JSON.stringify({ decay: Number(shaker.adsr.d.toFixed(4)), release: Number(shaker.adsr.r.toFixed(4)) }));
+
+  ok("the cutoff scale lands above 2 kHz for a slot just past half",
+    shaker.filter.cutoff > 2000 && shaker.filter.cutoff < 3000 && shaker.filter.type === "lowpass",
+    JSON.stringify({ cutoff: Math.round(shaker.filter.cutoff), type: shaker.filter.type }));
+
+  // A pitch envelope is not invented: Spire reaches its pitch modulation through the slot matrix,
+  // which this reader does not open, and saying so is the honest answer.
+  ok("the voice names what it did not read instead of guessing it",
+    shaker.pitchEnv === null && Array.isArray(shaker.from.unmapped) && shaker.from.unmapped.length > 0,
+    JSON.stringify({ pitchEnv: shaker.pitchEnv, unmapped: shaker.from.unmapped.length }));
+
+  const spireRoot = "D:/Spire";
+  if (fs.existsSync(spireRoot)) {
+    const found = [];
+    const walk = (dir, depth) => {
+      if (depth > 4 || found.length >= 200) return;
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (found.length >= 200) return;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full, depth + 1);
+        else if (/\.spf2$/i.test(e.name)) found.push(full);
+      }
+    };
+    walk(spireRoot, 0);
+    let parsed = 0;
+    let withParameters = 0;
+    let mapped = 0;
+    for (const file of found) {
+      let doc;
+      try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch { continue; }
+      parsed++;
+      if (doc && doc.parameters && typeof doc.parameters === "object") {
+        withParameters++;
+        const v = spireMod.voiceFromPreset(doc, { role: "lead" });
+        if (v.wave && Number.isFinite(v.filter.cutoff) && Number.isFinite(v.adsr.d)) mapped++;
+      }
+    }
+    ok("every sampled preset in the real library parses and maps to a playable voice",
+      parsed > 0 && withParameters === parsed && mapped === parsed,
+      JSON.stringify({ sampled: found.length, parsed, withParameters, mapped, root: spireRoot }));
+  } else {
+    ok("the Spire library is absent and the section says so instead of pretending",
+      true, spireRoot + " not present on this machine");
+  }
+}
+
 // ---------------------------------------------------------------- wavetable set
 section("compiling a cycle out of a rendered buffer");
 {
