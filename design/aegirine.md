@@ -36,17 +36,22 @@ solo over that pentatonic is narrower and older than the riff it replaces.
 
 | stem | source | wave | envelope | notes |
 | --- | --- | --- | --- | --- |
-| drums | LM4 kit samples | — | — | 4,083 hits: kick, clap, closed and open hat, crash, snare rolls |
-| bass sub | kohane oscillator | sine | a 6 ms, d 160 ms, s 0.80, r 70 ms | the fundamental an octave down |
-| bass body | kohane oscillator | square | a 4 ms, d 100 ms, s 0.22, r 50 ms | the same note in the mid |
-| bass click | kohane oscillator | noise | a 1 ms, d 30 ms, s 0.001, r 20 ms | the attack transient |
+| drums | six Sylenth1 presets | sine / noise by role | from each preset | 4,083 hits: kick, clap, closed and open hat, snare, crash |
+| bass sub | `BS - Chorus Bass` | sine | a 4.5 ms, d 0.5 ms, s 1, r 242 ms; lowpass 5.06 kHz Q 6.5 | the fundamental an octave down |
+| bass body | `BS Drive Me` | saw | a 4.5 ms, d 900 ms, s 1, r 0.5 ms; lowpass 12.6 kHz | the same note in the mid |
+| bass click | `BS Sub Click` | noise | a 0.5 ms, d 678 ms, s 0.20, r 180 ms; lowpass 5.14 kHz Q 2.0 | the attack transient |
 | pad | kohane oscillator | saw | a 550 ms, d 500 ms, s 0.88, r 1.1 s | three voices per bar |
-| lead | kohane oscillator | saw | a 12 ms, d 180 ms, s 0.72, r 160 ms | the riff, eight eighths per bar |
+| lead | `LEAD - Crying` | saw | a 4.5 ms, d 357 ms, s 0.385, r 511 ms; lowpass 3.52 kHz Q 2.1 | the riff, eight eighths per bar |
 | arp | kohane oscillator | square | a 3 ms, d 60 ms, s 0.12, r 50 ms | sixteenth and eighth patterns by section |
-| solo | kohane oscillator | triangle | a 90 ms, d 250 ms, s 0.8, r 350 ms | the theme, breakdown only |
+| solo | SD-90 `Shaku.vib`, score says triangle | triangle | a 90 ms, d 250 ms, s 0.8, r 350 ms | the theme, breakdown only |
 
 Each voice is its own stem with its own envelope, because the synth takes one ADSR per score. That is
-the whole reason the piece is built from nine renders rather than one.
+the whole reason the piece is built from thirteen renders rather than one.
+
+Four of the eight sources are presets now, and each was chosen by measurement rather than by its name.
+The three bass layers came out of the 4,450 in the Bass folder, the lead out of a sweep of 8,707 files
+across the lead and arp families, and the pad is still a bare saw because the chord measurement said
+the presets were worse at the job it does - see "the lead, and the two that stayed" below.
 
 ## The bassline is three layers, not one
 
@@ -57,19 +62,69 @@ the genre — `BS TranceBass` and `BS TranceRoller` — carry the same signature
 both at 0.8. Across all 8,111: attack 0.00 in 84 % of them, filter type a low-pass in 82 %. A trance
 bass is short, dark, and stacked.
 
-KID has no filter and no unison, so the stack is built from registers instead of from one patch:
+The stack is three presets rather than one patch, and each is a different kind of sound rather than
+the same one at three depths:
 
-- **sub** an octave below the root, a sine, held past the eighth so the note keeps a floor
-- **body** at the root in the mid, a square with a 100 ms decay and sustain 0.22 — the pluck shape the
-  presets show, reached by envelope rather than by a low-pass
-- **click** a noise burst of 35 ms, which is what the ear reads as the attack
+- **sub** an octave below the root, `BS - Chorus Bass`: a sine through a 5.06 kHz low-pass at Q 6.5,
+  held past the eighth so the note keeps a floor
+- **body** at the root in the mid, `BS Drive Me`: a saw through a 12.6 kHz low-pass, which is the
+  pluck's bite that a bare square oscillator only approximated
+- **click** the attack, `BS Sub Click`: noise through a 5.14 kHz low-pass at Q 2.0, measured at
+  68.7 % of its energy above 2 kHz - loud enough to be felt as an attack, quiet enough not to be
+  heard as a cymbal
 
-All three play the same rhythm, so the phrase is one figure heard at three depths. The rhythm itself
-is offbeat eighths in the build and first drop, with the last eighth of every fourth bar lifted an
-octave as the turn; the second drop switches to sixteenths and **skips every beat the kick is on**,
-so the two instruments interleave rather than compete. There is no side-chain compressor here, and
-that interleave is what stands in for one.
+All three play the same rhythm. The rhythm itself is offbeat eighths in the build and first drop,
+with the last eighth of every fourth bar lifted an octave as the turn; the second drop switches to
+sixteenths and **skips every beat the kick is on**, so the two instruments interleave rather than
+compete. There is no side-chain compressor here, and that interleave is what stands in for one.
 
+## The lead, and the two that stayed
+
+Until this pass the piece used nine presets out of 54,000 - three basses and six drums - while the
+pad, the lead and the arp kept playing bare oscillators. The two families still played that way were
+swept whole: **8,707 files across Lead, ARPs, Pluck and the three Trance lead banks, none skipped**,
+each rendered at the pitch and length its lane actually plays and measured for bands, centroid and
+rms.
+
+The lead became `LEAD - Crying`. Its measurements against the bare saw it replaced:
+
+| | low | mid | high | air |
+| --- | --- | --- | --- | --- |
+| bare saw (was) | 4.4 % | 81.6 % | 9.8 % | 4.2 % |
+| `LEAD - Crying` | **0.1 %** | 78.8 % | **20.4 %** | **0.6 %** |
+
+It gives up the 4.3 points of low it was competing with the bass for, doubles the high band that
+carries it through the mix, and loses the 4.2 % of air that read as hiss. It was also the highest
+scoring candidate that is fully expressible: `LD - Heavy Sounds` and `LD Mega Lead` both scored
+higher and both carry a pitch sweep that `.kbs` cannot say, which would have made the round trip
+disagree with the document by design.
+
+**The pad stayed a bare saw, and that is now a measurement rather than an omission.** Six presets
+were rendered as the part's own chord - D3 F3 A3, eight in a row so each release overlaps the next
+attack - and held against the saw:
+
+| | centroid | low | mid |
+| --- | --- | --- | --- |
+| bare saw (kept) | 4314 | 49.4 % | 46.2 % |
+| `PAD - Dirty Windows` | 2812 | 48.2 % | 46.9 % |
+| `Pad - Attention Seeker` | 3823 | 57.2 % | 35.0 % |
+| `PD_Trance_Phatt Virus_IR` | 2386 | 60.3 % | 36.7 % |
+| `PD Funeral Warmth` | 1975 | 60.8 % | 36.7 % |
+
+The best candidate wins 1.2 points of low for 0.7 of mid; every other is 57 to 61 % low. A preset
+arrives through its own low-pass while the saw keeps every harmonic, and the harmonic count is what
+the mid share is made of. The single-note ruler said the opposite, which is the lesson worth keeping:
+`PD_Trance_Phatt Virus_IR` measures 24.4 % low at pitch 54 and 60.3 % in the chord, because D3 at
+146.8 Hz sits inside the low band and pitch 54's fundamental at 185 Hz does not. A candidate is judged
+on the part it will play.
+
+**The arp was tried and put back.** `ARP - 01 (2)` scored better on paper - mid 55.0 / high 44.6 /
+air 0.3 against the bare square's 61.9 / 28.1 / 10.0 - but its filter is **q 9.78**, and with it in
+the chain the round trip's shape figure went from 0.4666 to 0.7598 with a mean sample difference of
+11 % of full scale. Both engines read identical fields, checked one by one against the document, so
+what differs is how that resonance amplifies the last bit of either. A state-variable filter at that
+Q is where two implementations stop agreeing; the next arp candidate should be checked for its q
+before anything else.
 
 ## The mix
 
@@ -131,7 +186,7 @@ Each stem before the mix:
 | bass body | −0.658 … 0.711 | `BS Drive Me` |
 | bass click | −0.978 … 0.950 | `BS Sub Click`, at a 0.18 stem gain |
 | pad | −0.684 … 0.773 | kohane saw |
-| lead | −0.858 … 0.792 | kohane saw, doubled in the second drop |
+| lead | −0.858 … 0.792 | `LEAD - Crying`, doubled in the second drop |
 | arp | −0.526 … 0.526 | kohane square |
 | solo | −0.283 … 0.273 | SD-90 shakuhachi |
 

@@ -43,7 +43,7 @@ From the build's `report.json`:
 - per-part note counts: drums 4,083 / bassSub 960 / bassBody 960 / bassClick 960 / pad 768 /
   lead 1,200 / arp 960 / solo 192
 - the containers render back to 18,203,598 frames, the same length as the build's own wav; the two
-  renders agree on level to a ratio of 1.1071 and on shape to a mean difference of 0.4666 of peak.
+  renders agree on level to a ratio of 1.1071 and on shape to a mean difference of 0.4662 of peak.
   The shape figure is what a compressor in the chain costs: it feeds its own output back into its
   detector, so the two engines drift apart in proportion to how hard the detector works. With EQ
   alone the same measurement is 0.066.
