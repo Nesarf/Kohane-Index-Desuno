@@ -9,7 +9,7 @@ other four were produced under.
 | file | what it is |
 | --- | --- |
 | `aegirine.kbs` | the score: 9,699 notes over 8 parts, 150 BPM, D Phrygian dominant |
-| `aegirine.kbm` | the mix: 8 tracks over 4 buses, master gain 0.78, reverb and delay on three buses |
+| `aegirine.kbm` | the mix: 13 tracks over 4 buses, master gain 0.78, reverb on three buses, a delay on the synth bus |
 | `aegirine.kbw` | the envelope: 64 buckets over 18,203,598 frames |
 | `aegirine.kbv` | the view: 88 lanes, 4 palette entries |
 | `aegirine.kbo` | the render conditions: 44.1 kHz, 16-bit, 284,431 frames per envelope bucket, one channel |
@@ -25,10 +25,10 @@ Read them with the core, not with the build script:
 
 ## What is not here, and why
 
-`aegirine.kba` (18.6 MB), `aegirine-drums.kbb` (4.8 MB), `aegirine.wav` (69.4 MB) and `aegirine.kpb`
-(30.4 MB) are build output, not source. The `.kba` and the `.wav` are the same audio in two
-containers; the `.kbb` is the twelve drum samples the kit was reduced to, converted from the LM4
-content on this machine; the `.kpb` is all of it sealed.
+`aegirine.kba` (17.5 MiB), `aegirine.kbb` (206 KiB), `aegirine.wav` (69.4 MiB) and `aegirine.kpb`
+(24.5 MiB) are build output, not source. The `.kba` and the `.wav` are the same audio in two
+containers; the `.kbb` is the six drum voices the kit is reduced to, each baked from a Sylenth1
+preset on this machine rather than taken from an LM4 sample; the `.kpb` is all of it sealed.
 
 The consequence is stated rather than hidden: from these five files a caller can render every
 melodic lane, and the drum lane reads as a sampler lane with no kit beside it. Reproducing the audio
@@ -42,7 +42,7 @@ From the build's `report.json`:
 - 256 bars at 150 BPM, 409.6 s of score and 412.8 s of audio
 - per-part note counts: drums 4,083 / bassSub 960 / bassBody 960 / bassClick 960 / pad 768 /
   lead 816 / arp 960 / solo 192
-- the containers render back to 18,203,598 frames, agreeing with the build's own wav to within one
-  16-bit unit, with no sample past it
+- the containers render back to 18,203,598 frames, the same length as the build's own wav; the two
+  renders agree on level to a ratio of 0.8843 and on shape to a mean difference of 0.0665 of peak
 
 `tools/selfcheck.mjs` holds the first two of those against the files here.
