@@ -210,3 +210,92 @@ export function writeSylenth1Preset({ name = "Untitled", headName = null, tailNa
   buf.write(tail, LAYOUT.tailAt, "latin1");
   return buf;
 }
+
+// ---------------------------------------------------------------- presets as voices
+
+// The oscillator wave slots, read against the corpus rather than against the plugin's order: two
+// ends are pinned (0 is what every noise layer in the pack sits on, 7 is what every sine body sits
+// on) and the six between them are not measured, so the table says which are known and which are a
+// guess. A caller that needs noise asks for noise by role (below) instead of trusting a middle slot.
+const WAVE_SLOTS = ["noise", "saw", "square", "triangle", "sine", "noise", "saw", "sine"];
+const WAVE_KNOWN = new Set([0, 7]);
+
+// Filter A Type is stored in thirds over the presets measured: 0, 1/3 and 2/3.
+const FILTER_SLOTS = ["lowpass", "lowpass", "highpass"];
+
+// Roles whose sound is a burst of filtered noise whatever the preset's oscillator slots say. A kick
+// is the one drum here whose body is a sine; the clap, hat and snare are noise by construction, and
+// DR Clap's noise sits on slot 3 - reading that as a triangle under its own highpass made it silent.
+const NOISE_ROLES = new Set(["clap", "snare", "hat", "shaker", "ride", "crash", "openhat"]);
+
+/**
+ * Translate a preset's named parameters into the registers KID's synth accepts.
+ *
+ * A Sylenth1 drum is an oscillator with a percussive envelope, a filter and a short mod envelope, and
+ * the synth has exactly those four things - which is why a DR preset can be played instead of
+ * sampled. Every value returned comes from a slot of the preset; the scale factor that turns a
+ * normalised slot into seconds or hertz is stated beside it, so a disagreement can be traced to one
+ * line rather than to a mood.
+ *
+ * `role` names what the caller is building. It is not decoration: the corpus stores the clap's noise
+ * on a different oscillator slot than every other noise layer, so the role decides the wave for the
+ * roles that are noise by nature, and the slots decide it otherwise.
+ *
+ * Returns {wave, adsr, filter, pitchEnv, gain, from}: `from` lists the slots that produced the four
+ * registers, so a caller can quote the preset rather than restate this module.
+ */
+export function voiceFromPreset(preset, { role = "tone" } = {}) {
+  const named = preset && preset.named;
+  if (!named) throw new Error("voiceFromPreset needs a preset as readSylenth1Preset returns it");
+  const at = (name) => {
+    const v = named[name];
+    if (!Number.isFinite(v)) throw new Error(`preset ${JSON.stringify(preset.name || "")} has no ${JSON.stringify(name)}`);
+    return v;
+  };
+  // A normalised slot becomes seconds by 0.9: on this corpus that is what turns the kick's 0.39 into
+  // a 350 ms decay and the clap's 0.2 into 180 ms, lengths that sit on a 150 BPM grid.
+  const seconds = (slot) => Math.max(0.0005, Number(slot) * 0.9);
+
+  const a1 = Math.round(at("Osc A1 Wave") * 7);
+  const a2 = Math.round(at("Osc A2 Wave") * 7);
+  const volA1 = at("Osc A1 Volume");
+  const volA2 = at("Osc A2 Volume");
+  const waveIndex = NOISE_ROLES.has(role) ? 0 : (volA2 >= volA1 * 0.5 && a2 !== 7 ? a2 : a1);
+  const wave = WAVE_SLOTS[Math.max(0, Math.min(7, waveIndex))];
+
+  const typeIndex = Math.max(0, Math.min(2, Math.round(at("Filter A Type") * 3)));
+  // The cutoff slot is 0..1 over the audible range; the floor keeps a closed filter from muting a
+  // drum that the preset meant to be heard, and the ceiling stays under Nyquist at 44.1 kHz.
+  const cutoff = Math.max(60, Math.min(18000, 120 + at("Filter A Cutoff") * 17000));
+  const reso = Math.max(0.5, 0.5 + at("Filter A Reso") * 12);
+
+  const ampDecay = at("AmpEnv A Decay");
+  const ampRelease = at("AmpEnv A Release");
+  const modDecay = at("ModEnv 1 Decay");
+
+  const voice = {
+    wave,
+    adsr: {
+      a: seconds(at("AmpEnv A Attack")),
+      d: seconds(ampDecay),
+      s: at("AmpEnv A Sustain"),
+      r: seconds(ampRelease),
+    },
+    filter: { type: FILTER_SLOTS[typeIndex], cutoff, q: reso, slope: 12 },
+    gain: at("Main Volume"),
+    from: {
+      wave: { slots: ["Osc A1 Wave", "Osc A2 Wave", "Osc A1 Volume", "Osc A2 Volume"], a1, a2, volA1, volA2, index: waveIndex, known: WAVE_KNOWN.has(waveIndex) },
+      filter: { slots: ["Filter A Type", "Filter A Cutoff", "Filter A Reso"], typeIndex },
+      envelope: { slots: ["AmpEnv A Attack", "AmpEnv A Decay", "AmpEnv A Sustain", "AmpEnv A Release"] },
+      mod: { slot: "ModEnv 1 Decay", value: modDecay },
+    },
+  };
+
+  // ModEnv 1 is the pitch sweep that gives a kick its thump (5 ms) and a snare its crack (85 ms);
+  // a preset that leaves it at zero gets no sweep at all rather than a sweep of zero depth.
+  if (modDecay > 0) {
+    voice.pitchEnv = { amount: 0.55, time: seconds(modDecay), from: 2.6 };
+  }
+
+  return voice;
+}

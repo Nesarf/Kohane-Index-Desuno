@@ -5128,6 +5128,46 @@ section("sylenth1 preset layout");
     writtenBack.name === "Round Trip" && writtenBack.internal.length === 93,
     JSON.stringify({ name: writtenBack.name, attack: writtenBack.named["AmpEnv A Attack"], cutoff: writtenBack.named["Filter A Cutoff"] }));
 
+  // A preset is also a voice: the four registers KID's synth takes - wave, ADSR, filter, pitch sweep
+  // - each have a slot in the preset, which is what lets a DR preset be played instead of sampled.
+  // The drum below is checked slot by slot rather than by listening.
+  const kickRead = sylMod.readSylenth1Preset(sylMod.writeSylenth1Preset({
+    name: "Kick Test",
+    named: {
+      "Osc A1 Wave": 1, "Osc A1 Volume": 0.52,
+      "AmpEnv A Attack": 0, "AmpEnv A Decay": 0.39, "AmpEnv A Sustain": 0, "AmpEnv A Release": 0.215,
+      "Filter A Type": 1 / 3, "Filter A Cutoff": 0.2085, "Filter A Reso": 0,
+      "ModEnv 1 Decay": 0.005, "Main Volume": 0.74,
+    },
+  }));
+  const kickVoice = sylMod.voiceFromPreset(kickRead, { role: "kick" });
+  ok("a preset becomes a voice the synth can play, slot for slot",
+    kickVoice.wave === "sine" && kickVoice.filter.type === "lowpass" &&
+    Math.abs(kickVoice.adsr.d - 0.351) < 1e-3 && kickVoice.adsr.s === 0 &&
+    kickVoice.pitchEnv !== undefined && Math.abs(kickVoice.pitchEnv.time - 0.0045) < 1e-4 &&
+    Math.abs(kickVoice.gain - 0.74) < 1e-6 && kickVoice.from.wave.known === true,
+    JSON.stringify({ wave: kickVoice.wave, adsr: kickVoice.adsr, filter: kickVoice.filter, pitchEnv: kickVoice.pitchEnv || null }));
+
+  // The clap's noise sits on oscillator slot 3 in the corpus, while every other noise layer sits on
+  // 0 - so a role that is noise by nature has to say so, because reading slot 3 as its own wave name
+  // puts a triangle under the clap's own 6.6 kHz highpass, which is a silent drum (peak 0.0012 when
+  // it was first measured, against 0.69 once the role decided the wave instead).
+  const clapRead = sylMod.readSylenth1Preset(sylMod.writeSylenth1Preset({
+    name: "Clap Test",
+    named: {
+      "Osc A1 Wave": 1, "Osc A1 Volume": 0.38,
+      "Osc A2 Wave": 3 / 7, "Osc A2 Volume": 0.51,
+      "AmpEnv A Decay": 0.2, "AmpEnv A Release": 0.165,
+      "Filter A Type": 2 / 3, "Filter A Cutoff": 0.384,
+    },
+  }));
+  const clapVoice = sylMod.voiceFromPreset(clapRead, { role: "clap" });
+  const toneVoice = sylMod.voiceFromPreset(clapRead, { role: "tone" });
+  ok("a role that is noise by nature gets noise whatever the oscillator slots say",
+    clapVoice.wave === "noise" && toneVoice.wave !== "noise" && clapVoice.filter.type === "highpass" &&
+    clapVoice.pitchEnv === undefined,
+    JSON.stringify({ clap: clapVoice.wave, tone: toneVoice.wave, filter: clapVoice.filter.type }));
+
   // One parameter moved -> a handful of bytes changed, all of them inside that parameter's slot.
   const moved = sylMod.writeSylenth1Preset({ name: "Round Trip", named: { ...namedIn, "Filter A Cutoff": 0.63 }, head76: 511 });
   const changedAt = [];
