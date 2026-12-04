@@ -382,6 +382,27 @@
       ]
     },
     {
+      "id": "preset-voices",
+      "title": "Three preset families read as voices the synth can play: a Sylenth1 .fxp by numbered slot, a Spire 2 .spf2 by parameter name, and an SD-90 .sf2 by sample",
+      "scope": "capability",
+      "status": "done",
+      "parent": "host",
+      "after": [],
+      "source": "kohane-index-desuno/deps/decoders/sylenth1.mjs; kohane-index-desuno/deps/decoders/spire.mjs; rust/decoders/src/parsers/sylenth1.rs; tools/selfcheck.mjs",
+      "notes": "Aegirine's design named SD-90 as its base instrumentation with synth voices on top, and this is the reader that makes that sentence executable. Three families were measured, and each needed a different key. Sylenth1 is the .fxp at D:/Sylenth1: 1,088 bytes, CcnK/FPCh envelope, the first 150 of its 243 float32 slots are the named parameters in alphabetical order, and a drum needs only the ones this reads (AmpEnv attack/decay/sustain/release, Filter A cutoff/resonance/type, Main Volume, Osc A1/A2 volume and wave). The 524-preset pack writes back byte for byte from those slots, so the layout is pinned rather than guessed. What the slots did NOT pin is whether a source is noise: wave index 0 is noise and 7 is sine at the two ends of the corpus, but DR Clap puts its noise on index 3, so the role decides that first and the slot only decides the waveform after. Reading it the other way made every clap a sine, and a 6,648 Hz highpass then removed all of it - a peak of 0.0012 that a judge caught. Spire 2 is easier and stranger: a .spf2 is JSON with 722 parameters under 58 roots, every value normalised to 0..1 with no unit, so the work is not parsing but choosing a scale. Three exponential scales (time, cutoff, resonance) are this module's decision rather than the file's fact, and each voice reports the ones it used in `from` so a wrong guess is visible at the call site instead of sounding like a bad preset. The pitch envelope is deliberately null: Spire reaches pitch through slot1..slot15, which this does not open, and inventing a sweep from env2 would make a kick sound plausible while being wrong about where the number came from. One mapping remains unproven - flt1_type 0.004 is read as lowpass because the filter graphic reads as three positions, but a shaker intuitively wants a highpass and nobody has opened the same preset in Spire to check. Of the corpus at D:/Spire, 200 presets are sampled in selfcheck and all 200 parse and map. SD-90 is the third kind and a different mechanism: F:/Edirol_SD-90_Pack holds 97 .sf2 totalling 7,038,050,250 bytes, which go through readSf2 and the sampler rather than through a preset layout at all. The drums in Aegirine now come from six DR Sylenth1 presets rendered by the oscillator instead of the sampled Wizoo kit, which surfaced one thing this goal does not close: the render changed and the container chain did not, so roundTrip reports worstUnitDiff 47,399 and 29,600,463 samples outside 0..1 against a .kbb that still describes the old kit. That is the next piece of work, not a second reading of the same thing.",
+      "touches": [
+        "kohane-index-desuno/deps/decoders/sylenth1.mjs",
+        "kohane-index-desuno/deps/decoders/spire.mjs",
+        "rust/decoders/src/parsers/sylenth1.rs",
+        "rust/decoders/src/parsers/mod.rs",
+        "tools/aegirine-build.mjs",
+        "tools/selfcheck.mjs"
+      ],
+      "verifiedBy": [
+        "tools/selfcheck.mjs"
+      ]
+    },
+    {
       "id": "flp-notes",
       "title": "FL Studio projects read as music: notes decoded, a project rendered as a score, notes replaced without disturbing the arrangement, and every part named for what it is",
       "scope": "capability",
