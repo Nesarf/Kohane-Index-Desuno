@@ -147,6 +147,54 @@ export const EFFECT_PARAMS = {
     defineParam({ id: "feedback", name: "Feedback", unit: "%", min: 0, max: 0.95, default: 0.35 }),
     defineParam({ id: "mix", name: "Mix", unit: "%", min: 0, max: 1, default: 0.25 }),
   ],
+  // Three bands, each with its own gain rather than one global tilt: a mix problem is usually
+  // "this one region is wrong on this one bus", and a tilt moves every band to fix one.
+  //
+  // `midQ` is here because the reference projects' most common single plugin is an EQ (390 instances
+  // of Pro-Q 3 across nine flps, more than their 436 channels) and the move they use it for most is a
+  // narrow cut - a notch where two parts collide. A wide bell cannot do that: at Q 1 the cut reaches
+  // an octave either side and takes the wanted sound with it.
+  eq: [
+    defineParam({ id: "lowFreq", name: "Low freq", unit: "Hz", min: 20, max: 800, default: 120, skew: 0.4 }),
+    defineParam({ id: "lowGain", name: "Low gain", unit: "dB", min: -24, max: 12, default: 0, skewFromMid: 0 }),
+    defineParam({ id: "midFreq", name: "Mid freq", unit: "Hz", min: 150, max: 8000, default: 1000, skew: 0.35 }),
+    defineParam({ id: "midGain", name: "Mid gain", unit: "dB", min: -24, max: 12, default: 0, skewFromMid: 0 }),
+    defineParam({ id: "midQ", name: "Mid Q", min: 0.2, max: 8, default: 1, skew: 0.5 }),
+    defineParam({ id: "highFreq", name: "High freq", unit: "Hz", min: 1000, max: 18000, default: 6000, skew: 0.5 }),
+    defineParam({ id: "highGain", name: "High gain", unit: "dB", min: -24, max: 12, default: 0, skewFromMid: 0 }),
+  ],
+  // A stereo-linked peak compressor. It exists because the finished piece measured 18.9 dB of
+  // dynamics against the reference mixes' 6.4 - a trance master is loud, and nothing in the chain
+  // was collecting the peaks. The measurement is in the report, not in a taste: dyn is the gap
+  // between the 10th and 90th percentile short-term rms.
+  //
+  // Attack and release are the two parameters worth declaring carefully: an attack long enough to
+  // let the kick through (10 ms) and a release short enough to recover before the next one (120 ms
+  // at 150 BPM, where a beat is 400 ms).
+  compressor: [
+    defineParam({ id: "threshold", name: "Threshold", unit: "dB", min: -60, max: 0, default: -14, skewFromMid: -14 }),
+    defineParam({ id: "ratio", name: "Ratio", min: 1, max: 20, default: 4, skew: 0.5 }),
+    defineParam({ id: "attack", name: "Attack", unit: "ms", min: 0.1, max: 200, default: 10, skew: 0.4 }),
+    defineParam({ id: "release", name: "Release", unit: "ms", min: 10, max: 2000, default: 120, skew: 0.4 }),
+    defineParam({ id: "makeup", name: "Makeup", unit: "dB", min: -12, max: 24, default: 0, skewFromMid: 0 }),
+  ],
+  // A stereo width stage: mid/side, with the low end kept in mono.
+  //
+  // This one exists because the finished piece measured a stereo correlation of 0.883 against the
+  // reference mixes' 0.648, and nothing in the chain could move it. Width is not a fader: panning a
+  // mono source anywhere leaves the correlation at 1.000, because both channels are then the same
+  // waveform at two gains. What a chain can do is scale the side an arrangement already produced,
+  // and that is what the reference projects use their Imager for - 215 instances across nine flps,
+  // their second most-used processing after the EQ.
+  //
+  // The crossover is not optional politeness. Below it the side is removed, because side energy in
+  // the low end is what disappears the moment a club system or a phone sums the file to mono, and
+  // the kick and bass that carry this piece's weight would go with it. Removing it costs nothing
+  // audible in stereo and keeps the mono fold predictable.
+  imager: [
+    defineParam({ id: "width", name: "Width", min: 0, max: 3, default: 1, skewFromMid: 1 }),
+    defineParam({ id: "bassMonoHz", name: "Bass mono", unit: "Hz", min: 20, max: 1000, default: 120, skewFromMid: 120 }),
+  ],
   channel: [
     defineParam({ id: "gain", name: "Gain", unit: "dB", min: -60, max: 12, default: 0, skewFromMid: 0 }),
     defineParam({ id: "pan", name: "Pan", min: -1, max: 1, default: 0 }),

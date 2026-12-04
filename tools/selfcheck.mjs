@@ -2156,11 +2156,15 @@ section("the piece's containers");
   };
 
   const kbsRead = ask("kbs", { path: path.join(dir, "aegirine.kbs") });
-  const wantParts = ["lead", "bassSub", "bassBody", "bassClick", "pad", "arp", "solo", "drums"];
+  // The drum lane is six parts now, not one: DRUM_PARTS renders each preset as its own voice, so
+  // the piece names drum_kick and drum_hat rather than a single "drums" lane that no longer exists.
+  // The note count follows from the same change - each part counts its own hits.
+  const wantParts = ["lead", "bassSub", "bassBody", "bassClick", "pad", "arp", "solo",
+    "drum_kick", "drum_clap", "drum_hat", "drum_openhat", "drum_snare", "drum_crash"];
   ok("the score reads back with every part and note the build wrote",
     kbsRead.status === 0 && kbsRead.doc !== null && kbsRead.doc.ok === true &&
       Array.isArray(kbsRead.doc.parts) && JSON.stringify(kbsRead.doc.parts) === JSON.stringify(wantParts) &&
-      kbsRead.doc.notes === 9699 && kbsRead.doc.bpm === 150,
+      kbsRead.doc.notes === 10083 && kbsRead.doc.bpm === 150,
     JSON.stringify({ status: kbsRead.status, parts: kbsRead.doc && kbsRead.doc.parts, notes: kbsRead.doc && kbsRead.doc.notes, bpm: kbsRead.doc && kbsRead.doc.bpm, stderr: kbsRead.stderr }));
 
   // The routing is the half of the piece the score cannot say: which lane went to which bus, at what
@@ -2172,11 +2176,13 @@ section("the piece's containers");
     : {};
   const wantRoutes = {
     lead: "synthbus", bassSub: "bassbus", bassBody: "bassbus", bassClick: "bassbus",
-    pad: "synthbus", arp: "synthbus", solo: "solobus", drums: "drumbus",
+    pad: "synthbus", arp: "synthbus", solo: "solobus",
+    drum_kick: "drumbus", drum_clap: "drumbus", drum_hat: "drumbus",
+    drum_openhat: "drumbus", drum_snare: "drumbus", drum_crash: "drumbus",
   };
   ok("and the mix document still says which lane went where",
     kbmRead.status === 0 && kbmRead.doc !== null && kbmRead.doc.ok === true &&
-      kbmRead.doc.tracks.length === 8 && kbmRead.doc.buses.length === 4 &&
+      kbmRead.doc.tracks.length === 13 && kbmRead.doc.buses.length === 4 &&
       Math.abs(Number(kbmRead.doc.master && kbmRead.doc.master.gain) - 0.78) < 1e-9 &&
       JSON.stringify(Object.keys(routes).sort()) === JSON.stringify(Object.keys(wantRoutes).sort()) &&
       Object.entries(wantRoutes).every(([name, route]) => routes[name] === route),
@@ -2773,17 +2779,23 @@ section("a chain is a name for a list");
 
   // A chain is not a way around the check that runs before rendering: an effect a chain names is
   // resolved like any other, so a kind this build does not execute is refused inside a chain too.
+  //
+  // The example kind is chorus because the example has to be one this build really does not execute.
+  // It used to be eq, and that example stopped meaning anything the day eq was implemented - the
+  // render went through and this check reported no refusal at all. A refused-kind example is only a
+  // refusal test for as long as the kind stays unrefused, so it is named here as a kind nobody has
+  // asked the mixer to run rather than as any kind that happens to be missing today.
   let caught = null;
   try {
     mixer.assertRenderable(kb.readKbm(kb.writeKbm({
-      chains: { bad: [{ kind: "eq", note: "low shelf" }] },
+      chains: { bad: [{ kind: "chorus", note: "low shelf" }] },
       buses: [{ name: "fx", chain: "bad" }],
     })));
   } catch (e) {
     caught = String((e && e.message) || e);
   }
   ok("an effect inside a chain is refused before a sample is rendered",
-    !!caught && caught.includes('effect "eq"') && caught.includes("low shelf"),
+    !!caught && caught.includes('effect "chorus"') && caught.includes("low shelf"),
     JSON.stringify({ caught }));
 
   // The two engines must agree about the bytes and about the sentence a broken document gets. Both
@@ -2825,15 +2837,15 @@ section("a chain is a name for a list");
   // The engine checks for itself now. Only the tool used to call assertRenderable, so a caller that
   // went straight to mixStems - the build script, this suite - got a render that dropped an effect it
   // could not run instead of a refusal. Both paths reach the same function, so they get the same
-  // sentence.
+  // sentence. Same rule as above for the example kind: it has to be one this build does not execute.
   let direct = null;
   try {
-    mixer.mixStems(stems(), { buses: [{ name: "fx", effects: [{ kind: "eq" }] }], master: { gain: 1 } });
+    mixer.mixStems(stems(), { buses: [{ name: "fx", effects: [{ kind: "chorus" }] }], master: { gain: 1 } });
   } catch (e) {
     direct = String((e && e.message) || e);
   }
   ok("the engine refuses a mix it cannot render, even with no tool in the way",
-    !!direct && direct.includes('effect "eq"'),
+    !!direct && direct.includes('effect "chorus"'),
     JSON.stringify({ direct }));
 }
 
@@ -3830,10 +3842,16 @@ section("kpb mix (stage 4)");
     JSON.stringify({ L: lSplit.toFixed(5), expectL: lAt.toFixed(5), R: rSplit.toFixed(5), expectR: rAt.toFixed(5) }));
 
   // An effect the mixer cannot execute is refused, never silently ignored.
+  //
+  // The effect sits on a bus rather than on the track for two reasons. A track may not carry effects
+  // at all - that is its own refusal, and it fires first, so a track-level example would test the
+  // placement rule instead of this one. And the kind is chorus, not eq: eq used to be the example of
+  // something this build could not run, and implementing it turned this test into a passing render.
   const fxMixBuf = media.writeKbm({
     sampleRate: 22050,
-    tracks: [{ name: "lead", gain: 1, pan: 0, effects: [{ kind: "eq", note: "Param. EQ 2 band 7" }] }],
-    buses: [], master: { gain: 1 },
+    tracks: [{ name: "lead", gain: 1, pan: 0, route: "fx" }],
+    buses: [{ name: "fx", effects: [{ kind: "chorus", note: "a plugin effect this build does not mirror" }] }],
+    master: { gain: 1 },
   });
   const fxMixFile = path.join(TMP, "fx.kbm");
   fs.writeFileSync(fxMixFile, fxMixBuf);

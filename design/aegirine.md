@@ -73,38 +73,79 @@ that interleave is what stands in for one.
 
 ## The mix
 
-Four buses and a master, all through the two effects this build executes:
+Four buses and a master, through the five effects this build executes: `eq`, `compressor`, `reverb`,
+`delay` and `imager`. It used to be two effects and no EQ anywhere, which is why the balance problems
+could be read in the band measurement and could not be fixed by any fader — two parts in the same band
+stay in the same band whatever their gains say.
 
-- `drumbus` gain 0.90, reverb room 0.28 / damping 0.65 / preDelay 50 ms / mix 0.12
-- `bassbus` gain 0.90, dry
-- `synthbus` gain 0.82, reverb room 0.55 / mix 0.30, then delay 375 ms (stored 0.15) / feedback 0.26 / mix 0.12
-- `solobus` gain 0.85, reverb room 0.70 / mix 0.42
-- master gain 0.78, then peak-normalised to −1 dBFS (0.891) against a pre-normalisation peak of 0.632
+- `drumbus` gain 0.90 — EQ low shelf −3.5 dB @ 75 Hz, bell −1.5 dB @ 400 Hz (Q 1.1), high shelf
+  −2.0 dB @ 6 kHz; then reverb room 0.28 / damping 0.65 / preDelay 50 ms / mix 0.12
+- `bassbus` gain 0.90 — EQ low shelf +3.0 dB @ 50 Hz, bell −4.0 dB @ 300 Hz (Q 1.3)
+- `synthbus` gain 0.82 — EQ low shelf −3.0 dB @ 200 Hz, bell +1.5 dB @ 2.5 kHz (Q 0.9), high shelf
+  −5.0 dB @ 4 kHz; then reverb room 0.55 / mix 0.30, delay 375 ms / feedback 0.26 / mix 0.12
+- `solobus` gain 0.85 — EQ bell −3.0 dB @ 400 Hz (Q 1.0); then reverb room 0.70 / mix 0.42
+- master gain 0.78 — EQ high shelf −2.0 dB @ 5 kHz; compressor threshold −26 dB / ratio 8:1 /
+  attack 3 ms / release 140 ms; imager width 1.8 with the bass kept mono below 120 Hz; then
+  peak-normalised to −1 dBFS (0.891) against a pre-normalisation peak of 0.144
 
-Each stem before the mix, measured after the three fixes below:
+Every EQ number is a reading from the stem profile the build prints, not a taste. The drum shelf takes
+the kick out of the bass's way — the drum stem measured 8.1 dB above `bassBody` and 11.7 dB above
+`bassSub`. The bass shelf and its 300 Hz bell put back what the drum shelf gave up and clear the
+region where `bassBody` and the pad's lower voices met. The synth shelf removes the pad's low mud
+(39 % of its energy sat below 250 Hz) and the top that made the whole mix read 11.8 % above 2 kHz
+against the reference mixes' 4.8 %.
 
-| stem | peak | notes |
+The compressor is the one part a fader cannot replace. Measured before it: 18.9 dB of dynamics
+against the reference mixes' 6.4. Two things had to be learned by measurement rather than assumed.
+Makeup gain makes the piece **quieter** — raising the pre-normalisation peak shrinks the
+normalisation itself, from 1.98x to 1.10x. And an attack long enough to "let the kick through"
+(12 ms) keeps the peak while compressing the body, which raised the crest factor instead of lowering
+it. At a 3 ms attack with no makeup it measures 7.2 dB of dynamics.
+
+The width stage is the only effect in the chain that was not chosen from a measurement of the stems.
+It came from a measurement of the finished file: a stereo correlation of 0.883 against the reference
+mixes' 0.648. Per band the reason was plain — 70.2 % of the energy sits in 60-250 Hz at a correlation
+of 0.938, while the three bands that can actually be spread (mid, high, air) hold 18.8 % between
+them. Widening the low end is not an option: a kick that loses its weight the moment a club system
+sums the file is not a wider kick. So the lever is a crossover, and everything above it.
+
+Nothing in the arrangement could have done this instead, and that was measured rather than argued.
+Panning is not width — a mono source panned anywhere reads 1.000, because both channels are then one
+waveform at two gains. On one pad chord: the same saw at ±0.35 read 1.000, the same saw with two
+different cutoffs 0.999, saw against square 0.989, saw against triangle 0.852, and only a time offset
+moved it (4 ms to 0.826, 12 ms to 0.796, 25 ms to 0.648). An offset that long is a comb filter and a
+Haas image rather than a stereo pad, and the pad carries 11 % of the energy: even a perfect split of
+it would have moved the whole piece from 0.919 only as far as 0.878.
+
+So the side is scaled where it exists, above a one-pole crossover that removes it below 120 Hz. The
+piece measures 0.759, and that is where this stops. 0.648 is not the target — it is what the
+reference pieces arrive at with their own balance of kick and bass, and this one puts 82 % of its
+energy into the two lanes that have to stay centred.
+
+Each stem before the mix:
+
+| stem | peak | source |
 | --- | --- | --- |
-| drums | sampler output, gain 0.90 | 4,083 voices, none dropped |
-| bass sub | −0.849 … 0.889 | was on the clamp at a 1.6x hold |
-| bass body | −0.771 … 0.771 | |
-| bass click | −0.499 … 0.499 | |
-| pad | −0.743 … 0.736 | was hitting the clamp before |
-| lead | −0.715 … 0.719 | |
-| arp | −0.526 … 0.526 | |
-| solo | −0.995 … 1.000 | see the note on the synth's clamp |
+| drums | sampler output, gain 0.90 | six Sylenth1 presets, 4,083 voices |
+| bass sub | −0.698 … 0.748 | `BS - Chorus Bass` |
+| bass body | −0.658 … 0.711 | `BS Drive Me` |
+| bass click | −0.978 … 0.950 | `BS Sub Click`, at a 0.18 stem gain |
+| pad | −0.684 … 0.773 | kohane saw |
+| lead | −0.858 … 0.792 | kohane saw, doubled in the second drop |
+| arp | −0.526 … 0.526 | kohane square |
+| solo | −0.283 … 0.273 | SD-90 shakuhachi |
 
-`solo` reads ±1 because `synthesize` reports the peak of its own output *before* the stem gain is
-applied, and the three-note overlap in the breakdown momentarily reaches it there. After the stem
-gain of 0.40, the solo bus at 0.85 and the master at 0.78 it contributes about 0.35 to the mix, so
-the clamp never reaches the file. The other seven stems are below 0.95 before their gains.
+`bassSub` and `lead` both reached ±1.000 at earlier velocities and were pulled back. `synthesize`
+sums its voices and then clamps at the unit range, so a stack that reaches 1.0 is a clipped waveform
+rather than a loud note, and the stem gain cannot undo it because the clamp happens first. Both lanes
+were fixed by lowering velocity and raising the instrument gain — the same level, reached without the
+clamp.
 
 The wav is 72,814,436 bytes (412.78 s, 44.1 kHz, 16-bit stereo), which is the figure every later
-table in this file uses. Those bytes double as this round's own check on the tempo: the build ran at
-150 first, then at 148 for a few rounds, and coming back to 150 reproduces the original first render
-exactly - the same wav and the same 412.78 s. Packed through the ADPCM
-tier it becomes 18,310,276 bytes — **25.1 %**, which is what 16-bit to 4-bit costs and matches the
-figure `piece-3` reported for the same reason.
+table in this file uses. Packed through the ADPCM tier it becomes 18,310,276 bytes — **25.1 %**,
+which is what 16-bit to 4-bit costs and matches the figure `piece-3` reported for the same reason.
+The sealed bundle is 25,743,484 bytes at a 0.353 volume ratio, and the wav's sha256 is
+`e41f16319c7879a09c2e147eaa4c442350284c9bb732634c085a099192d0ad1d`.
 
 ## Measured against the reference sets
 
@@ -135,6 +176,14 @@ drop the kick and the bass are both at full — the reference window samples a m
 quieter passages. Below 200 Hz the piece carries 83.1 % whole and 87.7 % in the drop, against the
 references' 80–88 %.
 
+**Where the image sits.** The same comparison for stereo, which no level can move: the piece read a
+correlation of 0.883 before the imager and 0.759 after, and the references sit at 0.648. The
+remaining gap is the low end rather than the top — 82 % of this piece's energy is in the kick and
+the bass, the two lanes that have to stay centred, and a width stage that spread them would trade
+weight for a number. Per band it now reads sub 1.000, low 0.894, mid 0.472, high 0.369, air 0.867.
+The mid and high bands are wider than the references need precisely because they are the only ones
+free to move.
+
 Below 200 Hz the piece carried 88.9 % against their 80–88 % — the total was right and the split was
 wrong. The sub was doing the work the body should do (58 against 43), the mids were all thin, and the
 air band was half what the references show. So the levels moved rather than the arrangement: sub
@@ -150,7 +199,7 @@ cause. They are worth keeping because they are properties of `synthesize`, not o
   means doing that conversion by hand — the first run produced `voices: 0` and 4083 dropped notes.
 - **the lead clipped at velocity 0.55.** Its notes are 0.46 beats long with a 160 ms release, so a
   new note starts while the previous one is still releasing. Two overlapped saws at 0.55 are over 1.
-  At 0.34 and 0.27 it peaks at 0.72.
+  At 0.26 and 0.20 it peaks at 0.79.
 - **the pad clipped even at 0.20.** Three voices per bar, each held 1.05 bars, so the previous chord's
   release is still sounding at every bar line: six partial voices at sustain 0.88. The fix was both a
   lower velocity (0.15) and a higher stem gain (0.42) so the level comes back in the mix rather than

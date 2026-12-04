@@ -51,6 +51,40 @@ const DELAY_PARAMS: [ParamSpec; 3] = [
     ParamSpec { id: "mix", min: 0.0, max: 1.0, default: 0.25, skew: 1.0 },
 ];
 
+/// Three bands, in the same order and over the same ranges as `EFFECT_PARAMS.eq` in param.mjs. The
+/// skews are written out rather than derived, for the reason ParamSpec above gives: deriving one
+/// takes a log(), and a log() is where two engines stop agreeing.
+const EQ_PARAMS: [ParamSpec; 7] = [
+    ParamSpec { id: "lowFreq", min: 20.0, max: 800.0, default: 120.0, skew: 0.4 },
+    // skewFromMid 0 over -24..12: the middle of a gain control is 0 dB, not the arithmetic -6 dB.
+    ParamSpec { id: "lowGain", min: -24.0, max: 12.0, default: 0.0, skew: 1.7095112913514545 },
+    ParamSpec { id: "midFreq", min: 150.0, max: 8000.0, default: 1000.0, skew: 0.35 },
+    ParamSpec { id: "midGain", min: -24.0, max: 12.0, default: 0.0, skew: 1.7095112913514545 },
+    ParamSpec { id: "midQ", min: 0.2, max: 8.0, default: 1.0, skew: 0.5 },
+    ParamSpec { id: "highFreq", min: 1000.0, max: 18000.0, default: 6000.0, skew: 0.5 },
+    ParamSpec { id: "highGain", min: -24.0, max: 12.0, default: 0.0, skew: 1.7095112913514545 },
+];
+
+/// A stereo-linked peak compressor, matching `EFFECT_PARAMS.compressor` in param.mjs.
+const COMPRESSOR_PARAMS: [ParamSpec; 5] = [
+    // skewFromMid -14 over -60..0: the middle of the control is -14 dB, not the arithmetic -30.
+    ParamSpec { id: "threshold", min: -60.0, max: 0.0, default: -14.0, skew: 2.6087275951256856 },
+    ParamSpec { id: "ratio", min: 1.0, max: 20.0, default: 4.0, skew: 0.5 },
+    ParamSpec { id: "attack", min: 0.1, max: 200.0, default: 10.0, skew: 0.4 },
+    ParamSpec { id: "release", min: 10.0, max: 2000.0, default: 120.0, skew: 0.4 },
+    ParamSpec { id: "makeup", min: -12.0, max: 24.0, default: 0.0, skew: 0.6309297535714574 },
+];
+
+/// A mid/side width stage, matching `EFFECT_PARAMS.imager` in param.mjs.
+const IMAGER_PARAMS: [ParamSpec; 2] = [
+    // skewFromMid 1 over 0..3: width 1.0 is the neutral setting, and the middle of the control is
+    // where a neutral setting belongs rather than one third of the way along.
+    ParamSpec { id: "width", min: 0.0, max: 3.0, default: 1.0, skew: 0.6309297535714574 },
+    // skewFromMid 120 over 20..1000: the corner is a frequency, and a frequency control follows the
+    // ear rather than the arithmetic - 510 Hz would be the middle of a linear one.
+    ParamSpec { id: "bassMonoHz", min: 20.0, max: 1000.0, default: 120.0, skew: 0.3036945890004702 },
+];
+
 const PARAM_QUANTUM: f64 = 1e9;
 
 fn snap_quantum(v: f64) -> f64 {
@@ -145,6 +179,58 @@ fn delay_params(fx: &Json) -> Result<DelayParams, String> {
     Ok(DelayParams { time: v[0], feedback: v[1], mix: v[2] })
 }
 
+struct CompressorParams {
+    threshold: f64,
+    ratio: f64,
+    attack: f64,
+    release: f64,
+    makeup: f64,
+}
+
+struct EqParams {
+    low_freq: f64,
+    low_gain: f64,
+    mid_freq: f64,
+    mid_gain: f64,
+    mid_q: f64,
+    high_freq: f64,
+    high_gain: f64,
+}
+
+struct ImagerParams {
+    width: f64,
+    bass_mono_hz: f64,
+}
+
+fn eq_params(fx: &Json) -> Result<EqParams, String> {
+    let v = resolve_params("eq", fx, &EQ_PARAMS)?;
+    Ok(EqParams {
+        low_freq: v[0],
+        low_gain: v[1],
+        mid_freq: v[2],
+        mid_gain: v[3],
+        mid_q: v[4],
+        high_freq: v[5],
+        high_gain: v[6],
+    })
+}
+
+fn compressor_params(fx: &Json) -> Result<CompressorParams, String> {
+    let v = resolve_params("compressor", fx, &COMPRESSOR_PARAMS)?;
+    Ok(CompressorParams {
+        threshold: v[0],
+        ratio: v[1],
+        attack: v[2],
+        release: v[3],
+        makeup: v[4],
+    })
+}
+
+fn imager_params(fx: &Json) -> Result<ImagerParams, String> {
+    let v = resolve_params("imager", fx, &IMAGER_PARAMS)?;
+    Ok(ImagerParams { width: v[0], bass_mono_hz: v[1] })
+}
+
 // ---- tails ----------------------------------------------------------------------------------
 
 /// How many times a gain has to multiply itself before it is below -60 dB. A loop of multiplies
@@ -196,6 +282,25 @@ fn effect_tail_seconds(fx: &Json) -> Result<f64, String> {
             } else {
                 Ok(MAX_TAIL_SECONDS.min(time_sec * repeats as f64))
             }
+        }
+        // An EQ changes what is already there and adds nothing, so its tail is zero. That is also
+        // why it is the one effect a per-track use would not be expensive in - the reason tracks are
+        // refused above is the tail, and this effect has none.
+        "eq" => {
+            eq_params(fx)?;
+            Ok(0.0)
+        }
+        // A compressor changes gain over time and stores no energy, so it adds no output either.
+        "compressor" => {
+            compressor_params(fx)?;
+            Ok(0.0)
+        }
+        // A width stage moves energy between the two channels and adds none of its own. Its tail is
+        // zero, which also means the only cost it shares with the EQ is the one tracks are refused
+        // for: there is no tail, so a per-track use would not be expensive either.
+        "imager" => {
+            imager_params(fx)?;
+            Ok(0.0)
         }
         _ => Err(format!("effect \"{kind}\" has no parameter model")),
     }
@@ -250,7 +355,7 @@ pub fn assert_renderable(mix: &Json) -> Result<(), String> {
                 Some(Json::Str(s)) if !s.is_empty() => s.clone(),
                 _ => "?".to_string(),
             };
-            if !matches!(kind.as_str(), "reverb" | "delay") {
+            if !matches!(kind.as_str(), "reverb" | "delay" | "eq" | "compressor" | "imager") {
                 let note = match fx.get("note") {
                     Some(Json::Str(s)) if !s.is_empty() => format!(" ({s})"),
                     _ => String::new(),
@@ -432,6 +537,166 @@ fn apply_delay(l: &[f32], r: &[f32], len: usize, p: &DelayParams, sample_rate: f
     (out_l, out_r, out_len)
 }
 
+/// One second-order section, normalised so a0 is 1.
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+/// RBJ's cookbook coefficients for one band. Two shelves and a bell, the same three shapes the JS
+/// side implements and in the same order, because the round trip compares the two renders sample for
+/// sample: a different formula would be a different filter, not a rounding difference.
+///
+/// The shelf slope is fixed at S = 1, which collapses alpha to sin(w0)/2 * sqrt(2).
+fn eq_coeffs(kind: &str, f0: f64, gain_db: f64, q: f64, sample_rate: f64) -> Biquad {
+    let nyquist = sample_rate * 0.49;
+    let f = f0.max(1.0).min(nyquist);
+    let w0 = (2.0 * std::f64::consts::PI * f) / sample_rate;
+    let cosw = w0.cos();
+    let sinw = w0.sin();
+    let a = 10f64.powf(gain_db / 40.0);
+    let (b0, b1, b2, a0, a1, a2);
+    if kind == "bell" {
+        let alpha = sinw / (2.0 * q.max(0.05));
+        b0 = 1.0 + alpha * a;
+        b1 = -2.0 * cosw;
+        b2 = 1.0 - alpha * a;
+        a0 = 1.0 + alpha / a;
+        a1 = -2.0 * cosw;
+        a2 = 1.0 - alpha / a;
+    } else {
+        let alpha = (sinw / 2.0) * std::f64::consts::SQRT_2;
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+        if kind == "lowshelf" {
+            b0 = a * ((a + 1.0) - (a - 1.0) * cosw + two_sqrt_a_alpha);
+            b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosw);
+            b2 = a * ((a + 1.0) - (a - 1.0) * cosw - two_sqrt_a_alpha);
+            a0 = (a + 1.0) + (a - 1.0) * cosw + two_sqrt_a_alpha;
+            a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosw);
+            a2 = (a + 1.0) + (a - 1.0) * cosw - two_sqrt_a_alpha;
+        } else {
+            b0 = a * ((a + 1.0) + (a - 1.0) * cosw + two_sqrt_a_alpha);
+            b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosw);
+            b2 = a * ((a + 1.0) + (a - 1.0) * cosw - two_sqrt_a_alpha);
+            a0 = (a + 1.0) - (a - 1.0) * cosw + two_sqrt_a_alpha;
+            a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosw);
+            a2 = (a + 1.0) - (a - 1.0) * cosw - two_sqrt_a_alpha;
+        }
+    }
+    Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+}
+
+/// One biquad over one channel. The state is f64 even though the signal is f32, which is what the JS
+/// side does with its untyped locals: the sample is widened on read and narrowed on write, and the
+/// memory between those two points is a double on both sides.
+fn run_biquad(x: &[f32], c: &Biquad) -> Vec<f32> {
+    let mut y = vec![0f32; x.len()];
+    let (mut x1, mut x2, mut y1, mut y2) = (0f64, 0f64, 0f64, 0f64);
+    for (i, item) in x.iter().enumerate() {
+        let xi = *item as f64;
+        let yi = c.b0 * xi + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+        x2 = x1;
+        x1 = xi;
+        y2 = y1;
+        y1 = yi;
+        y[i] = yi as f32;
+    }
+    y
+}
+
+fn apply_eq(l: &[f32], r: &[f32], len: usize, p: &EqParams, sample_rate: f64) -> (Vec<f32>, Vec<f32>, usize) {
+    let mut stages: Vec<Biquad> = Vec::new();
+    if p.low_gain != 0.0 {
+        stages.push(eq_coeffs("lowshelf", p.low_freq, p.low_gain, 1.0, sample_rate));
+    }
+    if p.mid_gain != 0.0 {
+        stages.push(eq_coeffs("bell", p.mid_freq, p.mid_gain, p.mid_q, sample_rate));
+    }
+    if p.high_gain != 0.0 {
+        stages.push(eq_coeffs("highshelf", p.high_freq, p.high_gain, 1.0, sample_rate));
+    }
+    let mut cur_l = l.to_vec();
+    let mut cur_r = r.to_vec();
+    for c in &stages {
+        cur_l = run_biquad(&cur_l, c);
+        cur_r = run_biquad(&cur_r, c);
+    }
+    let mut out_l = vec![0f32; len];
+    let mut out_r = vec![0f32; len];
+    out_l.copy_from_slice(&cur_l[..len]);
+    out_r.copy_from_slice(&cur_r[..len]);
+    (out_l, out_r, len)
+}
+
+/// A stereo-linked peak compressor, matching `applyCompressor` in mix.mjs step for step.
+///
+/// Stereo-linked because the signal is almost centred: compressing the channels apart would pull the
+/// image toward whichever side was louder at that instant. The detector is a one-pole follower with
+/// separate attack and release coefficients, and the gain comes from the envelope rather than from
+/// the instantaneous peak - an instant detector would click on every new peak.
+fn apply_compressor(l: &[f32], r: &[f32], len: usize, p: &CompressorParams, sample_rate: f64) -> (Vec<f32>, Vec<f32>, usize) {
+    let mut out_l = vec![0f32; len];
+    let mut out_r = vec![0f32; len];
+    let threshold = 10f64.powf(p.threshold / 20.0);
+    let slope = 1.0 / p.ratio - 1.0;
+    let makeup = 10f64.powf(p.makeup / 20.0);
+    let atk_coef = (-1.0 / ((p.attack.max(0.01) / 1000.0) * sample_rate)).exp();
+    let rel_coef = (-1.0 / ((p.release.max(1.0) / 1000.0) * sample_rate)).exp();
+    let mut env = 0f64;
+    for i in 0..len {
+        let in_l = l[i];
+        let in_r = r[i];
+        let peak = (in_l.abs() as f64).max(in_r.abs() as f64);
+        let coef = if peak > env { atk_coef } else { rel_coef };
+        env = coef * env + (1.0 - coef) * peak;
+        let mut gain = 1.0;
+        if env > threshold && env > 0.0 {
+            gain = (env / threshold).powf(slope);
+        }
+        out_l[i] = (in_l as f64 * gain * makeup) as f32;
+        out_r[i] = (in_r as f64 * gain * makeup) as f32;
+    }
+    (out_l, out_r, len)
+}
+
+/// A mid/side width stage with the low end folded to mono, matching `applyImager` in mix.mjs.
+///
+/// The side is taken apart by frequency rather than scaled whole: subtracting a one-pole lowpass of
+/// the side from the side itself leaves a one-pole highpass at the same corner, so the crossover is
+/// the subtraction and needs no second filter and no second state. Width 1 is the identity above the
+/// corner, and below it the stage still removes the side - that is the part a mono fold would throw
+/// away anyway, so removing it early costs nothing a listener can hear in stereo.
+fn apply_imager(l: &[f32], r: &[f32], len: usize, p: &ImagerParams, sample_rate: f64) -> (Vec<f32>, Vec<f32>, usize) {
+    let mut out_l = vec![0f32; len];
+    let mut out_r = vec![0f32; len];
+    let width = p.width;
+    // The same one-pole form mix.mjs writes: coefficient from exp(-2*pi*fc/sr), state per sample.
+    let coef = if p.bass_mono_hz > 0.0 {
+        1.0 - (-2.0 * std::f64::consts::PI * p.bass_mono_hz / sample_rate).exp()
+    } else {
+        0.0
+    };
+    let mut low_side = 0f64;
+    for i in 0..len {
+        let in_l = l[i] as f64;
+        let in_r = r[i] as f64;
+        let mid = (in_l + in_r) * 0.5;
+        let side = (in_l - in_r) * 0.5;
+        let mut shaped = side;
+        if coef > 0.0 {
+            low_side += coef * (side - low_side);
+            shaped = side - low_side;
+        }
+        shaped *= width;
+        out_l[i] = (mid + shaped) as f32;
+        out_r[i] = (mid - shaped) as f32;
+    }
+    (out_l, out_r, len)
+}
+
 fn apply_effect(l: &[f32], r: &[f32], len: usize, fx: &Json, sample_rate: f64) -> Result<(Vec<f32>, Vec<f32>, usize), String> {
     let kind = match fx.get("kind") {
         Some(Json::Str(s)) => s.clone(),
@@ -444,6 +709,18 @@ fn apply_effect(l: &[f32], r: &[f32], len: usize, fx: &Json, sample_rate: f64) -
     if kind == "reverb" {
         let p = reverb_params(fx)?;
         return Ok(apply_reverb(l, r, len, &p, sample_rate));
+    }
+    if kind == "eq" {
+        let p = eq_params(fx)?;
+        return Ok(apply_eq(l, r, len, &p, sample_rate));
+    }
+    if kind == "compressor" {
+        let p = compressor_params(fx)?;
+        return Ok(apply_compressor(l, r, len, &p, sample_rate));
+    }
+    if kind == "imager" {
+        let p = imager_params(fx)?;
+        return Ok(apply_imager(l, r, len, &p, sample_rate));
     }
     Err(effect_tail_seconds(fx).err().unwrap_or_else(|| format!("effect \"{kind}\" is not executable")))
 }
@@ -812,14 +1089,17 @@ mod tests {
 
     #[test]
     fn undeclared_effect_refuses() {
+        // "chorus" rather than a kind that merely happens to be missing today. This judge is about a
+        // kind the build does not have, so the example has to be one nothing implements - it was eq,
+        // then compressor, and each of those turned this into a passing render the day it landed.
         let mix = crate::json::parse(
-            r#"{"tracks":[{"name":"drums","effects":[{"kind":"eq","note":"low shelf"}]}]}"#,
+            r#"{"tracks":[{"name":"drums","effects":[{"kind":"chorus","note":"low shelf"}]}]}"#,
         )
         .unwrap();
         let e = assert_renderable(&mix).unwrap_err();
         assert_eq!(
             e,
-            "track \"drums\" declares effect \"eq\" (low shelf), which this build does not execute - refusing rather than rendering something the mix does not say"
+            "track \"drums\" declares effect \"chorus\" (low shelf), which this build does not execute - refusing rather than rendering something the mix does not say"
         );
     }
 
@@ -863,10 +1143,55 @@ mod tests {
         assert!(frames > 4, "frames was {frames}");
     }
 
+    // The EQ is the one effect with no tail, and that is the whole reason it can sit on a bus
+    // without moving the output length. The parameters are given as curve positions, not as dB, so
+    // this also holds the model's rule that a stored value is normalised.
+    #[test]
+    fn an_eq_renders_and_adds_no_length() {
+        let stems = crate::json::parse(
+            r#"[{"frames":4,"l":[1,0,0,0],"r":[1,0,0,0],"route":"fx"}]"#,
+        )
+        .unwrap();
+        let mix = crate::json::parse(
+            r#"{"buses":[{"name":"fx","gain":1,"effects":[{"kind":"eq","params":{"lowGain":0.6,"midGain":0.5,"highGain":0.4}}]}]}"#,
+        )
+        .unwrap();
+        let r = mix_stems(&stems, &mix, 44100).unwrap();
+        assert_eq!(r.get("frames").unwrap().render(), "4");
+    }
+
+    // The imager's job is a relationship rather than a level: it must keep the mid exactly and scale
+    // only the side, and with the crossover at 0 it must not filter anything at all. Both are stated
+    // arithmetically here rather than by ear, because a stage that quietly moved the mid would still
+    // sound "wider" while losing the centre - which is the one thing a master must not do.
+    #[test]
+    fn an_imager_scales_the_side_and_keeps_the_mid() {
+        let l = [0.5f32, 0.25];
+        let r = [-0.5f32, 0.5];
+        let wide = ImagerParams { width: 2.0, bass_mono_hz: 0.0 };
+        let (out_l, out_r, len) = apply_imager(&l, &r, 2, &wide, 44100.0);
+        assert_eq!(len, 2);
+        for i in 0..2 {
+            let mid = (l[i] as f64 + r[i] as f64) * 0.5;
+            let side = (l[i] as f64 - r[i] as f64) * 0.5;
+            assert!((out_l[i] as f64 - (mid + 2.0 * side)).abs() < 1e-6);
+            assert!((out_r[i] as f64 - (mid - 2.0 * side)).abs() < 1e-6);
+        }
+        // Width 1 with the crossover off is the identity, sample for sample - that is what makes the
+        // neutral setting neutral rather than merely close.
+        let neutral = ImagerParams { width: 1.0, bass_mono_hz: 0.0 };
+        let (same_l, same_r, _) = apply_imager(&l, &r, 2, &neutral, 44100.0);
+        assert_eq!(same_l, l.to_vec());
+        assert_eq!(same_r, r.to_vec());
+    }
+
     // Only the tool used to call assert_renderable, so a caller that came straight to mix_stems - the
     // build script, a test - got a render that dropped an effect it could not run instead of a
     // refusal. Every public entry point reaches render_mix_in, so the check lives there now and this
     // judge asks the engine directly, with no tool in the way.
+    //
+    // The kind is chorus for the reason undeclared_effect_refuses gives: the example has to be one
+    // nothing implements, or this stops being a refusal judge and becomes a render that succeeds.
     #[test]
     fn the_engine_checks_for_itself() {
         let stems = crate::json::parse(
@@ -874,11 +1199,11 @@ mod tests {
         )
         .unwrap();
         let mix = crate::json::parse(
-            r#"{"buses":[{"name":"fx","effects":[{"kind":"eq"}]}],"master":{"gain":1}}"#,
+            r#"{"buses":[{"name":"fx","effects":[{"kind":"chorus"}]}],"master":{"gain":1}}"#,
         )
         .unwrap();
         let err = mix_stems(&stems, &mix, 44100).unwrap_err();
-        assert!(err.contains("effect \"eq\""), "{err}");
+        assert!(err.contains("effect \"chorus\""), "{err}");
 
         // And a mix that names a chain the table does not define is refused by the engine too.
         let chained = crate::json::parse(

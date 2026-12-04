@@ -361,10 +361,196 @@ function applyReverb(l, r, len, p, sampleRate, outLen) {
   return { l: outL, r: outR, frames: outLen };
 }
 
-// The two effects this build ships. Registering them here rather than switching on their names is
-// what makes a third one an entry rather than an edit in three places.
+/**
+ * RBJ's cookbook coefficients for one band, normalised so a0 is 1.
+ *
+ * Two shelves and a bell, because those are the three shapes a static mix needs and nothing else is
+ * worth the state: a low shelf that gets a pad out of the kick's way, a bell narrow enough to notch
+ * one part without touching its neighbours, and a high shelf for the top.
+ *
+ * The shelf slope is fixed at S = 1, which collapses `alpha` to sin(w0)/2 * sqrt(2). A shelf is not
+ * where the precision lives; the bell's Q is.
+ */
+function eqCoeffs(type, f0, gainDb, q, sampleRate) {
+  // Above Nyquist the mapping has no meaning, and cos/sin of pi are exact enough that the clamp is
+  // cheaper than a NaN reaching the state variables.
+  const nyquist = sampleRate * 0.49;
+  const f = Math.min(Math.max(1, f0), nyquist);
+  const w0 = (2 * Math.PI * f) / sampleRate;
+  const cosw = Math.cos(w0);
+  const sinw = Math.sin(w0);
+  const A = Math.pow(10, gainDb / 40);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === "bell") {
+    const alpha = sinw / (2 * Math.max(0.05, q));
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosw;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosw;
+    a2 = 1 - alpha / A;
+  } else {
+    const alpha = (sinw / 2) * Math.SQRT2;
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    if (type === "lowshelf") {
+      b0 = A * ((A + 1) - (A - 1) * cosw + twoSqrtAAlpha);
+      b1 = 2 * A * ((A - 1) - (A + 1) * cosw);
+      b2 = A * ((A + 1) - (A - 1) * cosw - twoSqrtAAlpha);
+      a0 = (A + 1) + (A - 1) * cosw + twoSqrtAAlpha;
+      a1 = -2 * ((A - 1) + (A + 1) * cosw);
+      a2 = (A + 1) + (A - 1) * cosw - twoSqrtAAlpha;
+    } else {
+      b0 = A * ((A + 1) + (A - 1) * cosw + twoSqrtAAlpha);
+      b1 = -2 * A * ((A - 1) + (A + 1) * cosw);
+      b2 = A * ((A + 1) + (A - 1) * cosw - twoSqrtAAlpha);
+      a0 = (A + 1) - (A - 1) * cosw + twoSqrtAAlpha;
+      a1 = 2 * ((A - 1) - (A + 1) * cosw);
+      a2 = (A + 1) - (A - 1) * cosw - twoSqrtAAlpha;
+    }
+  }
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+/** One biquad over one channel. The state is per channel even when the coefficients are shared,
+ *  because the two channels carry different signals. */
+function runBiquad(x, c) {
+  const y = new Float32Array(x.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const xi = x[i];
+    const yi = c.b0 * xi + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+    x2 = x1;
+    x1 = xi;
+    y2 = y1;
+    y1 = yi;
+    y[i] = yi;
+  }
+  return y;
+}
+
+/** A three-band EQ: low shelf, bell, high shelf, in that order. A band set to 0 dB is skipped rather
+ *  than run, so an EQ used as "only a high cut" costs one biquad and not three. */
+function applyEq(l, r, len, p, sampleRate, outLen) {
+  const stages = [];
+  if (p.lowGain !== 0) stages.push(eqCoeffs("lowshelf", p.lowFreq, p.lowGain, 1, sampleRate));
+  if (p.midGain !== 0) stages.push(eqCoeffs("bell", p.midFreq, p.midGain, p.midQ, sampleRate));
+  if (p.highGain !== 0) stages.push(eqCoeffs("highshelf", p.highFreq, p.highGain, 1, sampleRate));
+  let curL = l;
+  let curR = r;
+  for (const c of stages) {
+    curL = runBiquad(curL, c);
+    curR = runBiquad(curR, c);
+  }
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
+  outL.set(curL.subarray(0, Math.min(curL.length, outLen)));
+  outR.set(curR.subarray(0, Math.min(curR.length, outLen)));
+  return { l: outL, r: outR, frames: outLen };
+}
+
+/** An EQ adds no output: it changes what is already there. */
+function eqTail() {
+  return 0;
+}
+
+/** A compressor adds no output either. It changes gain over time; it does not store energy. */
+function compressorTail() {
+  return 0;
+}
+
+/**
+ * A stereo-linked peak compressor.
+ *
+ * Stereo-linked because this piece is almost one centred signal: compressing the two channels apart
+ * would pull the image toward whichever side happened to be louder at that instant, which is a
+ * stereo change nobody asked a master compressor for.
+ *
+ * The detector is a one-pole follower on the absolute peak, with separate attack and release
+ * coefficients. Both arrive as milliseconds and become per-sample coefficients here through
+ * exp(-1/(t*sr)), the standard one-pole form, written out rather than pulled from a library so the
+ * Rust mirror can reproduce the same arithmetic step for step.
+ *
+ * The gain is computed from the envelope rather than from the instantaneous peak, which is what makes
+ * attack and release mean anything: an instant detector would click on every new peak.
+ */
+function applyCompressor(l, r, len, p, sampleRate, outLen) {
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
+  const threshold = Math.pow(10, p.threshold / 20);
+  // ratio 1 puts slope at 0, which is the branch that must pass the signal through untouched.
+  const slope = 1 / p.ratio - 1;
+  const makeup = Math.pow(10, p.makeup / 20);
+  const atkCoef = Math.exp(-1 / ((Math.max(0.01, p.attack) / 1000) * sampleRate));
+  const relCoef = Math.exp(-1 / ((Math.max(1, p.release) / 1000) * sampleRate));
+  let env = 0;
+  for (let i = 0; i < outLen; i++) {
+    const inL = i < len ? l[i] : 0;
+    const inR = i < len ? r[i] : 0;
+    const peak = Math.max(Math.abs(inL), Math.abs(inR));
+    const coef = peak > env ? atkCoef : relCoef;
+    env = coef * env + (1 - coef) * peak;
+    let gain = 1;
+    if (env > threshold && env > 0) gain = Math.pow(env / threshold, slope);
+    outL[i] = inL * gain * makeup;
+    outR[i] = inR * gain * makeup;
+  }
+  return { l: outL, r: outR, frames: outLen };
+}
+
+/** A width stage adds no output either: it changes the relation between two channels, not their sum. */
+function imagerTail() {
+  return 0;
+}
+
+/**
+ * A mid/side width stage with the low end folded to mono.
+ *
+ * The side is taken apart by frequency rather than scaled whole. Subtracting a one-pole lowpass of
+ * the side from the side itself leaves a one-pole highpass at the same corner, so the crossover is
+ * the subtraction and needs no second filter and no second state. One pole is enough because the
+ * requirement is that the low side goes away, not that it goes away with a particular slope, and the
+ * corner sits far below anything the ear locates in the image.
+ *
+ * Width 1 is the identity above the corner, and below it the stage still removes the side. A
+ * document that names no imager and one that names width 1 therefore differ by exactly the low side
+ * the crossover drops - which is the intended behaviour rather than a rounding difference, because
+ * that side is the part a mono fold would throw away anyway.
+ */
+function applyImager(l, r, len, p, sampleRate, outLen) {
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
+  const width = p.width;
+  // The one-pole coefficient is written the same way the compressor writes its own, so the Rust
+  // mirror reproduces the same arithmetic step for step instead of an approximation of it.
+  const coef = p.bassMonoHz > 0 ? 1 - Math.exp((-2 * Math.PI * p.bassMonoHz) / sampleRate) : 0;
+  let lowSide = 0;
+  for (let i = 0; i < outLen; i++) {
+    const inL = i < len ? l[i] : 0;
+    const inR = i < len ? r[i] : 0;
+    const mid = (inL + inR) * 0.5;
+    const side = (inL - inR) * 0.5;
+    let shaped = side;
+    if (coef > 0) {
+      lowSide += coef * (side - lowSide);
+      shaped = side - lowSide;
+    }
+    shaped *= width;
+    outL[i] = mid + shaped;
+    outR[i] = mid - shaped;
+  }
+  return { l: outL, r: outR, frames: outLen };
+}
+
+// The effects this build ships. Registering them here rather than switching on their names is what
+// makes a third one an entry rather than an edit in three places.
 defineEffect("delay", { params: EFFECT_PARAMS.delay, tail: delayTail, apply: applyDelay });
 defineEffect("reverb", { params: EFFECT_PARAMS.reverb, tail: reverbTail, apply: applyReverb });
+defineEffect("eq", { params: EFFECT_PARAMS.eq, tail: eqTail, apply: applyEq });
+defineEffect("compressor", { params: EFFECT_PARAMS.compressor, tail: compressorTail, apply: applyCompressor });
+defineEffect("imager", { params: EFFECT_PARAMS.imager, tail: imagerTail, apply: applyImager });
 
 /** Run a declared chain over a stereo buffer, in document order. */
 function applyChain(l, r, len, effects, sampleRate) {
