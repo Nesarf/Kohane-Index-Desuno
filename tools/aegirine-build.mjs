@@ -1,6 +1,11 @@
 // "Aegirine" - an oriental trance, built with KID's own decoders.
 //
-// 150 BPM, 256 bars = 409.6 s. The scale is D Phrygian dominant (D Eb F# G A Bb C), which is the
+// 150 BPM, 256 bars = 409.6 s of score and 412.78 s of audio once the effect tails are added, which
+// is the "seven minutes or so" the piece was asked for. The bar count is what decides that, and it
+// is a musical decision: rounding it so the clock lands on 420.0 would break the phrase structure
+// for a number nobody hears. More bars would need a musical reason, not a stopwatch.
+//
+// The scale is D Phrygian dominant (D Eb F# G A Bb C), which is the
 // colour trance uses for anything called oriental: a major third for the lift, a flat second for the
 // turn, and a flat seventh that keeps the mode from settling into plain major. The breakdown drops
 // the F# and uses the miyako-bushi pentatonic (D Eb G A Bb) instead, so the middle of the piece is
