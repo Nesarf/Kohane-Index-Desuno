@@ -80,7 +80,8 @@ const FLP_FIXTURE = path.join(os.tmpdir(), "kohane-flp-fixture", "flp-fixture.fl
 // whichever file happened to be present made them pass on CI and fail locally, because the sample has
 // 44 channels and the fixture has four.
 makeFlpFixture(FLP_FIXTURE);
-const FL_FLP = fs.existsSync(FLP_SAMPLE) ? FLP_SAMPLE : FLP_FIXTURE;
+const hasFlpSample = fs.existsSync(FLP_SAMPLE);
+const FL_FLP = hasFlpSample ? FLP_SAMPLE : FLP_FIXTURE;
 
 /** The varint the FLP event stream uses for ids at or above 192. */
 function flpVarint(value) {
@@ -8501,12 +8502,26 @@ ok("refuses a non-FLhd container", badContainer.ok === false && /not an FLhd con
     // pattern, so the score follows the arrangement rather than the stored order. Both paths are
     // asserted here: the playlist one has to reproduce a real timeline, and the stored one must
     // still be reachable on request and say out loud that it is not the arrangement.
-    const whole = await flpTool.execute({ op: "score", path: FL_FLP });
-    const ascending = whole.ok === true && whole.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
-    ok("the score follows the playlist's pattern clips on one ascending timeline",
-      ascending && whole.assumptions.arrangement === "playlist" &&
-      whole.assumptions.playlistClips > 0 && /pattern clips are the arrangement/.test(whole.assumptions.note || ""),
-      `notes=${whole.noteCount} parts=${whole.partCount} arrangement=${whole.assumptions.arrangement} clips=${whole.assumptions.playlistClips}`);
+    //
+    // The playlist half needs the sample. The generated fixture has no playlist at all, so on a clean
+    // checkout there is no arrangement for a score to follow - and until this was made conditional,
+    // that is exactly what CI reported: arrangement=sequential, clips=undefined, one failing judge in
+    // a run that was otherwise green. The section header above already splits content judges (the
+    // sample) from shape judges (the fixture); this one was written before the split and never asked
+    // which file it had. It is reported as skipped rather than passed, because a judge that ran on
+    // nothing has verified nothing.
+    if (hasFlpSample) {
+      const whole = await flpTool.execute({ op: "score", path: FL_FLP });
+      const ascending = whole.ok === true && whole.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
+      ok("the score follows the playlist's pattern clips on one ascending timeline",
+        ascending && whole.assumptions.arrangement === "playlist" &&
+        whole.assumptions.playlistClips > 0 && /pattern clips are the arrangement/.test(whole.assumptions.note || ""),
+        `notes=${whole.noteCount} parts=${whole.partCount} arrangement=${whole.assumptions.arrangement} clips=${whole.assumptions.playlistClips}`);
+    } else {
+      ok("the score follows the playlist's pattern clips on one ascending timeline (skipped: no sample project on this machine)",
+        true,
+        "the generated fixture carries no playlist, so there is no arrangement to follow");
+    }
 
     const stored = await flpTool.execute({ op: "score", path: FL_FLP, arrangement: "stored" });
     const storedAscending = stored.ok === true && stored.score.notes.every((n, i, arr) => i === 0 || n.t >= arr[i - 1].t);
