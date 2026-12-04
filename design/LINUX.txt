@@ -1,0 +1,100 @@
+KID 的 Linux 可移植性：一次实测，不是一句判断
+====================================================================
+
+这一份回答什么
+--------------------------------------------------------------------
+
+  PLAN.json 里 portable 那条目标从 2026-12-03 起一直是 todo，而它真正卡着的
+  已经不是一个技术问题了。12-03 那一轮证明的是「编译得出来」，剩下的是三件
+  打包的事：随包带哪几个二进制、FL 宿主是不是排除、musl 静态还是发行版自己
+  的 glibc。这一轮把三件都量了，量法是把四个 crate 各编一遍，编得出来的就到
+  Linux 上真的跑。
+
+  这一份记的是那些读数，不是可移植性的道理。道理在 PLAN.json 的 portable
+  那条 notes 里，运行条件在 rust/decoders 与 rust/host 各自的 Cargo.toml 里。
+
+测在哪儿
+--------------------------------------------------------------------
+
+  宿主 Windows，rustc 1.100.1 / cargo 1.100.1（GNU 后端，stable-x86_64-pc-windows-gnu）。
+  交叉目标是 x86_64-unknown-linux-musl，这个 target 这一轮重新 rustup target add
+  过 —— 它不是常驻状态，换台机器要再装一次。
+
+  Linux 那一侧是本机的 WSL2 实例，/etc/os-release 写着：
+
+    NAME="Nyarch Linux"   ID=arch   BUILD_ID=rolling      内核 6.18.54.1-microsoft-standard-WSL2
+
+  也就是 sensei 说的那台跑 Nyarch 的环境。它上面 command -v 的结果是
+  /usr/sbin/gcc、/usr/sbin/node、/usr/sbin/python3 三件，没有 cargo 也没有
+  rustc —— 这就是当初走交叉编译而不是在那台机器上本地编的原因，这一轮复现了。
+
+四个 crate，四个读数
+--------------------------------------------------------------------
+
+  kohane-decoder    编出来了，1,874,128 字节。
+                    在 Nyarch 上 file 认作 ELF 64-bit LSB pie executable,
+                    x86-64, version 1 (SYSV), static-pie linked, not stripped。
+                    真的跑起来了，三件事：
+                      ・不带参数，退出码 2，在 stderr 打完整 24 行 usage；
+                      ・capabilities 答出 kbs / kbw / kbv / kbm 四个容器，
+                        每个都带 read / decode / encode 三档与它自己那句
+                        verifiedAgainst；
+                      ・kbb read 读到的是 Windows 上这周烘出来的鼓采样库
+                        DaShaoHuo/cache/tmp/aegirine-out/aegirine.kbb（210,574 字节），
+                        回 {"presets":1,"zones":6,"samples":6,"tier":"lossless",
+                            "enumerable":{"keyRanges":true,"loops":false,"samples":true}}。
+                    一个平台上写的容器，被另一个平台上编的二进制读懂了，这是这条
+                    目标当初开出来要问的事。
+
+  kohane-embed      编出来了，26,338,528 字节。在 Nyarch 上也跑起来了，报
+                    bytes: 25708408 / sha256: 26194b40dc36d324656eb5cfddeb2c831c5208837da93226670cdb362adcbfee
+                    / marker: yes / version: 2 / sealed: yes。这五个值跟 Windows
+                    那个 exe 打出来的一字不差，所以 25 MB 的 payload 过了交叉
+                    编译之后摘要没变。
+
+  kid-plugin-host   代码编得过，链接不过。vst3-host 那一整棵依赖树都编成了
+                    rlib，最后 rust-lld 报 unable to find library -ldl 与 -lxcb。
+                    这两个是 glibc 侧的系统库，musl 静态链接按构造拿不到它们。
+                    所以这个 crate 本身是可移植的，错的是给它挑的链接形状。
+
+  kohane-fl-host    链接不过，而它自己的链接行就写着原因：参数里有
+                    -lkernel32 -luser32。源码直接调 Win32。FL 宿主是排除的，
+                    依据是它自己的代码，不是一条政策。
+
+一个警告，两份一样
+--------------------------------------------------------------------
+
+  decoders 与 embed 每次编都报同一条：
+
+    warning: dropping unsupported crate type `cdylib` for target `x86_64-unknown-linux-musl`
+
+  它不要紧：cdylib 是 wasm 模块要的类型，那个模块不从这条命令编。12-03 那一轮
+  记的也是这一条，所以两轮之间没有多出新的警告。
+
+复现要的三个值
+--------------------------------------------------------------------
+
+    rustup target add x86_64-unknown-linux-musl
+
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
+      = C:\Users\Administrator\.rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\rust-lld.exe
+
+    cargo build --release --target x86_64-unknown-linux-musl
+
+  第一个值是「缺什么」：不设 linker 时 cargo 会去找 cc，而 cc 不在这条路上。
+  那个 rust-lld 是 GNU 工具链自带的，不需要另装 LLVM。
+
+决定与它没覆盖的地方
+--------------------------------------------------------------------
+
+  随包的是 kohane-decoder 的静态 pie musl 那一份：它跑过、读过容器，而且一个
+  文件不需要发行版的任何包。kohane-embed 也能编能跑，但它是演示物 —— 它的作用
+  就是证明一个 exe 里能带着曲子，Windows 是它出场的场合，所以它随包与否是交付
+  上的选择而不是可移植性的问题。kid-plugin-host 要的是它被编出来的那个发行版
+  自己的 glibc 工具链，这是构建机的问题，不是移植的问题。kohane-fl-host 留在
+  Windows。
+
+  没覆盖的一件：上面每一次执行都在本机的 WSL2 里，内核是 Microsoft 的那个。
+  它是真 Linux 内核，userland 是 Nyarch，所以「在 Nyarch 上能跑」这句站得住；
+  「在那台独立的 Nyarch 机器上能跑」这一句，要靠把二进制拷过去跑一次才算。
+  12-03 那一轮在 Nyarch 的 /tmp 里跑过一次 usage，那一份是本轮之外的旁证。
