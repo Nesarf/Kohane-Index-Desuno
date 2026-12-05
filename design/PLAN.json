@@ -691,5 +691,18 @@
     "borrowed": [
       "ffmpeg and opna were borrowed once and are no longer: the direction flipped when the Rust binary became the thing other programs call"
     ]
+  },
+  "languagePlan": {
+    "core": {
+      "language": "js",
+      "root": "kohane-index-desuno/",
+      "why": "35,922 of the 60,899 source lines this repository owns are JavaScript, and they are the load-bearing ones: the 17 model-facing tools, the CLI, the MCP entry and the whole decoder family in deps/decoders. Measured by op=map on 2026-12-04 with research/ excluded - the 130,508 lines of C and 25,462 of assembly that would otherwise top the table are third-party sources kept for reading (BambooTracker, 98fmplayer and others), which this project neither writes nor builds. Rust is the other half and not a specialist layer: rust/ carries 20,772 own lines at 34% of the source - the decoder kernel, the tool surface the JS bridges to, the FL plugin host and the WASM entry - and that is why the title says 'with a Rust core'. core.language can name one language and the measurement names JavaScript; the division is that JS is the surface every caller touches and Rust is what the surface calls."
+    },
+    "scaffold": {
+      "language": "js",
+      "root": "tools/",
+      "why": "the judges stay in the language of the code they read: selfcheck's 784 checks, the five invariants, update-plan and the measuring probes. The test share is 2.1% of the graph, small enough that a second language here would cost more than it returns."
+    },
+    "specialised": []
   }
 }
