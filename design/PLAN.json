@@ -703,6 +703,8 @@
       "root": "tools/",
       "why": "the judges stay in the language of the code they read: selfcheck's 784 checks, the five invariants, update-plan and the measuring probes. The test share is 2.1% of the graph, small enough that a second language here would cost more than it returns."
     },
-    "specialised": []
+    "specialised": [],
+    "rejected": [],
+    "note": "Declared 2026-12-06, completing the block that had only three of its four fields. Both empty lists are answers rather than omissions. specialised is empty because no layer of this repository is staffed by a narrow-purpose language: there is no assembly, no linker script and no shader here. rejected is empty because no language was considered and then set aside - the C and assembly in research/ (130,508 and 25,462 lines) are third-party sources kept for reading, which this project neither writes nor builds, so they were never candidates for this table in the first place; recording them as rejected would describe a decision nobody made. Rust is the one language this block cannot name and does not reject: rust/ carries 20,772 own lines at 34% of the source, and core.language takes a single value. The division written in core.why is the honest half - JavaScript is the surface every caller touches, Rust is what that surface calls - and a reader who wants the second core finds it there rather than under a heading that would say it was turned down."
   }
 }
