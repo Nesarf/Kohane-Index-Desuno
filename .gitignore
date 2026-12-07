@@ -5,6 +5,11 @@ node_modules/
 # Build outputs: the workstation's compiled tree is ~187 MB and is rebuilt by build.ps1
 bin/
 obj/
+# mim renders design/PLAN.json into a page and a 3D export beside it; all three files are generated from
+# the plan and rebuilt on demand, so they are not part of the tree.
+design/map.html
+design/map.obj
+design/map.mtl
 # KID's own output directory: ~247 MB of audio, a sealed bundle and two Linux binaries, every
 # byte of it rebuilt from the containers in design/aegirine. The README beside them is the one
 # file meant to be read rather than regenerated, so it is the one file under dist/ that is
