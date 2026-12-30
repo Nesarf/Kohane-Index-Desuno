@@ -1165,7 +1165,7 @@ fn dispatch_kpb_build(params: &Json) -> Json {
         }
     };
 
-    const MEDIA_KINDS: [&str; 6] = ["kbs", "kbw", "kbv", "kbb", "kba", "kbm"];
+    const MEDIA_KINDS: [&str; 7] = ["kbs", "kbw", "kbv", "kbb", "kba", "kbm", "kbl"];
     let mut carried: Vec<Json> = Vec::with_capacity(files.len());
     for file in &files {
         let kind = match file.get("kind") {
@@ -1442,7 +1442,7 @@ fn dispatch_kpb_verify(params: &Json) -> Json {
 
     let note = if ok_verdict {
         format!(
-            "integrity held, the content volume ratio sits inside {}-{} for a {kind} bundle and the carried media self-proves (score replays, envelope draws, view lays out, audio reads back)",
+            "integrity held, the content volume ratio sits inside {}-{} for a {kind} bundle and the carried media self-proves (score replays, envelope draws, view lays out, audio reads back, Lycoris library parses)",
             kpb::pct_label(low),
             kpb::pct_label(high)
         )

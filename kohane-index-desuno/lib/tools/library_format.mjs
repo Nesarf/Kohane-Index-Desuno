@@ -20,6 +20,7 @@ import {
 import fs from "node:fs";
 import { kbaStats } from "../../deps/decoders/kba.mjs";
 import { kbbSummary, readKbb } from "../../deps/decoders/kbb.mjs";
+import { readKbl } from "../../deps/decoders/kb-lycoris.mjs";
 import path from "node:path";
 import { readKbm, readKbv, readKbw, replayKbs } from "../../deps/decoders/kb-media.mjs";
 
@@ -103,9 +104,11 @@ export const library_format =   {
   // the local directory (law 5: machine differences live in the local table); removing
   // unmounts them and the directory is exactly as it was.
   if (op.startsWith("kpb-")) {
-    // The four containers a bundle can carry, which is also the list checkBundleMedia can prove. A
+    // The containers a bundle can carry, which is also the list checkBundleMedia can prove. A
     // kind outside it would be written into a seal that nothing self-proves, so build refuses it.
-    const MEDIA_KINDS = new Set(["kbs", "kbw", "kbv", "kbb", "kba", "kbm"]);
+    // kbl is the Lycoris test library: the non-music child a bundle can carry, proved by parsing
+    // its tests (a refusal needs both markers, a poem needs 5,7,5 and a word) rather than replayed.
+    const MEDIA_KINDS = new Set(["kbs", "kbw", "kbv", "kbb", "kba", "kbm", "kbl"]);
     // One place renders a window into the sentences, so build and verify cannot describe the same
     // policy with different numbers.
     const pctLabel = (v) => `${Math.round(v * 100)}%`;
@@ -199,6 +202,12 @@ export const library_format =   {
             const st = kbaStats(bytes);
             const okAudio = st.frames > 0 && st.sampleRate > 0 && ["raw", "lossless", "adpcm"].includes(st.tier);
             checks.push({ kind: "kba", name: f.name, verdict: okAudio ? "pass" : "fail", detail: `${st.tier} tier, ${st.frames} frames, ${st.sampleRate} Hz, ${st.channels} channel(s)`, ok: okAudio });
+          } else if (f.kind === "kbl") {
+            // The Lycoris child. readKbl refuses a malformed test with the line it was on, so a
+            // library that reaches this branch has one or more complete, judgeable tests.
+            const lib = readKbl(bytes);
+            const okLib = lib.tests.length > 0;
+            checks.push({ kind: "kbl", name: f.name, verdict: okLib ? "pass" : "fail", detail: lib.summary, ok: okLib });
           } else {
             fail("unknown media kind in the bundle");
           }
@@ -286,7 +295,7 @@ export const library_format =   {
       const mediaOk = !kpb.mediaChecks || kpb.mediaChecks.ok === true;
       const okVerdict = inWindow && mediaOk;
       let note;
-      if (okVerdict) note = `integrity held, the content volume ratio sits inside ${pctLabel(window[0])}-${pctLabel(window[1])} for a ${kind} bundle and the carried media self-proves (score replays, envelope draws, view lays out, audio reads back)`;
+      if (okVerdict) note = `integrity held, the content volume ratio sits inside ${pctLabel(window[0])}-${pctLabel(window[1])} for a ${kind} bundle and the carried media self-proves (score replays, envelope draws, view lays out, audio reads back, Lycoris library parses)`;
       else if (!mediaOk) note = `the bundle's media self-proof fails: ${kpb.mediaChecks.checks.filter((c) => !c.ok).map((c) => `${c.kind} "${c.name}": ${c.detail}`).join("; ")} - verification fails`;
       else note = `the content volume ratio ${(ratio * 100).toFixed(1)}% is outside the ${pctLabel(window[0])}-${pctLabel(window[1])} window for a ${kind} bundle - verification fails`;
       return {

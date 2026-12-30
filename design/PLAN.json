@@ -243,14 +243,20 @@
       "parent": "standalone",
       "after": [],
       "source": "research/notes/2026-10-15-kpb-design.md; tools/selfcheck.mjs kpb sections",
-      "notes": "The sealed .kpb envelope is judged by the 8-20 percent content-volume window, the media self-proof replays a score through the synth, the mixer renders stems through a verified .kbm, and the asset conversion (sf2 to kbb, presets to kbi, ztdw probes) rides the same container family. The kb-media containers this goal produced are now ported to Rust under rust-core.",
+      "notes": "The sealed .kpb envelope is judged by the 8-20 percent content-volume window, the media self-proof replays a score through the synth, the mixer renders stems through a verified .kbm, and the asset conversion (sf2 to kbb, presets to kbi, ztdw probes) rides the same container family. The kb-media containers this goal produced are now ported to Rust under rust-core.\n\nOn 2026-12-30 the bundle gained a non-music child: kbl, a Lycoris test library. The self-proof parses the tests (a refusal needs expect and opposite; a poem needs 5,7,5 and a word; an intent needs only prop and prompt) instead of replaying audio, and a malformed library is refused with the line. deps/decoders/kb-lycoris.mjs and rust/decoders/src/kpb.rs carry the same rule, and kpb-build / kpb-verify / kpb-install all apply it. selfcheck has six kbl judges (791 passed) and check-lycoris reads HIREN's v1 and v2 libraries through readKbl (8 passed).",
       "touches": [
         "kohane-index-desuno/deps/decoders/kb-media.mjs",
         "kohane-index-desuno/deps/decoders/mix.mjs",
         "kohane-index-desuno/deps/decoders/kba.mjs",
         "kohane-index-desuno/deps/decoders/kbb.mjs",
         "kohane-index-desuno/deps/decoders/kbi.mjs",
-        "kohane-index-desuno/lib/core.mjs"
+        "kohane-index-desuno/lib/core.mjs",
+        "kohane-index-desuno/deps/decoders/kb-lycoris.mjs",
+        "kohane-index-desuno/lib/tools/library_format.mjs",
+        "rust/decoders/src/kpb.rs",
+        "rust/decoders/src/dispatch.rs",
+        "tools/selfcheck.mjs",
+        "tools/check-lycoris.mjs"
       ],
       "verifiedBy": [
         "tools/selfcheck.mjs"

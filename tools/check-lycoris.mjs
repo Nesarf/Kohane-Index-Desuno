@@ -7,13 +7,15 @@
 // Himeyuri is not installed. The script does not add file or process access:
 // the generated main declares no effect, and the host is asked for granted: [].
 // It checks the pure path — parse the test library, draw three tests by seed,
-// make one record, and print the verdict. The KPB bundle face itself carries
-// media containers only (kbs/kbw/kbv/kbb/kba/kbm), so Lycoris is hosted here as
-// HMYR rather than sealed as a music bundle.
+// make one record, and print the verdict. It also runs KID's own .kbl reader
+// (deps/decoders/kb-lycoris.mjs), the one a KPB bundle uses to self-prove a
+// Lycoris child, against HIREN's two real libraries, so the bundle's proof and
+// the libraries it is meant to carry are shown to agree.
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readKbl } from "../kohane-index-desuno/deps/decoders/kb-lycoris.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HIREN = process.env.HIREN_HOME || "D:/Hiou Rengo";
@@ -21,6 +23,7 @@ const HIMEYURI = process.env.HIMEYURI_HOME || "D:/himeyuri";
 const EMBED = path.join(HIMEYURI, "src/embed.mjs");
 const LIB = path.join(HIREN, "lib/lycoris.hmoca");
 const DATA = path.join(HIREN, "lycoris/library-20261229.txt");
+const V2 = path.join(HIREN, "lycoris/library-20261229-v2.txt");
 
 if (!fs.existsSync(EMBED) || !fs.existsSync(LIB) || !fs.existsSync(DATA)) {
   console.log("  Lycoris or Himeyuri is not installed here (" + HIREN + " / " + HIMEYURI + "): 0 assertion(s), nothing claimed");
@@ -94,6 +97,31 @@ try {
   ok("the host answered", false, e.message);
 } finally {
   fs.rmSync(入口, { force: true });
+}
+
+// The KPB side reads the same libraries. v1 has four refusals and two poems; v2 changes the
+// first test to an intent, so it has three refusals, two poems and one intent. A poem whose
+// expect is not 5,7,5 is refused by the reader and the failing test is named.
+try {
+  const 一 = readKbl(fs.readFileSync(DATA));
+  ok("KID's kbl reader reads HIREN's v1 library as 4 refusal, 2 poem, 0 intent",
+    /6 test\(s\): 4 refusal, 2 poem, 0 intent/.test(一.summary), 一.summary);
+  if (fs.existsSync(V2)) {
+    const 二文 = fs.readFileSync(V2);
+    const 二 = readKbl(二文);
+    ok("KID's kbl reader reads HIREN's v2 library as 3 refusal, 2 poem, 1 intent",
+      /6 test\(s\): 3 refusal, 2 poem, 1 intent/.test(二.summary), 二.summary);
+    let 坏 = "";
+    try {
+      readKbl(Buffer.from(二文.toString("utf8").replace("expect=5,7,5", "expect=5,6,5"), "utf8"));
+    } catch (e) {
+      坏 = String((e && e.message) || e);
+    }
+    ok("a poem line changed to 5,6,5 in v2 is refused by the kbl reader and the test is named",
+      /test 5 is a poem without a 5,7,5 expect and a word/.test(坏), 坏);
+  }
+} catch (e) {
+  ok("KID's kbl reader read HIREN's library", false, String((e && e.message) || e));
 }
 
 console.log("");

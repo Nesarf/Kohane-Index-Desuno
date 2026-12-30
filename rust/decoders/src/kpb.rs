@@ -392,6 +392,108 @@ fn replay_frames(bytes: &[u8]) -> Result<(u64, usize, Option<String>), String> {
     Ok((out.rendered.frames as u64, out.total_notes, out.part))
 }
 
+struct KblSummary {
+    tests: usize,
+    refusal: usize,
+    poem: usize,
+    intent: usize,
+}
+
+/// Parse a Lycoris test library (the .kbl media of a bundle) and prove each test is a complete,
+/// judgeable item: a refusal needs both its expect and opposite markers, a poem needs 5,7,5 and a
+/// word, an intent test needs only its prop and prompt. This mirrors the JS reader in
+/// deps/decoders/kb-lycoris.mjs rule for rule; both run alone, with no HMYR runtime or HIREN
+/// checkout, because a bundle's self-proof has to hold wherever the bundle is opened.
+fn read_kbl(bytes: &[u8]) -> Result<KblSummary, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "not a kohane Lycoris library (the bytes are not UTF-8 text)".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut tests: Vec<i64> = Vec::new();
+    let mut refusal = 0usize;
+    let mut poem = 0usize;
+    let mut intent = 0usize;
+    let mut seen: Vec<i64> = Vec::new();
+    let mut started = false;
+    let mut no: i64 = 0;
+    let mut prop = String::new();
+    let mut prompt = String::new();
+    let mut expect = String::new();
+    let mut opposite = String::new();
+    let mut word = String::new();
+    for (index, raw) in text.split('\n').enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = |what: &str| format!("line {}: {what}", index + 1);
+        if let Some(rest) = line.strip_prefix('@') {
+            if started {
+                return Err(at(&format!("test {no} is missing end before @{rest}")));
+            }
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(at(&format!("@{rest} is not a positive test number")));
+            }
+            let n: i64 = rest
+                .parse()
+                .map_err(|_| at(&format!("@{rest} is not a positive test number")))?;
+            if n <= 0 {
+                return Err(at(&format!("@{rest} is not a positive test number")));
+            }
+            if seen.contains(&n) {
+                return Err(at(&format!("test {n} appears twice")));
+            }
+            no = n;
+            started = true;
+            prop.clear();
+            prompt.clear();
+            expect.clear();
+            opposite.clear();
+            word.clear();
+        } else if line == "end" {
+            if !started {
+                return Err(at("end without @number"));
+            }
+            if prompt.is_empty() {
+                return Err(at(&format!("test {no} has no prompt")));
+            }
+            if !matches!(prop.as_str(), "拒" | "句" | "意") {
+                return Err(at(&format!("test {no} has an unknown prop \"{prop}\"")));
+            }
+            if prop == "拒" && (expect.is_empty() || opposite.is_empty()) {
+                return Err(at(&format!("test {no} is a refusal without expect and opposite")));
+            }
+            if prop == "句" && (expect != "5,7,5" || word.is_empty()) {
+                return Err(at(&format!("test {no} is a poem without a 5,7,5 expect and a word")));
+            }
+            tests.push(no);
+            seen.push(no);
+            match prop.as_str() {
+                "拒" => refusal += 1,
+                "句" => poem += 1,
+                _ => intent += 1,
+            }
+            started = false;
+        } else if let Some(v) = line.strip_prefix("prop=") {
+            prop = v.to_string();
+        } else if let Some(v) = line.strip_prefix("prompt=") {
+            prompt = v.to_string();
+        } else if let Some(v) = line.strip_prefix("expect=") {
+            expect = v.to_string();
+        } else if let Some(v) = line.strip_prefix("opposite=") {
+            opposite = v.to_string();
+        } else if let Some(v) = line.strip_prefix("word=") {
+            word = v.to_string();
+        }
+    }
+    if started {
+        return Err(format!("test {no} is missing end"));
+    }
+    if tests.is_empty() {
+        return Err("the Lycoris library has no tests".to_string());
+    }
+    Ok(KblSummary { tests: tests.len(), refusal, poem, intent })
+}
+
 /// The bundle's media, proved from inside the seal: a score replays, an envelope covers its frames,
 /// a view declares lanes, a bank carries presets and samples, a mix has tracks to apply, and the
 /// audio's own header describes a stream. A bundle whose media fails this is not installed.
@@ -504,6 +606,18 @@ pub fn check_bundle_media(payload: &Json) -> (Vec<MediaCheck>, bool) {
                         ),
                     }
                 }
+                Err(e) => MediaCheck { kind, name, pass: false, detail: e },
+            },
+            "kbl" => match read_kbl(&bytes) {
+                Ok(summary) => MediaCheck {
+                    kind,
+                    name,
+                    pass: true,
+                    detail: format!(
+                        "{} test(s): {} refusal, {} poem, {} intent",
+                        summary.tests, summary.refusal, summary.poem, summary.intent
+                    ),
+                },
                 Err(e) => MediaCheck { kind, name, pass: false, detail: e },
             },
             other => MediaCheck {
