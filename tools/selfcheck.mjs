@@ -1734,6 +1734,25 @@ section("himeyuri embed (M5)");
     + " | " + 探针输出.slice(-240).replace(/\s+/g, " "));
 }
 
+// ---------------------------------------------------------------- lycoris embed (KID host)
+//
+// check-lycoris.mjs 走同一条 embed.mjs 宿主桥，把 HIREN 的 Lycoris 内核装成一份自包含
+// HMYR 入口，以 granted: [] 运行。它同样读两个仓库之外的文件，所以「没装」也按未安装
+// 放行；通过数至少 5 的检查与 himeyuri 那一条同形 —— 断言被删掉两条而全过，不算过。
+section("lycoris embed (KID host)");
+{
+  const 探针 = spawnSync(process.execPath, [path.join(HERE, "check-lycoris.mjs")], {
+    encoding: "utf8", windowsHide: true, timeout: 120000,
+  });
+  const 探针输出 = (探针.stdout || "") + (探针.stderr || "");
+  const 尾行 = /(\d+) passed, (\d+) failed/.exec(探针输出);
+  const 未安装 = /is not installed here|nothing claimed/.test(探针输出);
+  ok("the Lycoris host probe runs and passes" + (未安装 ? " (himeyuri or HIREN absent: nothing is claimed instead)" : ""),
+    探针.status === 0 && (未安装 || (尾行 !== null && Number(尾行[1]) >= 5 && Number(尾行[2]) === 0)),
+    "exit=" + 探针.status + " " + (尾行 ? 尾行[1] + " passed, " + 尾行[2] + " failed" : (未安装 ? "not installed" : "没有末行计数"))
+    + " | " + 探针输出.slice(-240).replace(/\s+/g, " "));
+}
+
 // ---------------------------------------------------------------- kpb bundle face
 section("kpb bundle face");
 {
