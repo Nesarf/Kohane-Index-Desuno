@@ -85,4 +85,5 @@ kohane!!!/
 # source beside it and a fresh checkout rebuilds it.
 rust/host/target/
 rust/kohane-fl-host/target/
+rust/vst2-host/target/
 rust/kohane-fl-host/.trace.log
