@@ -1,0 +1,13 @@
+[package]
+name = "kid-vst2-host"
+version = "0.1.0"
+edition = "2021"
+
+# No crate dependency on purpose: the VST2 ABI is a struct of function pointers that
+# a plugin hands back, so the only thing needed is the exact layout plus LoadLibrary.
+# A wrapper crate would add a build script and a C toolchain for what is 60 lines of
+# type definitions.
+[dependencies]
+
+[profile.release]
+opt-level = 3

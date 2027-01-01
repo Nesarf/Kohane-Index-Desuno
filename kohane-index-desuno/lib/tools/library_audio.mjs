@@ -31,6 +31,93 @@ import { readZtdwConfig, readZtdwSample } from "../../deps/decoders/ztdw.mjs";
 import { renderOpna } from "../../deps/external.mjs";
 import { spawn } from "node:child_process";
 import { synthesize } from "../../deps/decoders/synth.mjs";
+import { fileURLToPath } from "node:url";
+
+const AUDIO_TOOL_DIR = path.dirname(fileURLToPath(import.meta.url));
+// The VST2 host is a separate program by design: a plugin is never loaded into this process. The
+// repository keeps it beside the package rather than inside it, and a package published on its own
+// would not carry it at all - so this is a list of places it has lived, first hit wins, and a miss
+// is reported with every place that was tried.
+const VST2_HOST_CANDIDATES = [
+  path.resolve(AUDIO_TOOL_DIR, "../../../rust/vst2-host/target/release/kid-vst2-host.exe"),
+  path.resolve(AUDIO_TOOL_DIR, "../../rust/vst2-host/target/release/kid-vst2-host.exe"),
+];
+
+function vst2HostExe() {
+  return VST2_HOST_CANDIDATES.find((candidate) => fs.existsSync(candidate)) || VST2_HOST_CANDIDATES[0];
+}
+
+/**
+ * A VST2 stem arrives as a float32 WAV from the host process, and the mixer wants two channels of
+ * samples. Written out here rather than reused from the riff reader because that one answers
+ * metadata - chunk layout, sample rate, duration - and deliberately does not decode payloads.
+ * Only the shape this project's own host writes is accepted: 32-bit float, one or two channels.
+ */
+function readFloat32Wav(file) {
+  const buf = fs.readFileSync(file);
+  if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") {
+    throw new Error(`${file}: not a RIFF/WAVE file`);
+  }
+  let fmt = null;
+  let data = null;
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString("ascii", offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    const body = offset + 8;
+    if (id === "fmt " && body + 16 <= buf.length) {
+      fmt = {
+        format: buf.readUInt16LE(body),
+        channels: buf.readUInt16LE(body + 2),
+        sampleRate: buf.readUInt32LE(body + 4),
+        bits: buf.readUInt16LE(body + 14),
+      };
+    } else if (id === "data") {
+      data = { body, size: Math.max(0, Math.min(size, buf.length - body)) };
+    }
+    offset = body + size + (size % 2);
+  }
+  if (!fmt) throw new Error(`${file}: no fmt chunk`);
+  if (!data) throw new Error(`${file}: no data chunk`);
+  if (fmt.format !== 3 || fmt.bits !== 32) {
+    throw new Error(`${file}: expected 32-bit float samples, got format ${fmt.format} at ${fmt.bits} bit`);
+  }
+  const channels = Math.max(1, fmt.channels);
+  const frames = Math.floor(data.size / 4 / channels);
+  const l = new Float32Array(frames);
+  const r = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    const at = data.body + i * channels * 4;
+    l[i] = buf.readFloatLE(at);
+    r[i] = channels > 1 ? buf.readFloatLE(at + 4) : l[i];
+  }
+  return { frames, l, r, sampleRate: fmt.sampleRate, channels };
+}
+
+/** Run the VST2 host once and hand back what it printed, rejecting with its last lines on failure. */
+function runVst2Host(argv) {
+  return new Promise((resolve, reject) => {
+    const exe = vst2HostExe();
+    if (!fs.existsSync(exe)) {
+      reject(new Error(`the VST2 host is not built; tried ${VST2_HOST_CANDIDATES.join(", ")} (cargo build --release in rust/vst2-host)`));
+      return;
+    }
+    const child = spawn(exe, argv, { windowsHide: true });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => { out += d.toString(); });
+    child.stderr.on("data", (d) => { err += d.toString(); });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        const tail = (err || out).trim().split(/\r?\n/).filter(Boolean).slice(-3).join(" | ");
+        reject(new Error(`vst2 host exited ${code}${tail ? `: ${tail}` : ""}`));
+        return;
+      }
+      resolve(out);
+    });
+  });
+}
 
 // The PC-98 duration is a render condition, and this tree keeps its conditions in one table. Asking
 // the `kbo` op for the fallback instead of typing 30 again is what makes that table a source on this
@@ -320,6 +407,7 @@ export const library_audio =   {
           const synthItems = [];
           const synthIndex = [];
           const samplerGroups = [];
+          const vst2Groups = [];
           groups.forEach((g, i) => {
             // A track with no notes produces no stem. It is not an error: a mix document describes
             // the arrangement it was written for, and a .kbs that carries fewer parts than the mix
@@ -328,6 +416,8 @@ export const library_audio =   {
             if (!g.notes.length) return;
             if (g.track.sampler) {
               samplerGroups.push({ group: g, index: i });
+            } else if (g.track.vst2) {
+              vst2Groups.push({ group: g, index: i });
             } else {
               const sound = soundOf(g.track.name);
               synthItems.push({ sampleRate, notes: g.notes, wave: sound.wave, adsr: sound.adsr, gain: g.track.gain, pan: g.track.pan, route: g.track.route });
@@ -378,8 +468,64 @@ export const library_audio =   {
               kit: kitPath,
             }));
           }
-          const stems = groups.map((_, i) => stemsByIndex.get(i)).filter(Boolean);
-          const mixed = mixStems(stems, mixDoc, { sampleRate });
+          // A VST2 track is rendered by the host in a separate process, which is the reason that
+          // host exists at all: the plugin never enters this address space. The score crosses as
+          // the host's plain note list and comes back as a float32 WAV this file reads.
+          const vst2Receipts = [];
+          for (const { group, index } of vst2Groups) {
+            const spec = group.track.vst2;
+            const trackName = group.track.name;
+            if (!spec || !spec.plugin) {
+              throw new Error(`track "${trackName}": a vst2 track needs a plugin path`);
+            }
+            const pluginPath = path.resolve(mixDir, String(spec.plugin));
+            if (!fs.existsSync(pluginPath)) {
+              throw new Error(`track "${trackName}": no plugin at ${pluginPath}`);
+            }
+            const stamp = `${process.pid}-${index}-${Date.now().toString(36)}`;
+            const notesFile = path.join(os.tmpdir(), `kid-vst2-${stamp}.txt`);
+            const outWav = path.join(os.tmpdir(), `kid-vst2-${stamp}.wav`);
+            // A note in a score is a pitch over time; the host wants pitch, start, duration and a
+            // MIDI velocity, all in seconds. dur = 0 is not a held note here, so a missing or zero
+            // duration becomes a short one rather than a note that never releases.
+            fs.writeFileSync(notesFile, `${group.notes.map((n) => {
+              const pitch = Math.max(0, Math.min(127, Math.round(Number(n.pitch))));
+              const start = Math.max(0, Number(n.t) || 0);
+              const dur = Number.isFinite(Number(n.dur)) && Number(n.dur) > 0 ? Number(n.dur) : 0.5;
+              const raw = Number.isFinite(Number(n.vel)) ? Number(n.vel) : 1;
+              const vel = Math.max(1, Math.min(127, Math.round(raw * 127)));
+              return `${pitch} ${start} ${dur} ${vel}`;
+            }).join("\n")}\n`, "utf8");
+            const argv = [pluginPath, outWav, "1.0", "60", "--notes", notesFile];
+            if (spec.preset) argv.push("--preset", path.resolve(mixDir, String(spec.preset)));
+            // --chunk carries the plugin's own state as raw bytes, which for some plugins is the
+            // only form that exists; --preset takes a .fxp envelope, a different format that the
+            // same plugin may refuse outright. Both may be named, and the host applies the chunk
+            // after the preset.
+            if (spec.chunk) argv.push("--chunk", path.resolve(mixDir, String(spec.chunk)));
+            try {
+              await runVst2Host(argv);
+              const audio = readFloat32Wav(outWav);
+              if (audio.sampleRate !== sampleRate) {
+                throw new Error(`track "${trackName}": the host wrote ${audio.sampleRate} Hz but the mix renders at ${sampleRate} Hz`);
+              }
+              stemsByIndex.set(index, { frames: audio.frames, l: audio.l, r: audio.r, route: group.track.route });
+              vst2Receipts.push({
+                track: trackName,
+                plugin: pluginPath,
+                preset: spec.preset ? path.resolve(mixDir, String(spec.preset)) : null,
+                chunk: spec.chunk ? path.resolve(mixDir, String(spec.chunk)) : null,
+                notes: group.notes.length,
+                frames: audio.frames,
+                durationSec: Math.round((audio.frames / audio.sampleRate) * 1000) / 1000,
+              });
+            } finally {
+              for (const f of [notesFile, outWav]) {
+                try { fs.rmSync(f, { force: true }); } catch { /* a leftover temp file must not fail a render */ }
+              }
+            }
+          }
+          const stems = groups.map((_, i) => stemsByIndex.get(i)).filter(Boolean);          const mixed = mixStems(stems, mixDoc, { sampleRate });
           // ms covers the whole chain - render every stem and sum them - so a single-core run and a
           // pooled run are comparable end to end; poolMs is the mapping part alone.
           const ms = Date.now() - started;
@@ -397,6 +543,11 @@ export const library_audio =   {
               samplerTracks: samplerReceipts.length,
               samplers: samplerReceipts,
               samplerNote: "a track that names a sampler is rendered inline by the drum sampler rather than synthesised, since it decodes its kit once and a worker would repeat that per item; its notes are hits, so the score's dur is not used",
+            } : {}),
+            ...(vst2Receipts.length ? {
+              vst2Tracks: vst2Receipts.length,
+              vst2: vst2Receipts,
+              vst2Note: "a track that names a vst2 plugin is rendered by a separate host process that writes a float32 WAV, so the plugin is never loaded into the renderer; the plugin's own default instrument is used unless the track names a preset (.fxp) or a chunk (the plugin's own bytes), and a chunk is applied after a preset when both are given",
             } : {}),
             note: "each stem was rendered on its own core and summed through the mix's gain/pan/bus routing, then the bus and master effect chains; an effect extends the output past the longest stem by its declared tail, so frames and durationSec report the tail as well, and anything the mixer cannot execute is refused",
           };

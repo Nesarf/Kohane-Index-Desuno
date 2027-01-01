@@ -1,6 +1,6 @@
 # kohane-index-desuno（KID）
 
-![Licence: CZGD·PL-1.1](https://img.shields.io/badge/licence-CZGD%C2%B7PL--1.0-c0392b)
+![Licence: CZGD·PL-1.1](https://img.shields.io/badge/licence-CZGD%C2%B7PL--1.1-c0392b)
 
 > **kohane-index-desuno（KID）是一个对 LLM/API 友好的独立软件**：一台跨 harness 的文件与知识索引引擎——
 > 把「这是什么文件」「这台机器有什么能力」「以前记过什么」收进同一个库，让任何宿主（MCP 客户端、

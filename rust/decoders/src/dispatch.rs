@@ -1935,6 +1935,21 @@ fn sampler_track_of(tracks: &[&Json]) -> Option<String> {
     })
 }
 
+/// The name of the first track that renders through a VST2 plugin, if any. Same reasoning as the
+/// sampler rule below and the same division of labour: a plugin is loaded by a separate host
+/// process that writes a float32 WAV, so this dispatch cannot produce that stem and must not read
+/// the notes as oscillator events instead - that would be plausible audio of the wrong instrument.
+fn vst2_track_of(tracks: &[&Json]) -> Option<String> {
+    let named = tracks.iter().find(|t| match t.get("vst2") {
+        None | Some(Json::Null) | Some(Json::Bool(false)) => false,
+        Some(_) => true,
+    })?;
+    Some(match named.get("name") {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    })
+}
+
 fn dispatch_mix(params: &Json) -> Json {
     let fail = |note: &str| Json::obj(vec![("ok", Json::Bool(false)), ("op", Json::str("mix")), ("note", Json::str(note))]);
     let score_path = str_arg(params, "score");
@@ -1985,6 +2000,18 @@ fn dispatch_mix(params: &Json) -> Json {
                 "reason",
                 Json::str(&format!(
                     "track \"{name}\" names a sampler kit; the drum sampler renderer is not in the rust core yet, so the mix stays on the JS side"
+                )),
+            ),
+        ]);
+    }
+    if let Some(name) = vst2_track_of(&tracks) {
+        return Json::obj(vec![
+            ("handled", Json::Bool(false)),
+            ("engine", Json::str("js")),
+            (
+                "reason",
+                Json::str(&format!(
+                    "track \"{name}\" names a vst2 plugin; a plugin is rendered by a separate host process, so the mix stays on the JS side"
                 )),
             ),
         ]);

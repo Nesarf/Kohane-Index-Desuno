@@ -914,6 +914,32 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
             },
             _ => return Err(format!("not a kohane mix (track {i} sampler is not an object)")),
         };
+        // A vst2 block names a plugin a separate host process loads, so the path is the whole of
+        // the reference. Same refusal as the sampler above: a block with no plugin would fall
+        // through to the oscillator and render a different instrument without saying so.
+        let vst2 = match t.get("vst2") {
+            None | Some(Json::Null) => None,
+            Some(Json::Obj(_)) => {
+                let read_str = |key: &str| -> Option<String> {
+                    match t.get("vst2").and_then(|v| v.get(key)) {
+                        Some(Json::Str(s)) if !s.is_empty() => Some(s.clone()),
+                        _ => None,
+                    }
+                };
+                let plugin = read_str("plugin");
+                let preset = read_str("preset");
+                // A chunk is the plugin's own state as raw bytes, which is the only form some
+                // plugins accept. It travels beside preset rather than replacing it: the two are
+                // different formats, and dropping the field makes a track fall back to the
+                // plugin's default voice while still looking configured.
+                let chunk = read_str("chunk");
+                match plugin {
+                    Some(p) => Some((p, preset, chunk)),
+                    None => return Err(format!("not a kohane mix (track {i} vst2 names no plugin)")),
+                }
+            }
+            _ => return Err(format!("not a kohane mix (track {i} vst2 is not an object)")),
+        };
         let mut fields: Vec<(String, Json)> = vec![
             ("name".into(), Json::str(match t.get("name") {
                 Some(Json::Str(s)) => s.clone(),
@@ -932,6 +958,16 @@ pub fn read_kbm(buf: &[u8]) -> Result<Json, String> {
                 "sampler".into(),
                 Json::Obj(vec![("kit".into(), Json::str(kit))].into_iter().collect()),
             ));
+        }
+        if let Some((plugin, preset, chunk)) = vst2 {
+            let mut inner: Vec<(String, Json)> = vec![("plugin".into(), Json::str(plugin))];
+            if let Some(p) = preset {
+                inner.push(("preset".into(), Json::str(p)));
+            }
+            if let Some(c) = chunk {
+                inner.push(("chunk".into(), Json::str(c)));
+            }
+            fields.push(("vst2".into(), Json::Obj(inner.into_iter().collect())));
         }
         out_tracks.push(Json::Obj(fields));
     }

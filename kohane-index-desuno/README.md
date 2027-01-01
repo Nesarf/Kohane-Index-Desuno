@@ -21,7 +21,7 @@ library state, and reports what it can/cannot do here.
 - `library_encoding` - detect system encoding + regional advice
 - `library_adb` - Android device management over ADB (developer subset)
 - `analyze_object` - run registered analyzers over an object (built-in Unity / Blender / native-plugin-container providers + any local analyzer), returning per-provider findings with a content fingerprint; a container reports its plugins as kohane capabilities, and the raw object names only under `deep`
-- `library_audio` - measure audio the way a waveform display needs it, and use the machine's cores instead of one: `peaks` returns a min/max envelope plus channels / sample rate / bit depth / frames for a PCM WAV or AIFF, `sweep` walks a directory and measures every audio file through a resident worker pool (reporting the cores actually used, and with `compare:true` what one core would have cost), `info` reports the cores, the pool's task table and the containers it decodes. `pcm` decodes an uncompressed file to samples and stages a canonical WAV, and `play` hands that to the system player; `score` returns the notes of a Standard MIDI File (including same-pitch retriggers, which need a stack per pitch rather than an overwrite). Compressed formats are refused rather than guessed; nothing is written.
+- `library_audio` - measure audio the way a waveform display needs it, and use the machine's cores instead of one: `peaks` returns a min/max envelope plus channels / sample rate / bit depth / frames for a PCM WAV or AIFF, `sweep` walks a directory and measures every audio file through a resident worker pool (reporting the cores actually used, and with `compare:true` what one core would have cost), `info` reports the cores, the pool's task table and the containers it decodes. `pcm` decodes an uncompressed file to samples and stages a canonical WAV, and `play` hands that to the system player; `score` returns the notes of a Standard MIDI File (including same-pitch retriggers, which need a stack per pitch rather than an overwrite). Compressed formats are refused rather than guessed; nothing is written. A VST2.4 plugin is driven by `rust/vst2-host` instead - offline, in its own process, writing a float32 WAV the caller measures; see [../design/vst2-host.md](../design/vst2-host.md).
 - `library_flp` - read and rewrite an FL Studio project as a KID-native capability, with no FL runtime involved: `summary` (default) reports the container facts (format, declared channel count, ppq), the tempo and writer version, how many channel blocks / mixer tracks / effect slots / plugin blobs the stream holds, and the pattern, sampler and track names it carries; `events` lists the record stream with a readable rendering for the ids this project has evidence for, keeping unknown ids verbatim; `verify` parses the project, serialises it again and compares the result with the original bytes - the check that proves the framing, the string encoding and the container sizes are exact; `rewrite` writes it back out. Unknown event ids are preserved rather than dropped, so a read/write cycle never loses data it did not understand.
 - `library_environment` - self-awareness report (harness/platform/encoding/tools/library)
 
@@ -78,6 +78,32 @@ node ./cli/index.mjs library_record --type tool --name foo --source bar
 node ./cli/index.mjs sniff "path/to/file"
 ```
 
+## The built-in agent
+
+KID can also drive its own agent, so a backend - a hosted API or a model running on this machine -
+reaches the 17 tools without a harness in between. One contract serves both: a backend answers
+`chat()` with `content`, `toolCalls` and `usage`, and the loop, the tool bridge, the identity and the
+session file stay the same whichever one is configured.
+
+```bash
+node ./cli/agent.mjs "用 library_environment 看一下当前环境"
+node ./cli/agent.mjs "..." --provider ollama --model qwen2.5:7b   # a local runner
+node ./cli/agent.mjs "..." --provider deepseek --allow read        # a hosted API
+node ./cli/agent.mjs --dry-run "自检"                              # offline: proves the loop, no socket
+node ./cli/agent.mjs --list-sessions
+node ./cli/agent.mjs --resume <session.kas> "接着说下去"
+```
+
+Permission is a ladder rather than a switch: `--allow none|read|write|danger` sets what runs
+unasked, and a call above that level asks first, or is refused when nothing can ask. `library_decrypt`
+and `library_adb` sit at the danger level, because one exposes a sealed object and the other can
+change a device. When a backend rejects the tool table outright, the loop switches once to a text
+protocol instead of failing, which is what makes an older local runner usable at all.
+
+Sessions land in `$DSH_HOME/agent/sessions/*.kas`, one JSONL event per line, so a torn final line
+costs one event instead of the history. An oversized tool result is truncated inline and written
+whole to a scratch file whose path the model is given.
+
 ## Notes
 
 - The library lives at `$DSH_HOME/library` (default `~/.dsh/library`). Built-in format signatures
@@ -90,5 +116,14 @@ node ./cli/index.mjs sniff "path/to/file"
   is never a way to hide anything from them.
 - Sensitive content (credentials, keys, etc.) is AES-256-GCM encrypt-isolated; only manual
   `library_decrypt` exposes it.
+- A score carries two instrument kinds today - an oscillator and a sampled kit. Anything a plugin
+  synthesises comes through `rust/vst2-host` instead: a separate process, offline, writing a float32
+  WAV the caller measures. The score renderer never imports a plugin into its own address space.
+  [../design/vst2-host.md](../design/vst2-host.md) records what that closes and what it does not yet.
+- The agent layer is the one place that can reach a network, and only when a remote backend is
+  configured: `lib/agent/provider.mjs` carries the endpoints, and `deps/manifest.json` declares that
+  file with `network: true` so `tools/check-deps.mjs` can tell a declared endpoint from an undeclared
+  one. The offline backend (`--dry-run`) opens no socket at all. Everything else - the whole of
+  `lib/core.mjs` and every tool it registers - stays offline.
 - `lib/core.mjs` is pure Node (no DSH dependency).
-- MIT License. See [LICENSE](LICENSE).
+- CZGD·PL-1.1 License. See [LICENSE](LICENSE).

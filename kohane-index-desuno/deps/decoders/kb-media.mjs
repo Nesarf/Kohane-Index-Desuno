@@ -555,6 +555,36 @@ export function readKbm(buf) {
       }
       sampler = { kit: t.sampler.kit };
     }
+    // A vst2 block names a plugin that a separate host process loads, so the path is the whole
+    // content of the reference. A block without one would fall back to the oscillator and render
+    // a different instrument, which is the substitution the sampler rule above also refuses.
+    let vst2;
+    if (t.vst2 !== undefined) {
+      if (!t.vst2 || typeof t.vst2 !== "object" || Array.isArray(t.vst2)) {
+        throw new Error(`not a kohane mix (track ${i} vst2 is not an object)`);
+      }
+      if (!isStr(t.vst2.plugin) || !t.vst2.plugin) {
+        throw new Error(`not a kohane mix (track ${i} vst2 names no plugin)`);
+      }
+      vst2 = { plugin: t.vst2.plugin };
+      if (t.vst2.preset !== undefined) {
+        if (!isStr(t.vst2.preset) || !t.vst2.preset) {
+          throw new Error(`not a kohane mix (track ${i} vst2 preset is not a path)`);
+        }
+        vst2.preset = t.vst2.preset;
+      }
+      // A chunk is the plugin's own state as raw bytes - the tail of an FL project's 213 blob, or
+      // whatever --dump-chunk wrote. It sits beside preset rather than replacing it because the two
+      // are different formats: a Nexus patch exists only as a chunk, and the .fxp envelope the same
+      // plugin would refuse. Dropping this field is what makes a track fall back to the plugin's
+      // default voice while still looking configured.
+      if (t.vst2.chunk !== undefined) {
+        if (!isStr(t.vst2.chunk) || !t.vst2.chunk) {
+          throw new Error(`not a kohane mix (track ${i} vst2 chunk is not a path)`);
+        }
+        vst2.chunk = t.vst2.chunk;
+      }
+    }
     const track = {
       name: isStr(t.name) ? t.name : "track",
       gain: gain === undefined ? 1 : gain,
@@ -564,6 +594,7 @@ export function readKbm(buf) {
     if (chain) track.chain = chain;
     track.effects = Array.isArray(t.effects) ? t.effects : [];
     if (sampler) track.sampler = sampler;
+    if (vst2) track.vst2 = vst2;
     return track;
   });
   const buses = doc.buses.map((b, i) => {

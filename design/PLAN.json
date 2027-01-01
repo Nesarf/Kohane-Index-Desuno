@@ -493,15 +493,13 @@
     }
   },
   "status": {
-    "asOf": "2026-12-03",
+    "asOf": "2027-01-02",
     "goals": {
-      "total": 17,
-      "done": 16,
-      "open": 1
+      "total": 18,
+      "done": 18,
+      "open": 0
     },
-    "openIds": [
-      "portable"
-    ],
+    "openIds": [],
     "metrics": {
       "files": 3567,
       "lines": 14088281,
@@ -655,16 +653,16 @@
       "one vocabulary in both containers",
       "a Linux build, and a map that says who asked for what",
       "the tempo the piece was asked for",
-        "a Linux build that was run, not only compiled",
-        "the manifest's sylenth1 digest follows the module again",
-        "the harmony walks instead of holding one colour",
-        "the riff and the theme answer each other now",
-        "an arpeggio that follows its bass instead of its own figure",
-        "a doubling in the second drop, and the velocity that keeps it off the clamp",
-        "the mixer gains an EQ, and both engines execute it",
-        "the mixer gains a compressor, and the shape limit follows the chain",
-        "the bass is three presets, chosen by measurement rather than by name",
-        "a preset is auditioned before it is chosen",
+      "a Linux build that was run, not only compiled",
+      "the manifest's sylenth1 digest follows the module again",
+      "the harmony walks instead of holding one colour",
+      "the riff and the theme answer each other now",
+      "an arpeggio that follows its bass instead of its own figure",
+      "a doubling in the second drop, and the velocity that keeps it off the clamp",
+      "the mixer gains an EQ, and both engines execute it",
+      "the mixer gains a compressor, and the shape limit follows the chain",
+      "the bass is three presets, chosen by measurement rather than by name",
+      "a preset is auditioned before it is chosen",
       "an imager, not a fader",
       "width 1.8 above 120 Hz",
       "0.883 to 0.759",

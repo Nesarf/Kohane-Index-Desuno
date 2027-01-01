@@ -1,0 +1,5 @@
+# The x64 build uses the default toolchain; this only adds a linker for the 32-bit target, so
+# that a plugin shipped only as a 32-bit DLL (EDIROL Orchestral, for one) can still be driven.
+[target.i686-pc-windows-gnu]
+linker = "D:\\msys64\\mingw32\\bin\\gcc.exe"
+ar = "D:\\msys64\\mingw32\\bin\\ar.exe"

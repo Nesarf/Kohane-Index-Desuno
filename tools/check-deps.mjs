@@ -2,9 +2,12 @@
 // KID's dependency layer, proved rather than asserted.
 //
 // The engine's core is pure Node, so "what does KID depend on" has a short and checkable answer: the
-// manifest under deps/ plus the package's own declared dependency. This checker refuses three
+// manifest under deps/ plus the package's own declared dependency. This checker refuses four
 // comfortable lies - an entry without a licence or a purpose, a shipped file whose bytes are not the
-// ones recorded, and a bare import that no entry accounts for.
+// ones recorded, a bare import that no entry accounts for, and an external URL inside a file that no
+// entry declares as networking. A loopback address is not the fourth case: it names a service on this
+// machine and can never pull code from elsewhere, which is why lib/core.mjs may record
+// http://127.0.0.1:8100 as a candidate environment entry.
 //
 // Usage: node tools/check-deps.mjs
 import fs from "node:fs";
@@ -36,6 +39,10 @@ if (manifest.manifestVersion !== 1) problems.push(`manifestVersion is ${manifest
 if (!Array.isArray(manifest.entries)) problems.push("manifest has no entries array");
 
 const ids = new Set();
+// A packaged file may reach the network only when its own manifest entry says so, because a
+// dependency that arrives over HTTP never appears in an import statement. The set is built here,
+// before the URL scan below, so that scan can ask "is this one declared" instead of guessing.
+const networkFiles = new Set();
 for (const entry of manifest.entries || []) {
   const label = entry.id || "(entry without an id)";
   if (!entry.id) problems.push("an entry has no id");
@@ -45,6 +52,7 @@ for (const entry of manifest.entries || []) {
   if (!entry.licence) problems.push(`${label}: no licence recorded`);
   if (!entry.purpose) problems.push(`${label}: no purpose recorded - an unused dependency should be removed, not documented`);
   if (!Array.isArray(entry.usedBy) || entry.usedBy.length === 0) problems.push(`${label}: usedBy is empty`);
+  if (entry.network === true && entry.file) networkFiles.add(path.join(PKG, entry.file));
 
   if (entry.file) {
     const file = path.join(PKG, entry.file);
@@ -122,10 +130,20 @@ for (const file of shipped) {
     if (spec.startsWith("node:") || spec.startsWith(".")) continue;
     if (!ALLOWED_BARE.has(packageOf(spec))) problems.push(`${rel}: requires "${spec}" (package ${packageOf(spec)}), which no manifest entry accounts for`);
   }
-  // a runtime fetch is the one way a dependency could appear without ever being declared
-  if (/https?:\/\/[^\s"']+/.test(text) && !/^\s*(\/\/|\*)/.test(text)) {
-    const lines = text.split("\n").filter((l) => /https?:\/\//.test(l) && !/^\s*(\/\/|\*)/.test(l));
-    for (const line of lines) problems.push(`${rel}: a URL appears outside a comment, and nothing may be fetched at runtime`);
+  // A runtime fetch is the one way a dependency could appear without ever being declared, so a
+  // URL outside a comment is refused - unless the manifest entry for THIS file declares
+  // `network: true`. Two corrections live in this one test. A loopback address is not such a
+  // dependency: it names a service on this machine and can never pull code from elsewhere, so
+  // only an external host counts (lib/core.mjs records http://127.0.0.1:8100 as a candidate
+  // environment entry - data, not a request). And the earlier form also demanded that the whole
+  // file not begin with a comment, while every shipped file begins with one, which made the
+  // check unreachable.
+  if (!networkFiles.has(file)) {
+    const loopback = (l) => /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/.test(l);
+    const lines = text
+      .split("\n")
+      .filter((l) => /https?:\/\//.test(l) && !/^\s*(\/\/|\*)/.test(l) && !loopback(l));
+    for (const line of lines) problems.push(`${rel}: a URL to an external host appears outside a comment, and no manifest entry declares this file as networking`);
   }
 }
 
@@ -138,5 +156,5 @@ if (problems.length) {
 }
 console.log(
   `check-deps: OK - manifest v${manifest.manifestVersion} with ${(manifest.entries || []).length} entr(ies), ` +
-  `${(manifest.planned || []).length} planned, ${notes.length} borrowed tool(s) absent, ${shipped.length} shipped script(s) with no unaccounted import and no runtime fetch`,
+  `${(manifest.planned || []).length} planned, ${notes.length} borrowed tool(s) absent, ${shipped.length} shipped script(s) with no unaccounted import and no undeclared network access`,
 );

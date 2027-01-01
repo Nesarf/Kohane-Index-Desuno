@@ -500,7 +500,7 @@ const ROLE_FUNCTION_WORD = {
 // compound ("Dynamic EQ") beats its parts. These are craft nouns, not product names.
 const PLUGIN_FUNCTION_VOCAB = [
   "Vintage Compressor", "Vintage Limiter", "Vintage Tape", "Vintage EQ", "Dynamic EQ",
-  "Band Compressor", "Match EQ", "Stereo Enhancer", "Stereo Shaper", "Vocal Synth", "Audio Server",
+  "Band Compressor", "Match EQ", "Stereo Enhancer", "Stereo Shaper", "Vocal Synth", "Orchestral", "Audio Server",
   "Multiband Compressor", "Parametric EQ", "Movement Filter", "Wide Flanger", "Image Synth",
   "Transient", "Saturator", "Oscilloscope", "Spectrogram", "Stereometer", "Equalizer", "Maximizer",
   "Compressor", "Convolver", "Multifx", "Granular", "Overdrive", "Distortion", "Modular", "Low End",
@@ -526,6 +526,7 @@ const PLUGIN_ROLE_HINTS = [
   [/meter|loudness|analy|scope|spectrum|spectrogram|stereometer|\bvu\b|waveform|visual|dance|video|chroma/, "meter"],
   [/^audio clip/, "generator.sampler"],
   [/drum|kick|perc|tom\b|snare|^fpc\b/, "generator.drum"],
+  [/orchestr|strings?|brass|woodwind|choir|ensemble/, "generator.sampler"],
   [/sampl|granul|directwave|slice|sfz|soundfont|wavetable/, "generator.sampler"],
   [/synth|osc|additive|subtra|\bfm\b|organ|piano|keys|bass/, "generator.synth"],
   [/editor|record|render|newtone|newtime/, "editor"],
@@ -566,6 +567,8 @@ const KOHANE_CAPABILITIES = [
   ["Wave", "generator.sampler", "sample player with layer mapping"],
   ["Granular", "generator.sampler", "granular playback"],
   ["Image Synth", "generator.sampler", "turns an image into a wavetable"],
+  ["Orchestral", "generator.sampler", "orchestral section library: strings, brass, woodwinds, chorus and tuned percussion"],
+  ["Capability", "unknown", "adopted but not classified yet: the local name carried no craft noun, so the entry keeps its place and waits for a functional word"],
   ["Drum", "generator.drum", "modelling percussion synth"],
   ["Kick", "generator.drum", ""],
   ["Kick Drum", "generator.drum", "low-percussion generator"],
@@ -683,7 +686,12 @@ function extractFunctionWord(localName) {
   let s = String(localName || "").replace(/\.(vst3|clap|dll|exe|component|so)$/i, "");
   s = s.replace(VENDOR_NOISE, " ").replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim();
   for (const w of PLUGIN_FUNCTION_VOCAB) {
-    const re = new RegExp(`(^|[^A-Za-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Za-z0-9]|$)`, "i");
+    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // A compound name keeps the craft noun at the very end with no separator in front of it
+    // ("ValhallaDelay", "iZOzone9Maximizer", "CamelSpace"), so boundary-alone matching misses exactly
+    // the names that say the most. The trailing alternative catches that shape; a bare boundary is
+    // still required when the word is not final, so "DelayTime" and "Delay" both resolve the same way.
+    const re = new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)|${esc}$`, "i");
     if (re.test(s)) return w;
   }
   return "";
@@ -820,7 +828,9 @@ function resolveKohanePlugins(pack) {
   }
 
   for (const p of (pack && pack.entries) || []) {
-    const word = p.name ? "" : p.capability || extractFunctionWord(p.localName);
+    // A product name with no craft noun in it resolves to nothing above, and leaving it out would make an
+    // adopted plugin invisible in the directory it was adopted into. The Capability slot is that floor.
+    const word = p.name ? "" : p.capability || extractFunctionWord(p.localName) || "Capability";
     const slot = word ? byWord.get(pluginKey(word)) : null;
     if (slot) {
       slot.linked++;

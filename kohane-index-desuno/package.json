@@ -1,7 +1,7 @@
 {
   "name": "kohane-index-desuno",
   "version": "0.1.0",
-  "description": "A standalone, LLM/API-friendly indexing engine: 16 schema-driven tools (MCP + CLI) that record, index and search files, tools, environments, knowledge and work records across workspaces, with a self-extending file-format library and a wide planned integration surface (composition, borrowed renderers, desktop workstation).",
+  "description": "Standalone, LLM/API-friendly file and knowledge index engine with a Rust core: 17 schema-driven tools over MCP stdio and CLI, 113 magic-byte signatures, content sniffing, index reconciliation, session logs, capability directory, audio and FLP, plus a WinUI 3 workstation over a thin local bridge.",
   "type": "module",
   "main": "mcp/index.mjs",
   "bin": {
@@ -34,11 +34,20 @@
   "keywords": [
     "mcp",
     "model-context-protocol",
+    "mcp-server",
     "cli",
     "library",
     "knowledge-base",
     "cross-harness",
-    "interop"
+    "interop",
+    "rust",
+    "rust-core",
+    "file-identification",
+    "magic-bytes",
+    "audio",
+    "flac",
+    "winui3",
+    "llm"
   ],
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
