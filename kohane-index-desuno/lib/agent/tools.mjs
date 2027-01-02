@@ -191,15 +191,61 @@ export function isToolOnlyReply(text) {
   return bare === "";
 }
 
+/** Where spill files go when the caller does not name a directory: KID_AGENT_SPILL_DIR, then os.tmpdir(). */
+export function spillBaseDir() {
+  const env = process.env.KID_AGENT_SPILL_DIR;
+  if (typeof env === "string" && env.trim() !== "") return path.resolve(env.trim());
+  return os.tmpdir();
+}
+
+/**
+ * Remove stale spill directories under `root` (default: spillBaseDir()).
+ * Only entries created by this module are candidates: directories whose name starts with
+ * "kid-agent-". A root the caller does not own is never touched beyond those entries.
+ *
+ * @param {string} [root]
+ * @param {object} [opts]
+ * @param {number} [opts.maxAgeMs] default 7 days
+ * @returns {{root: string, removed: number}}
+ */
+export function cleanupSpillDirs(root, opts = {}) {
+  const base = root ? path.resolve(String(root)) : spillBaseDir();
+  const maxAgeMs = Number.isFinite(opts.maxAgeMs) ? opts.maxAgeMs : 7 * 24 * 60 * 60 * 1000;
+  let removed = 0;
+  try {
+    const now = Date.now();
+    for (const ent of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !ent.name.startsWith("kid-agent-")) continue;
+      const dir = path.join(base, ent.name);
+      try {
+        const st = fs.statSync(dir);
+        if (now - st.mtimeMs >= maxAgeMs) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // An entry that raced away or cannot be read is left for the next sweep.
+      }
+    }
+  } catch {
+    // No root yet: nothing to clean.
+  }
+  return { root: base, removed };
+}
+
 /**
  * Keep a tool result inside a size a context window can hold, without lying about it.
  * A small result comes back whole. A large one comes back as its head plus a pointer to the
  * file that holds every byte, which is what makes a 3,000-row library query usable at all.
  *
+ * Spill files go to opts.spillDir when the caller names one (the caller owns that directory),
+ * otherwise to a fresh kid-agent-* directory under spillBaseDir() (this module owns it and
+ * reports it in `spillDir`, so a bridge can delete it when the session closes).
+ *
  * @param {*} value whatever the tool returned
  * @param {object} [opts]
  * @param {number} [opts.maxChars] how much to keep inline; default 12000
- * @param {string} [opts.spillDir] where the full copy goes; default a fresh directory under os.tmpdir()
+ * @param {string} [opts.spillDir] where the full copy goes; default a fresh directory under spillBaseDir()
  * @param {string} [opts.label] name used in the spill file
  */
 export function shapeToolResult(value, opts = {}) {
@@ -211,20 +257,35 @@ export function shapeToolResult(value, opts = {}) {
   }
   const bytes = Buffer.byteLength(text, "utf8");
   let note = "";
+  let spillDir = null;
+  let spillFile = null;
+  let ownedSpillDir = false;
   try {
-    const dir = opts.spillDir || fs.mkdtempSync(path.join(os.tmpdir(), "kid-agent-"));
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${String(opts.label || "result").replace(/[^\w.-]+/g, "_")}.json`);
-    fs.writeFileSync(file, text, "utf8");
-    note = `\n\n[truncated: ${text.length} of ${text.length} characters shown; the complete result (${bytes} bytes) is at ${file}]`;
+    if (opts.spillDir) {
+      spillDir = path.resolve(String(opts.spillDir));
+      fs.mkdirSync(spillDir, { recursive: true });
+    } else {
+      const base = spillBaseDir();
+      fs.mkdirSync(base, { recursive: true });
+      spillDir = fs.mkdtempSync(path.join(base, "kid-agent-"));
+      ownedSpillDir = true;
+    }
+    spillFile = path.join(spillDir, `${String(opts.label || "result").replace(/[^\w.-]+/g, "_")}.json`);
+    fs.writeFileSync(spillFile, text, "utf8");
+    note = `\n\n[truncated: ${text.length} of ${text.length} characters shown; the complete result (${bytes} bytes) is at ${spillFile}]`;
   } catch (e) {
     note = `\n\n[truncated: the complete result could not be written to disk (${String((e && e.message) || e)})]`;
+    spillDir = null;
+    spillFile = null;
+    ownedSpillDir = false;
   }
   return {
     text: text.slice(0, maxChars) + note,
     truncated: true,
     bytes,
-    spillDir: opts.spillDir || null,
+    spillDir,
+    spillFile,
+    ownedSpillDir,
   };
 }
 
@@ -250,6 +311,10 @@ export function createToolBridge(opts = {}) {
   const maxResultChars = Number.isFinite(opts.maxResultChars) ? opts.maxResultChars : 12000;
   const spillDir = opts.spillDir || null;
   const onCall = typeof opts.onCall === "function" ? opts.onCall : null;
+  // Spill paths this bridge is responsible for: the kid-agent-* directories it created, or
+  // the files it wrote into a caller-owned directory. close() removes exactly these.
+  const spillPaths = new Set();
+  cleanupSpillDirs(spillDir ? path.resolve(String(spillDir)) : undefined, { maxAgeMs: opts.spillMaxAgeMs });
 
   const visible = registry.filter((t) => !only || only.includes(t.name));
   const byName = new Map(visible.map((t) => [t.name, t]));
@@ -321,6 +386,9 @@ export function createToolBridge(opts = {}) {
     }
 
     const shaped = shapeToolResult(value, { maxChars: maxResultChars, spillDir, label: name });
+    if (shaped.spillFile) {
+      spillPaths.add(shaped.ownedSpillDir && shaped.spillDir ? shaped.spillDir : shaped.spillFile);
+    }
     if (onCall) {
       onCall({ phase: "after", name, ok: true, level: verdict.level, ms: Date.now() - startedAt, truncated: shaped.truncated });
     }
@@ -355,6 +423,24 @@ export function createToolBridge(opts = {}) {
     },
     decide,
     run,
+    /** Remove the spill directories/files this bridge created. Returns how many paths it removed. */
+    close() {
+      let removed = 0;
+      for (const p of spillPaths) {
+        try {
+          fs.rmSync(p, { recursive: true, force: true });
+          removed += 1;
+        } catch {
+          // Already gone: close() is best effort and never throws.
+        }
+      }
+      spillPaths.clear();
+      return removed;
+    },
+    /** What close() would remove (for a test or a receipt). */
+    get spillPaths() {
+      return [...spillPaths];
+    },
     /** What this bridge is allowed to do, for a session header. */
     describe() {
       return {

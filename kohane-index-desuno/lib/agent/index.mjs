@@ -57,6 +57,7 @@ function addUsage(a, b) {
  * @param {number} [opts.maxTokens]
  * @param {number} [opts.maxResultChars] inline budget per tool result; default 12000
  * @param {string} [opts.spillDir] where oversized tool results are written
+ * @param {number} [opts.spillMaxAgeMs] age after which stale spill dirs are swept at startup; default 7 days
  * @param {object} [opts.session] a session from session.mjs; default a fresh file
  * @param {string} [opts.sessionFile] explicit session path
  * @param {boolean} [opts.appendSession] append to an existing session file instead of rewriting it
@@ -75,6 +76,7 @@ export function createAgent(opts = {}) {
     approve: opts.approve,
     maxResultChars: opts.maxResultChars,
     spillDir: opts.spillDir,
+    spillMaxAgeMs: opts.spillMaxAgeMs,
     onCall: (e) => emit({ type: "tool", ...e }),
   });
 
@@ -336,6 +338,11 @@ export function createAgent(opts = {}) {
       return systemForProtocol();
     },
     close(body = {}) {
+      try {
+        bridge.close();
+      } catch {
+        // Removing a spill directory must never keep a session from closing.
+      }
       return session.close({ usage: usageTotal, toolCalls: toolCallsTotal, ...body });
     },
   };
@@ -343,6 +350,6 @@ export function createAgent(opts = {}) {
 
 export { ProviderError };
 export { resolveProvider, openaiCompatible, echoProvider } from "./provider.mjs";
-export { createToolBridge, classifyToolCall, wireToolTable, renderToolPrompt, parseTextToolCalls, shapeToolResult } from "./tools.mjs";
+export { createToolBridge, classifyToolCall, wireToolTable, renderToolPrompt, parseTextToolCalls, shapeToolResult, cleanupSpillDirs, spillBaseDir } from "./tools.mjs";
 export { kohanePersona, buildSystemPrompt, PERSONA_VERSION } from "./persona.mjs";
 export { createSession, loadSession, messagesFromEvents, describeSessionFile, sessionsRoot, SESSION_FORMAT } from "./session.mjs";

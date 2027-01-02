@@ -117,6 +117,12 @@ option, and dropping it silently is worse. `shapeToolResult` keeps the first 12,
 inline and writes the complete JSON to a scratch file, telling the model the path. `truncated: true`
 travels with the result, so a receipt never claims a result was whole.
 
+The spill goes to a fresh `kid-agent-*` directory under `KID_AGENT_SPILL_DIR` (or the system temp
+root when that is unset), unless the caller names `--spill-dir` or `spillDir`, in which case it is
+written there. The bridge records what it created and `agent.close()` removes those directories or
+files; a new bridge also sweeps `kid-agent-*` directories older than seven days (`spillMaxAgeMs`
+overrides the age). A caller-owned directory is never removed, only the files this run wrote into it.
+
 ## What was measured
 
 Offline (`--dry-run`): the loop runs, one model call, no tool call, no socket.
@@ -137,7 +143,5 @@ Resume: a session with 5 events grew to 9 on resume, with the header still writt
   a long enough session will eventually be refused by the backend instead of being trimmed.
 - **One wire format.** Anthropic's messages API shapes tool results differently and would need its
   own adapter; the provider boundary is where that goes.
-- **Spill files are never cleaned up.** Each oversized result leaves a directory under the system
-  temp root.
 - **No interactive REPL.** `cli/agent.mjs` runs one turn per invocation. A conversation is a session
   file plus `--resume`, not a prompt that keeps drawing.

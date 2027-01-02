@@ -80,6 +80,9 @@ function usage() {
     "  --yes                 approve every write without asking (danger still needs --allow danger)",
     "  --only <a,b,c>        expose only these tools",
     "",
+    "Spill:",
+    "  --spill-dir <dir>     where oversized results go; default KID_AGENT_SPILL_DIR, then the system temp root",
+    "",
     "Session:",
     "  --session <file>      write the session here",
     "  --resume <file>       continue an existing session",
@@ -203,6 +206,7 @@ async function main() {
             }
           : undefined,
     root: typeof flags.root === "string" ? path.resolve(String(flags.root)) : PKG,
+    spillDir: typeof flags["spill-dir"] === "string" ? path.resolve(String(flags["spill-dir"])) : undefined,
     language: typeof flags.language === "string" ? flags.language : "zh",
     flavor: flags.plain ? "plain" : "full",
     maxSteps: typeof flags["max-steps"] === "string" ? Number(flags["max-steps"]) : undefined,
